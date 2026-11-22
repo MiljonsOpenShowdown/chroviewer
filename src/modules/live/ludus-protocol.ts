@@ -1,6 +1,7 @@
 import { create, fromBinary, toBinary } from '@bufbuild/protobuf';
 import { Result } from 'better-result';
 
+import { env } from '../../env';
 import { LiveChatMessageRequestSchema } from './generated/proto/scoresaber/live/v1/chat_pb';
 import { LivePlayerPlatform, LudusClientType } from './generated/proto/scoresaber/live/v1/common_pb';
 import { LudusEnvelopeSchema, type LudusEnvelope } from './generated/proto/scoresaber/live/v1/ludus_pb';
@@ -192,10 +193,26 @@ export function encodeUnmuteWatchPartyParticipantEnvelope(
   );
 }
 
-export function ludusWebSocketUrl(baseUrl: string) {
-  const url = new URL(baseUrl === 'same-origin' ? window.location.origin : baseUrl);
+const LUDUS_NODE_HOST = /^ludus-(\d+)\.scoresaber\.com$/i;
+
+export function resolveLudusWebSocketUrl(baseUrl: string, relayOrigin: string | undefined) {
+  const url = new URL(baseUrl === 'same-origin' && relayOrigin ? relayOrigin : baseUrl);
+  const node = relayOrigin ? LUDUS_NODE_HOST.exec(url.hostname)?.[1] : undefined;
+  const path = url.pathname === '' || url.pathname === '/' ? '/v1/connect' : url.pathname;
+  if (node && relayOrigin) {
+    const relay = new URL(relayOrigin);
+    relay.protocol = relay.protocol === 'http:' ? 'ws:' : 'wss:';
+    relay.pathname = `/ludus/${node}${path}`;
+    relay.search = url.search;
+    return relay.toString();
+  }
   if (url.protocol === 'https:') url.protocol = 'wss:';
   else if (url.protocol === 'http:') url.protocol = 'ws:';
-  if (url.pathname === '' || url.pathname === '/') url.pathname = '/v1/connect';
+  url.pathname = path;
   return url.toString();
+}
+
+export function ludusWebSocketUrl(baseUrl: string) {
+  const relay = baseUrl === 'same-origin' || env.VITE_LUDUS_URL === 'same-origin';
+  return resolveLudusWebSocketUrl(baseUrl, relay ? window.location.origin : undefined);
 }
