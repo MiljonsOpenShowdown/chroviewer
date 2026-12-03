@@ -1,14 +1,11 @@
 import { useFormatter, useTranslations } from 'use-intl';
 
 import { menuHiddenSaberModelIds, replaySaberModelIds, type ReplaySaberSettings } from '../../core/viewer-settings';
-import { SettingRow } from './components/setting-row';
-import { SettingSection } from './components/setting-section';
+import { SegmentedControl, SettingsRow, SettingsSection } from './components/settings-layout';
 import { SliderSetting } from './components/slider-setting';
 
 import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
-import { Separator } from '@/components/ui/separator';
 import { Switch } from '@/components/ui/switch';
-import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group';
 
 interface SaberSettingsControlsProps {
   settings: ReplaySaberSettings;
@@ -76,44 +73,53 @@ export function SaberSettingsControls({
 
   return (
     <>
-      <SettingSection title={t('blade')}>
-        <SettingRow label={t('saberModel')}>
-          <Select
-            value={settings.saberModel}
-            onValueChange={(saberModel) => {
-              const selected = replaySaberModelIds.find((model) => model === saberModel);
-              if (selected !== undefined) update('saberModel', selected);
-            }}
-          >
-            <SelectTrigger>
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectGroup>
-                {/* A hidden saber still shows while selected, so the trigger has a label; dev builds list them all for testing */}
-                {replaySaberModelIds
-                  .filter(
-                    (model) =>
-                      import.meta.env.DEV || !menuHiddenSaberModelIds.has(model) || model === settings.saberModel,
-                  )
-                  .map((model) => (
-                    <SelectItem key={model} value={model}>
-                      {t(`saberModels.${model}`)}
-                    </SelectItem>
-                  ))}
-              </SelectGroup>
-            </SelectContent>
-          </Select>
-        </SettingRow>
-        {visibilityToggles && (
-          <SettingRow label={t('showSabers')}>
-            <Switch
-              checked={settings.showSabers}
-              onCheckedChange={(showSabers) => {
-                update('showSabers', showSabers);
+      <SettingsSection title={t('blade')}>
+        <SettingsRow
+          title={t('saberModel')}
+          htmlFor={`${idPrefix}-saber-model`}
+          control={
+            <Select
+              value={settings.saberModel}
+              onValueChange={(saberModel) => {
+                const selected = replaySaberModelIds.find((model) => model === saberModel);
+                if (selected !== undefined) update('saberModel', selected);
               }}
-            />
-          </SettingRow>
+            >
+              <SelectTrigger id={`${idPrefix}-saber-model`} className="w-44">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectGroup>
+                  {/* A hidden saber still shows while selected, so the trigger has a label; dev builds list them all for testing */}
+                  {replaySaberModelIds
+                    .filter(
+                      (model) =>
+                        import.meta.env.DEV || !menuHiddenSaberModelIds.has(model) || model === settings.saberModel,
+                    )
+                    .map((model) => (
+                      <SelectItem key={model} value={model}>
+                        {t(`saberModels.${model}`)}
+                      </SelectItem>
+                    ))}
+                </SelectGroup>
+              </SelectContent>
+            </Select>
+          }
+        />
+        {visibilityToggles && (
+          <SettingsRow
+            title={t('showSabers')}
+            htmlFor={`${idPrefix}-showSabers`}
+            control={
+              <Switch
+                id={`${idPrefix}-showSabers`}
+                checked={settings.showSabers}
+                onCheckedChange={(showSabers) => {
+                  update('showSabers', showSabers);
+                }}
+              />
+            }
+          />
         )}
         {slider('saberWidth', {
           minimum: 0.25,
@@ -162,42 +168,52 @@ export function SaberSettingsControls({
             })}
           </>
         )}
-      </SettingSection>
-      <Separator />
-      <SettingSection title={t('trail')}>
+      </SettingsSection>
+      <SettingsSection title={t('trail')}>
         {visibilityToggles && (
-          <SettingRow label={t('showSaberTrails')}>
+          <SettingsRow
+            title={t('showSaberTrails')}
+            htmlFor={`${idPrefix}-showSaberTrails`}
+            control={
+              <Switch
+                id={`${idPrefix}-showSaberTrails`}
+                checked={settings.showSaberTrails}
+                onCheckedChange={(showSaberTrails) => {
+                  update('showSaberTrails', showSaberTrails);
+                }}
+              />
+            }
+          />
+        )}
+        <SettingsRow
+          title={t('replayTrailSmoothing')}
+          htmlFor={`${idPrefix}-replayTrailSmoothing`}
+          control={
             <Switch
-              checked={settings.showSaberTrails}
-              onCheckedChange={(showSaberTrails) => {
-                update('showSaberTrails', showSaberTrails);
+              id={`${idPrefix}-replayTrailSmoothing`}
+              checked={settings.replayTrailSmoothing}
+              onCheckedChange={(replayTrailSmoothing) => {
+                update('replayTrailSmoothing', replayTrailSmoothing);
               }}
             />
-          </SettingRow>
-        )}
-        <SettingRow label={t('replayTrailSmoothing')}>
-          <Switch
-            checked={settings.replayTrailSmoothing}
-            onCheckedChange={(replayTrailSmoothing) => {
-              update('replayTrailSmoothing', replayTrailSmoothing);
-            }}
-          />
-        </SettingRow>
-        <SettingRow label={t('replayTrailShape')}>
-          <ToggleGroup
-            type="single"
-            value={settings.replayTrailStyle}
-            aria-label={t('replayTrailShape')}
-            onValueChange={(replayTrailStyle) => {
-              if (replayTrailStyle === 'flag' || replayTrailStyle === 'rectangle') {
+          }
+        />
+        <SettingsRow
+          title={t('replayTrailShape')}
+          control={
+            <SegmentedControl
+              label={t('replayTrailShape')}
+              value={settings.replayTrailStyle}
+              options={[
+                { value: 'flag', label: t('trailFlag') },
+                { value: 'rectangle', label: t('trailRectangle') },
+              ]}
+              onValueChange={(replayTrailStyle) => {
                 update('replayTrailStyle', replayTrailStyle);
-              }
-            }}
-          >
-            <ToggleGroupItem value="flag">{t('trailFlag')}</ToggleGroupItem>
-            <ToggleGroupItem value="rectangle">{t('trailRectangle')}</ToggleGroupItem>
-          </ToggleGroup>
-        </SettingRow>
+              }}
+            />
+          }
+        />
         {slider('replayTrailLength', {
           minimum: 0.02,
           maximum: 1.5,
@@ -234,11 +250,10 @@ export function SaberSettingsControls({
           step: 0.0001,
           display: millimeters,
         })}
-      </SettingSection>
+      </SettingsSection>
       {settings.saberModel === 'default' && (
         <>
-          <Separator />
-          <SettingSection title={t('hilt')}>
+          <SettingsSection title={t('hilt')}>
             {slider('saberGripLength', {
               minimum: 0.02,
               maximum: 0.3,
@@ -317,9 +332,8 @@ export function SaberSettingsControls({
               step: 0.0001,
               display: millimeters,
             })}
-          </SettingSection>
-          <Separator />
-          <SettingSection title={t('alignment')}>
+          </SettingsSection>
+          <SettingsSection title={t('alignment')}>
             {slider('saberXOffset', {
               minimum: -0.25,
               maximum: 0.25,
@@ -356,7 +370,7 @@ export function SaberSettingsControls({
               step: 0.1,
               display: degrees,
             })}
-          </SettingSection>
+          </SettingsSection>
         </>
       )}
     </>

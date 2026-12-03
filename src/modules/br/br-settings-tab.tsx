@@ -4,8 +4,7 @@ import { useFormatter, useTranslations } from 'use-intl';
 import type { PlayerColors } from '../../core/player-colors';
 import type { ReplaySaberSettings } from '../../core/viewer-settings';
 import { ColorPicker } from '../settings/components/color-picker';
-import { SettingRow } from '../settings/components/setting-row';
-import { SettingSection } from '../settings/components/setting-section';
+import { SettingsRow, SettingsSection } from '../settings/components/settings-layout';
 import { SliderSetting } from '../settings/components/slider-setting';
 import { SaberSettingsControls } from '../settings/saber-settings-controls';
 import {
@@ -21,7 +20,6 @@ import {
 import { Accordion, AccordionContent, AccordionItem, AccordionTrigger } from '@/components/ui/accordion';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
-import { Separator } from '@/components/ui/separator';
 import { Switch } from '@/components/ui/switch';
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group';
 
@@ -64,51 +62,54 @@ export function BrSettingsTab({ players, settings, sabers, onChange }: BrSetting
 
   return (
     <div className="flex flex-col gap-5 px-5 py-4">
-      <SliderSetting
-        defaultValue={BR_ORTHO_ZOOM.default}
-        id="br-ortho-zoom"
-        label={t('orthoZoom')}
-        detail={t('orthoZoomDescription')}
-        value={settings.orthoZoom}
-        minimum={BR_ORTHO_ZOOM.minimum}
-        maximum={BR_ORTHO_ZOOM.maximum}
-        step={0.05}
-        display={(value) => t('zoomValue', { value: format.number(value, 'decimal') })}
-        onChange={(orthoZoom) => {
-          onChange({ ...settings, orthoZoom });
-        }}
-      />
-      <div className="flex flex-col gap-2">
-        <p className="text-sm">{t('orthoView')}</p>
-        <ToggleGroup
-          className="grid w-full grid-cols-3"
-          type="single"
-          value={settings.orthoView}
-          aria-label={t('orthoView')}
-          onValueChange={(value) => {
-            const orthoView = orthoViews.find((view) => view === value);
-            if (orthoView !== undefined) onChange({ ...settings, orthoView });
-          }}
-        >
-          {orthoViews.map((view) => (
-            <ToggleGroupItem key={view} className="w-full cursor-pointer" value={view}>
-              {tc(orthoViewLabels[view])}
-            </ToggleGroupItem>
-          ))}
-        </ToggleGroup>
-        <p className="text-muted-foreground text-xs">{t('orthoViewDescription')}</p>
-      </div>
-      <SettingRow label={t('hitScoresOnly')} detail={t('hitScoresOnlyDescription')}>
-        <Switch
-          className="cursor-pointer"
-          checked={settings.hitScoresOnly}
-          onCheckedChange={(hitScoresOnly) => {
-            onChange({ ...settings, hitScoresOnly });
+      <SettingsSection title={tc('orthoCamera')}>
+        <SliderSetting
+          defaultValue={BR_ORTHO_ZOOM.default}
+          id="br-ortho-zoom"
+          label={t('orthoZoom')}
+          description={t('orthoZoomDescription')}
+          value={settings.orthoZoom}
+          minimum={BR_ORTHO_ZOOM.minimum}
+          maximum={BR_ORTHO_ZOOM.maximum}
+          step={0.05}
+          display={(value) => t('zoomValue', { value: format.number(value, 'decimal') })}
+          onChange={(orthoZoom) => {
+            onChange({ ...settings, orthoZoom });
           }}
         />
-      </SettingRow>
-      <Separator />
-      <SettingSection title={t('players')}>
+        <SettingsRow title={t('orthoView')} description={t('orthoViewDescription')}>
+          <ToggleGroup
+            className="grid w-full grid-cols-3"
+            type="single"
+            value={settings.orthoView}
+            aria-label={t('orthoView')}
+            onValueChange={(value) => {
+              const orthoView = orthoViews.find((view) => view === value);
+              if (orthoView !== undefined) onChange({ ...settings, orthoView });
+            }}
+          >
+            {orthoViews.map((view) => (
+              <ToggleGroupItem key={view} className="w-full cursor-pointer" value={view}>
+                {tc(orthoViewLabels[view])}
+              </ToggleGroupItem>
+            ))}
+          </ToggleGroup>
+        </SettingsRow>
+        <SettingsRow
+          title={t('hitScoresOnly')}
+          description={t('hitScoresOnlyDescription')}
+          control={
+            <Switch
+              className="cursor-pointer"
+              checked={settings.hitScoresOnly}
+              onCheckedChange={(hitScoresOnly) => {
+                onChange({ ...settings, hitScoresOnly });
+              }}
+            />
+          }
+        />
+      </SettingsSection>
+      <SettingsSection title={t('players')}>
         <Accordion type="multiple">
           {players.map((player, index) => {
             const overrides = settings.players[player.key] ?? DEFAULT_BR_PLAYER_OVERRIDES;
@@ -120,32 +121,35 @@ export function BrSettingsTab({ players, settings, sabers, onChange }: BrSetting
               const label = t(key);
               const resetLabel = ts('resetSetting', { setting: label });
               return (
-                <SettingRow label={label}>
-                  <div className="flex items-center gap-1">
-                    <ColorPicker
-                      label={label}
-                      inputLabel={t('hexColorInput', { setting: label })}
-                      value={value}
-                      onChange={(next) => {
-                        updatePlayer(player.key, { [key]: next });
-                      }}
-                    />
-                    <Button
-                      className="size-5 cursor-pointer"
-                      type="button"
-                      variant="ghost"
-                      size="icon-sm"
-                      disabled={overrides[key] === null}
-                      aria-label={resetLabel}
-                      title={resetLabel}
-                      onClick={() => {
-                        updatePlayer(player.key, { [key]: null });
-                      }}
-                    >
-                      <RotateCcw data-icon="inline-start" />
-                    </Button>
-                  </div>
-                </SettingRow>
+                <SettingsRow
+                  title={label}
+                  control={
+                    <div className="flex items-center gap-1">
+                      <ColorPicker
+                        label={label}
+                        inputLabel={t('hexColorInput', { setting: label })}
+                        value={value}
+                        onChange={(next) => {
+                          updatePlayer(player.key, { [key]: next });
+                        }}
+                      />
+                      <Button
+                        className="size-5 cursor-pointer"
+                        type="button"
+                        variant="ghost"
+                        size="icon-sm"
+                        disabled={overrides[key] === null}
+                        aria-label={resetLabel}
+                        title={resetLabel}
+                        onClick={() => {
+                          updatePlayer(player.key, { [key]: null });
+                        }}
+                      >
+                        <RotateCcw data-icon="inline-start" />
+                      </Button>
+                    </div>
+                  }
+                />
               );
             }
 
@@ -175,47 +179,54 @@ export function BrSettingsTab({ players, settings, sabers, onChange }: BrSetting
                     <RotateCcw data-icon="inline-start" />
                     {t('resetPlayer')}
                   </Button>
-                  <SettingSection title={t('colors')}>
+                  <SettingsSection title={t('colors')}>
                     {color('leftColor', left)}
                     {color('rightColor', right)}
-                  </SettingSection>
-                  <Separator />
-                  <SettingSection title={t('displayName')}>
-                    <Input
-                      aria-label={t('displayName')}
-                      autoComplete="off"
-                      maxLength={MAX_BR_NAME_LENGTH}
-                      placeholder={player.name}
-                      spellCheck={false}
-                      value={overrides.name}
-                      onChange={(event) => {
-                        updatePlayer(player.key, { name: event.currentTarget.value });
-                      }}
-                    />
-                    <p className="text-muted-foreground text-xs">{t('displayNameDescription')}</p>
-                  </SettingSection>
-                  <Separator />
-                  <SettingSection title={t('visibility')}>
-                    <p className="text-muted-foreground text-xs">{t('visibilityDescription')}</p>
+                  </SettingsSection>
+                  <SettingsSection title={t('displayName')}>
+                    <SettingsRow
+                      title={t('displayName')}
+                      description={t('displayNameDescription')}
+                      htmlFor={`br-${index}-display-name`}
+                    >
+                      <Input
+                        id={`br-${index}-display-name`}
+                        aria-label={t('displayName')}
+                        autoComplete="off"
+                        maxLength={MAX_BR_NAME_LENGTH}
+                        placeholder={player.name}
+                        spellCheck={false}
+                        value={overrides.name}
+                        onChange={(event) => {
+                          updatePlayer(player.key, { name: event.currentTarget.value });
+                        }}
+                      />
+                    </SettingsRow>
+                  </SettingsSection>
+                  <SettingsSection title={t('visibility')}>
+                    <p className="text-muted-foreground px-3.5 py-3 text-xs">{t('visibilityDescription')}</p>
                     {visibilityKeys.map((key) => (
-                      <SettingRow key={key} label={t(key)}>
-                        <Switch
-                          className="cursor-pointer"
-                          checked={overrides[key]}
-                          onCheckedChange={(value) => {
-                            updatePlayer(player.key, { [key]: value });
-                          }}
-                        />
-                      </SettingRow>
+                      <SettingsRow
+                        key={key}
+                        title={t(key)}
+                        control={
+                          <Switch
+                            className="cursor-pointer"
+                            checked={overrides[key]}
+                            onCheckedChange={(value) => {
+                              updatePlayer(player.key, { [key]: value });
+                            }}
+                          />
+                        }
+                      />
                     ))}
-                  </SettingSection>
-                  <Separator />
-                  <SettingSection title={t('saberStyle')}>
+                  </SettingsSection>
+                  <SettingsSection title={t('saberStyle')}>
                     <SliderSetting
                       defaultValue={DEFAULT_BR_PLAYER_OVERRIDES.saberOpacity}
                       id={`br-${index}-saber-opacity`}
                       label={t('saberOpacity')}
-                      detail={t('saberOpacityDescription')}
+                      description={t('saberOpacityDescription')}
                       value={overrides.saberOpacity}
                       minimum={0}
                       maximum={1}
@@ -225,16 +236,20 @@ export function BrSettingsTab({ players, settings, sabers, onChange }: BrSetting
                         updatePlayer(player.key, { saberOpacity });
                       }}
                     />
-                    <SettingRow label={t('customSaberStyle')} detail={t('customSaberStyleDescription')}>
-                      <Switch
-                        className="cursor-pointer"
-                        checked={overrides.saber !== null}
-                        onCheckedChange={(custom) => {
-                          updatePlayer(player.key, { saber: custom ? {} : null });
-                        }}
-                      />
-                    </SettingRow>
-                  </SettingSection>
+                    <SettingsRow
+                      title={t('customSaberStyle')}
+                      description={t('customSaberStyleDescription')}
+                      control={
+                        <Switch
+                          className="cursor-pointer"
+                          checked={overrides.saber !== null}
+                          onCheckedChange={(custom) => {
+                            updatePlayer(player.key, { saber: custom ? {} : null });
+                          }}
+                        />
+                      }
+                    />
+                  </SettingsSection>
                   {overrides.saber !== null && (
                     <SaberSettingsControls
                       settings={{ ...brSabers, ...overrides.saber }}
@@ -251,7 +266,7 @@ export function BrSettingsTab({ players, settings, sabers, onChange }: BrSetting
             );
           })}
         </Accordion>
-      </SettingSection>
+      </SettingsSection>
     </div>
   );
 }
