@@ -1,4 +1,12 @@
-import { useEffect, useMemo, useRef, useState, type CSSProperties, type MouseEvent as ReactMouseEvent } from 'react';
+import {
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type CSSProperties,
+  type MouseEvent as ReactMouseEvent,
+  type WheelEvent as ReactWheelEvent,
+} from 'react';
 
 import { useRouter, useSearch } from '@tanstack/react-router';
 import {
@@ -587,6 +595,14 @@ export function ViewerShell({ multiview }: ViewerShellProps = {}) {
 
   const beatStep = transport.beatStepNumerator / transport.beatStepDenominator;
   const displayBeat = quantizedBeatAt(transport.time, sources.songBpm, beatStep);
+
+  function seekByWheel(event: ReactWheelEvent) {
+    if (remoteActive || session.selectedKey === '' || event.deltaY === 0 || event.ctrlKey || event.metaKey) return;
+    transport.seekBeats(
+      Math.sign(event.deltaY) * beatStep * (settings.reverseTimelineScroll ? -1 : 1),
+      sources.songBpm,
+    );
+  }
   const selectedDifficulty = useMemo(
     () => sources.rows.find((row) => row.key === session.selectedKey)?.difficulty ?? null,
     [session.selectedKey, sources.rows],
@@ -797,11 +813,7 @@ export function ViewerShell({ multiview }: ViewerShellProps = {}) {
           onPointerDown={() => {
             setSettingsOpen(false);
           }}
-          onWheel={(event) => {
-            if (remoteActive || session.selectedKey === '' || event.deltaY === 0 || event.ctrlKey || event.metaKey)
-              return;
-            transport.seekBeats(Math.sign(event.deltaY) * beatStep, sources.songBpm);
-          }}
+          onWheel={seekByWheel}
         />
       </div>
 
@@ -1126,7 +1138,7 @@ export function ViewerShell({ multiview }: ViewerShellProps = {}) {
             songVolume={settings.songVolume}
             hitsounds={settings.hitsounds}
             hitsoundVolume={settings.hitsoundVolume}
-            reverseTimelineScroll={settings.reverseTimelineScroll}
+            onWheelSeek={seekByWheel}
             markers={timelineMarkers}
             aiPlay={
               aiPreview.active
