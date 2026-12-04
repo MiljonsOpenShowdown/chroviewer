@@ -15,6 +15,7 @@ export function settingsForShareCategories(
       compositorWaitSeconds: settings.compositorWaitSeconds,
       previewHitNotes: settings.previewHitNotes,
       previewHitLine: settings.previewHitLine,
+      showHitboxes: settings.showHitboxes,
       previewNotesLookAtPlayer: settings.previewNotesLookAtPlayer,
     });
   }

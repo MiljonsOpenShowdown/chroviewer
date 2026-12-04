@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type Dispatch, type RefObject, type SetSta
 
 import { useTranslations } from 'use-intl';
 
-import { songBpmTimeToSeconds } from '../../core/beatmap/bpm';
+import { secondsToSongBpmTime, songBpmTimeToSeconds } from '../../core/beatmap/bpm';
 import { difficultyRank } from '../../core/beatmap/info';
 import { buildHitsoundEvents } from '../../core/clock/hitsounds';
 import type { LightshowMode } from '../../core/lighting/basic-light';
@@ -16,6 +16,7 @@ import type { RenderPerformanceOptions } from '../../renderer/render-performance
 import type { MultiviewTimeline } from '../multiview/multiview-timeline';
 import { replayMapRenderOptions } from './replay-map-render-options';
 import type { useSongTransport } from './use-song-transport';
+import type { PendingSharedView } from './use-viewer-file-source';
 import { useViewerRenderer } from './use-viewer-renderer';
 import { useViewerSettingsSync } from './use-viewer-settings-sync';
 import type { useViewerSources } from './use-viewer-sources';
@@ -54,7 +55,10 @@ interface ViewerSessionOptions {
     | 'songBpm'
     | 'shareScoreIdBL'
   >;
-  transport: Pick<SongTransport, 'clear' | 'clockRef' | 'load' | 'play' | 'seek' | 'setHitsoundEvents'>;
+  transport: Pick<
+    SongTransport,
+    'clear' | 'clockRef' | 'load' | 'play' | 'seek' | 'setHitsoundEvents' | 'setPlaybackRate' | 'startLoop'
+  >;
   performance: RenderPerformanceOptions;
   persistSettings?: boolean;
   sharedRenderer?: { host: MultiviewRendererHost; id: string };
@@ -258,12 +262,16 @@ export function useViewerSession({
     return true;
   }
 
-  async function applyPendingView(row: DifficultyRow, beat: number | undefined, startSeconds?: number) {
-    await selectDifficulty(row, beat);
+  async function applyPendingView(row: DifficultyRow, pending: PendingSharedView) {
+    const requested = pending.time ?? pending.startSeconds ?? songBpmTimeToSeconds(pending.beat ?? 0, sources.songBpm);
+    await selectDifficulty(row, secondsToSongBpmTime(requested, sources.songBpm));
     const clock = transport.clockRef.current;
     if (clock === null) return;
-    const requested = startSeconds ?? songBpmTimeToSeconds(beat ?? 0, sources.songBpm);
-    transport.seek(requested >= clock.duration ? 0 : requested);
+    const time = requested >= clock.duration ? 0 : requested;
+    transport.seek(time);
+    if (pending.speed !== undefined) transport.setPlaybackRate(pending.speed);
+    if (pending.loop !== undefined) transport.startLoop(time, pending.loop);
+    else if (pending.autoplay === true) transport.play({ autoplay: true });
   }
 
   useEffect(() => {
@@ -287,9 +295,7 @@ export function useViewerSession({
       sources.rows.find((candidate) => candidate.difficulty !== undefined);
     if (row === undefined) return;
     sources.pendingSharedViewRef.current = null;
-    void applyPendingView(row, pending.beat, pending.startSeconds).then(() => {
-      if (pending.autoplay === true) transport.play({ autoplay: true });
-    });
+    void applyPendingView(row, pending);
   }, [sources.rows, sources.songBpm, viewerReady]);
 
   function clearViewer() {
@@ -402,5 +408,6 @@ export function useViewerSession({
     selectedDifficultyIndex,
     selectedKey,
     viewerReady,
+    viewerRef,
   };
 }

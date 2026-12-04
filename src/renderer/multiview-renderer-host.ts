@@ -25,6 +25,8 @@ interface Entry {
 export interface SharedViewerLifecycle {
   setPerformance(performance: RenderPerformanceOptions): void;
   setRenderScale(scale: number): void;
+  /** A tile has no canvas of its own to capture, so on-demand renders (loop capture) always fail. */
+  renderNow(): boolean;
 }
 
 /** How the shared renderer kept up since the last `takeStats`, for profiling in the embedding page. */
@@ -130,6 +132,7 @@ export class MultiviewRendererHost {
         entry.renderScale = next;
         entry.sizedWidth = -1;
       },
+      renderNow: () => false,
     };
   }
 

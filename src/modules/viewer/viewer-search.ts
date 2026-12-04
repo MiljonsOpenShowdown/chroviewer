@@ -1,5 +1,6 @@
 import * as z from 'zod/mini';
 
+import { MAX_PLAYBACK_RATE, MIN_PLAYBACK_RATE } from '../../core/clock/transport';
 import { hsvPresetIds } from '../../core/replay/hsv-presets';
 import type { SharedViewerSettings } from '../../core/share-link';
 import { viewerSettingsPatchSchema } from '../../core/viewer-settings';
@@ -30,7 +31,7 @@ const mapKeySchema = z.pipe(
   z.transform((value) => value.toLowerCase()),
 );
 const scoreIdSchema = searchIdentifierSchema.check(z.regex(/^\d+$/));
-const loopbackHostnames = new Set(['localhost', '127.0.0.1', '[::1]']);
+export const loopbackHostnames = new Set(['localhost', '127.0.0.1', '[::1]']);
 const remoteSourceUrlSchema = z.pipe(
   z.string().check(z.maxLength(4096)),
   z.url({ protocol: /^https?$/ }).check(
@@ -66,6 +67,14 @@ const outputHeightSchema = z.int().check(z.minimum(64), z.maximum(4320));
 const fovSchema = z.number().check(z.minimum(60), z.maximum(120));
 const audioOffsetSchema = z.int().check(z.minimum(-1000), z.maximum(1000));
 const difficultyIndexSchema = z.int().check(z.nonnegative());
+const playbackRateSchema = z.pipe(
+  z.number().check(z.positive()),
+  z.transform((rate) => Math.min(Math.max(rate, MIN_PLAYBACK_RATE), MAX_PLAYBACK_RATE)),
+);
+const zoomSchema = z.pipe(
+  z.number().check(z.positive()),
+  z.transform((zoom) => Math.min(Math.max(zoom, 1), 6)),
+);
 const liveIdSchema = searchIdentifierSchema.check(z.minLength(1), z.maxLength(128));
 const livePlayerIdSchema = liveIdSchema.check(z.regex(/^\d+$/));
 
@@ -94,6 +103,13 @@ export const viewerSearchSchema = z.pipe(
     previewDifficulty: z.catch(z.optional(difficultyIndexSchema), undefined),
     previewCharacteristic: z.catch(z.optional(z.string().check(z.minLength(1), z.maxLength(64))), undefined),
     previewStartSeconds: z.catch(z.optional(nonnegativeNumberSchema), undefined),
+    time: z.catch(z.optional(nonnegativeNumberSchema), undefined),
+    speed: z.catch(z.optional(playbackRateSchema), undefined),
+    loop: z.catch(z.optional(z.number().check(z.positive())), undefined),
+    mark: z.catch(z.optional(z.boolean()), undefined),
+    slice: z.catch(z.optional(z.boolean()), undefined),
+    embed: z.catch(z.optional(z.boolean()), undefined),
+    zoom: z.catch(z.optional(zoomSchema), undefined),
     autoplay: z.catch(z.optional(z.boolean()), undefined),
     hideUI: z.catch(z.optional(z.boolean()), undefined),
     isolatedSettings: z.catch(z.optional(z.boolean()), undefined),
@@ -164,6 +180,13 @@ export const viewerSearchSchema = z.pipe(
         previewDifficulty: undefined,
         previewCharacteristic: undefined,
         previewStartSeconds: undefined,
+        time: undefined,
+        speed: undefined,
+        loop: undefined,
+        mark: undefined,
+        slice: undefined,
+        embed: undefined,
+        zoom: undefined,
         autoplay: undefined,
         playerId: undefined,
         tournamentId: undefined,
@@ -186,6 +209,12 @@ export const viewerSearchSchema = z.pipe(
         previewDifficulty: undefined,
         previewCharacteristic: undefined,
         previewStartSeconds: undefined,
+        time: undefined,
+        speed: undefined,
+        loop: undefined,
+        mark: undefined,
+        slice: undefined,
+        zoom: undefined,
       };
     }
     if (search.replayUrl !== undefined)

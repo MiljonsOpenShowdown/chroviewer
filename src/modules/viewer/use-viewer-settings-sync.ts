@@ -78,6 +78,10 @@ export function useViewerSettingsSync({
   }, [settings.previewHitLine]);
 
   useEffect(() => {
+    viewerRef.current?.view.setShowHitboxes(settings.showHitboxes);
+  }, [settings.showHitboxes]);
+
+  useEffect(() => {
     const mode: LightshowMode = authoritativeLightshowMode ?? (settings.staticLights ? 'static' : 'full');
     if (isForcedLightshowMode(lightshowModeRef.current) && mode === 'full') return;
     lightshowModeRef.current = mode;

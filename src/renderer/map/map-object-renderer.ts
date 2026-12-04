@@ -82,6 +82,7 @@ import {
   sampleNoodleRenderObject,
 } from './noodle-object-runtime';
 import { NoodleObjectTransform } from './noodle-object-transform';
+import { NoteHitboxes } from './note-hitboxes';
 
 interface ArcEntry {
   mesh: Mesh<BufferGeometry, ShaderMaterial>;
@@ -116,6 +117,7 @@ const unitScale: Rgb = [1, 1, 1];
 
 export class MapObjectRenderer {
   private readonly hitLine = new Mesh(new PlaneGeometry(2.5, 0.025), createHitLineMaterial());
+  private readonly hitboxes = new NoteHitboxes();
   private readonly noteReflection = createNoteReflection();
   private readonly sliderMistNoise = new TextureLoader().load(
     `${import.meta.env.BASE_URL}textures/slider-mist-noise.png`,
@@ -167,6 +169,7 @@ export class MapObjectRenderer {
   private previewHitLine = false;
   private previewNotesLookAtPlayer = false;
   private gameplayNotesVisible = true;
+  private showHitboxes = false;
   private instanceGroups: InstancedGroup[] = [];
   private arcEntries: ArcEntry[] = [];
   private noteReplayWindows: ActiveWindowIndex | null = null;
@@ -193,7 +196,7 @@ export class MapObjectRenderer {
     this.hitLine.geometry.rotateX(-Math.PI / 2);
     this.hitLine.position.set(0, 0.01, -Z_OFFSET);
     this.hitLine.visible = false;
-    this.root.add(this.hitLine);
+    this.root.add(this.hitLine, this.hitboxes.root);
   }
 
   setMap(data: MapRenderData, colors: ColorScheme) {
@@ -303,6 +306,7 @@ export class MapObjectRenderer {
       this.wallFakeGlows,
     ];
     for (const group of this.instanceGroups) this.root.add(group.mesh);
+    this.hitboxes.setCapacity(data.capacity.notes + data.capacity.chainLinks, data.capacity.bombs);
     this.setScreenDisplacementEffects(this.screenDisplacementEffects);
 
     this.arcEntries = data.arcs.map((arc) => {
@@ -409,6 +413,13 @@ export class MapObjectRenderer {
     this.invalidate();
   }
 
+  setShowHitboxes(enabled: boolean) {
+    if (enabled === this.showHitboxes) return;
+    this.showHitboxes = enabled;
+    this.hitboxes.root.visible = enabled;
+    this.invalidate();
+  }
+
   setPreviewHitLine(enabled: boolean) {
     if (enabled === this.previewHitLine) return;
     this.previewHitLine = enabled;
@@ -441,6 +452,7 @@ export class MapObjectRenderer {
     this.camera.getWorldPosition(this.cameraPosition);
     const replayTime = songBpmTimeToSeconds(now, data.songBpm);
     for (const group of this.instanceGroups) group.begin();
+    this.hitboxes.begin();
     const replayLoaded = replayView.hasReplay;
     const hitPreviewNotes = !replayLoaded && this.previewHitNotes;
     this.hitLine.visible = this.gameplayNotesVisible && !replayLoaded && this.previewHitLine;
@@ -510,6 +522,7 @@ export class MapObjectRenderer {
           note.customColor ?? (note.colorIndex === 1 ? colors.rightNote : colors.leftNote),
         );
         if (bodyDissolve > 0) this.noteBodies[colorIndex]?.push(this.matrix, color, bodyDissolve, index + 1);
+        if (this.showHitboxes && interactable) this.hitboxes.pushNote(this.matrix, note.dot);
         const faceVisible = noodle.dissolveArrow !== undefined || movementBeat < note.spawnBeat + duration * 0.75;
         if (arrowDissolve > 0 && faceVisible) {
           if (note.dot) {
@@ -557,6 +570,9 @@ export class MapObjectRenderer {
         bomb.worldRotation,
         preJumpPosition,
       );
+      if (this.showHitboxes && (noodle.interactable === undefined || noodle.interactable >= 1)) {
+        this.hitboxes.pushBomb(this.matrix);
+      }
       this.bombs?.push(
         this.matrix,
         animatedNoodleColor(noodle.color, bomb.customColor ?? BOMB_COLOR),
@@ -604,6 +620,9 @@ export class MapObjectRenderer {
           link.customColor ?? (link.colorIndex === 1 ? colors.rightNote : colors.leftNote),
         );
         this.links[colorIndex]?.push(this.matrix, color, noodle.dissolve ?? 1, index + 1);
+        if (this.showHitboxes && interactable) {
+          this.hitboxes.pushChainLink(this.matrix, link.unitsPerBeat * link.timeToPrevColorNoteBeats);
+        }
       }
     }
 
@@ -756,6 +775,7 @@ export class MapObjectRenderer {
       if (timeSeconds !== undefined) timeSeconds.value = (now * 60) / data.songBpm;
     }
     for (const group of this.instanceGroups) group.end();
+    this.hitboxes.end();
   }
 
   clear() {
@@ -783,6 +803,8 @@ export class MapObjectRenderer {
     this.obstacleColorMaterials = [];
     this.noteLookStates.clear();
     this.hitLine.visible = false;
+    this.hitboxes.begin();
+    this.hitboxes.end();
     this.data = null;
     this.colors = null;
     this.objectBeat = Number.NaN;
@@ -790,7 +812,8 @@ export class MapObjectRenderer {
 
   dispose() {
     this.clear();
-    this.root.remove(this.hitLine);
+    this.root.remove(this.hitLine, this.hitboxes.root);
+    this.hitboxes.dispose();
     this.hitLine.geometry.dispose();
     this.hitLine.material.dispose();
     this.noteReflection.dispose();

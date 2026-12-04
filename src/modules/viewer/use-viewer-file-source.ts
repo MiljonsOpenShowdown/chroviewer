@@ -18,16 +18,15 @@ import type {
 import { parseMapPackage } from './parse-map-package';
 import { legacyMetadataFromFilename, parseReplayBytes } from './replay-loaders';
 import { sourceErrorMessage } from './source-error-message';
+import type { ViewerSearch } from './viewer-search';
 import type { DifficultyRow, MapIdentity, MapMeta, ViewerSourceLink } from './viewer-types';
 
-export interface PendingSharedView {
-  autoplay?: boolean;
+export type PendingSharedView = Pick<ViewerSearch, 'autoplay' | 'beat' | 'time' | 'speed' | 'loop'> & {
   difficultyIndex?: number;
-  beat?: number;
   startSeconds?: number;
   difficultyRank?: number;
   characteristic?: string;
-}
+};
 
 export interface LoadedSourceContext {
   identity?: MapIdentity;

@@ -80,6 +80,7 @@ export interface ChainLinkInstance extends ObjectMotion {
   replayEndTime?: number;
   replayEventType?: ReplayNoteEventType;
   replayIdentity?: ChainReplayIdentity;
+  timeToPrevColorNoteBeats: number;
 }
 
 interface NoteReplayIdentity {
@@ -560,6 +561,7 @@ function buildMapRenderDataForPlayers(
         replayEndTime: replayEvent?.time,
         replayEventType: replayEvent?.eventType,
         replayIdentity: replayable ? { time: noteTime, colorType: replayColorType } : undefined,
+        timeToPrevColorNoteBeats: (link.t * (chain.tailSongBpmTime - chain.songBpmTime)) / 2,
       });
     }
   }

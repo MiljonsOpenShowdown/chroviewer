@@ -12,6 +12,7 @@ export interface ViewerSettings {
   screenDisplacementEffects: boolean;
   previewHitNotes: boolean;
   previewHitLine: boolean;
+  showHitboxes: boolean;
   previewNotesLookAtPlayer: boolean;
   renderScale: number;
   staticLights: boolean;
@@ -274,6 +275,7 @@ export const DEFAULT_VIEWER_SETTINGS: ViewerSettings = {
   screenDisplacementEffects: true,
   previewHitNotes: true,
   previewHitLine: false,
+  showHitboxes: false,
   previewNotesLookAtPlayer: false,
   renderScale: 1,
   staticLights: false,
@@ -375,6 +377,7 @@ const viewerSettingsObjectSchema = z.object({
   screenDisplacementEffects: z.catch(z.boolean(), DEFAULT_VIEWER_SETTINGS.screenDisplacementEffects),
   previewHitNotes: z.catch(z.boolean(), DEFAULT_VIEWER_SETTINGS.previewHitNotes),
   previewHitLine: z.catch(z.boolean(), DEFAULT_VIEWER_SETTINGS.previewHitLine),
+  showHitboxes: z.catch(z.boolean(), DEFAULT_VIEWER_SETTINGS.showHitboxes),
   previewNotesLookAtPlayer: z.catch(z.boolean(), DEFAULT_VIEWER_SETTINGS.previewNotesLookAtPlayer),
   renderScale: numberSetting(DEFAULT_VIEWER_SETTINGS.renderScale, 0.5, 1.5),
   staticLights: z.catch(z.boolean(), DEFAULT_VIEWER_SETTINGS.staticLights),

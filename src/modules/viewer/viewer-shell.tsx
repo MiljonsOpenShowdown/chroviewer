@@ -24,6 +24,7 @@ import {
 import { useTranslations } from 'use-intl';
 
 import { isForcedLightshowMode, type LightshowMode } from '../../core/lighting/basic-light';
+import { closestCut, cutAngleTolerance, cutSlice } from '../../core/replay/cut-slice';
 import { defaultViewerSettings, loadViewerSettings, sanitizeViewerSettings } from '../../core/viewer-settings';
 import { environmentCatalog } from '../../renderer/environment/environment-catalog';
 import { AI_DIFFICULTY_RANKS } from '../ai/ai-map';
@@ -48,11 +49,13 @@ import {
   parseWatchPartyViewerSettings,
   preserveLocalWatchPartyViewerSettings,
 } from '../watch-party/watch-party-viewer-settings';
+import { CutMarker } from './components/cut-marker';
 import { MapSummaryCard } from './components/map-summary-card';
 import { ReplayOrthoOverlay } from './components/replay-ortho-overlay';
 import { SourcePicker } from './components/source-picker';
 import { ViewerActions } from './components/viewer-actions';
 import { ViewerOverlay } from './components/viewer-overlay';
+import { useLoopCapture } from './loop-capture';
 import { buildTimelineMarkers } from './timeline-markers';
 import { TransportControls } from './transport/transport-controls';
 import { AI_PLAYER_CHOICE, useAiModelAvailability, useAiPlayers, useAiPreview, type AiPlayTarget } from './use-ai-play';
@@ -144,6 +147,7 @@ export function ViewerShell({ multiview }: ViewerShellProps = {}) {
   const externallyConfiguredSettings =
     embeddedSource || multiview !== undefined || hasExternallyConfiguredSettings(search);
   const [performance, setPerformance] = useState(() => renderPerformanceForSearch(search));
+  const embedded = search.embed === true;
   const [settings, setSettings] = useState(() => {
     // Isolated embeds must be deterministic: defaults first, then URL/message
     // overrides. They neither read from nor write to another viewer's settings.
@@ -582,7 +586,7 @@ export function ViewerShell({ multiview }: ViewerShellProps = {}) {
     autoHide: remoteActive ? false : settings.autoHide,
     beatStep: transport.beatStepNumerator / transport.beatStepDenominator,
     playing: transport.playing,
-    transportReadOnly: remoteActive,
+    transportReadOnly: remoteActive || embedded,
     setActivePanel,
     setChromeVisible,
     triggerRef,
@@ -597,7 +601,8 @@ export function ViewerShell({ multiview }: ViewerShellProps = {}) {
   const displayBeat = quantizedBeatAt(transport.time, sources.songBpm, beatStep);
 
   function seekByWheel(event: ReactWheelEvent) {
-    if (remoteActive || session.selectedKey === '' || event.deltaY === 0 || event.ctrlKey || event.metaKey) return;
+    if (remoteActive || embedded || session.selectedKey === '' || event.deltaY === 0 || event.ctrlKey || event.metaKey)
+      return;
     transport.seekBeats(
       Math.sign(event.deltaY) * beatStep * (settings.reverseTimelineScroll ? -1 : 1),
       sources.songBpm,
@@ -634,6 +639,37 @@ export function ViewerShell({ multiview }: ViewerShellProps = {}) {
           characteristic: selectedInfoDifficulty.characteristic,
         }
       : null;
+  const markedCut = useMemo(
+    () =>
+      search.mark !== true || search.time === undefined || replay === null
+        ? undefined
+        : closestCut(replay.notes, search.time),
+    [replay, search.mark, search.time],
+  );
+  const markReach = search.loop === undefined ? 0.25 : search.loop / 4;
+  const cutSliceOverlay = useMemo(
+    () =>
+      markedCut === undefined || search.loop === undefined || search.slice !== true || replay === null
+        ? null
+        : cutSlice(markedCut, cutAngleTolerance(replay.metadata.modifiers)),
+    [markedCut, replay, search.loop, search.slice],
+  );
+  const cutMarkerRef = useRef<HTMLDivElement>(null);
+  useLoopCapture({
+    enabled: embedded && search.loop !== undefined,
+    looping: transport.looping,
+    canvasRef: session.canvasRef,
+    clockRef: transport.clockRef,
+    viewerRef: session.viewerRef,
+    markerRef: cutMarkerRef,
+    cut: markedCut,
+    reach: markReach,
+    slice: cutSliceOverlay,
+  });
+  useEffect(() => {
+    if (search.zoom === undefined) return;
+    session.viewerRef.current?.view.setStaticReplayCameraFocus(search.zoom, markedCut?.cutPoint ?? null);
+  }, [markedCut, search.zoom, session.viewerReady]);
   const replayNoteCount = replay?.notes.length ?? 0;
   const replayPauseCount = replay?.pauses.length ?? 0;
   const latestPauseDuration = replay?.pauses.at(-1)?.duration;
@@ -815,6 +851,16 @@ export function ViewerShell({ multiview }: ViewerShellProps = {}) {
           }}
           onWheel={seekByWheel}
         />
+        {markedCut !== undefined && session.selectedKey !== '' && (
+          <CutMarker
+            clockRef={transport.clockRef}
+            cut={markedCut}
+            markerRef={cutMarkerRef}
+            reach={markReach}
+            slice={cutSliceOverlay}
+            viewerRef={session.viewerRef}
+          />
+        )}
       </div>
 
       {configuredPoolShowcase && (
@@ -977,7 +1023,7 @@ export function ViewerShell({ multiview }: ViewerShellProps = {}) {
         }}
       />
 
-      {!hideUI && (showMapCard || remoteActive) && (
+      {!hideUI && !embedded && (showMapCard || remoteActive) && (
         <div
           className={cn(
             'fixed left-3 top-3 z-30 flex max-h-[calc(100dvh-1.5rem)] flex-col items-start gap-2 transition duration-200 max-sm:left-2 max-sm:top-2 max-sm:max-h-[calc(100dvh-1rem)]',
@@ -1078,7 +1124,7 @@ export function ViewerShell({ multiview }: ViewerShellProps = {}) {
         </div>
       )}
 
-      {!hideUI && (
+      {!hideUI && !embedded && (
         <ViewerActions
           aboutOpen={activePanel === 'about'}
           aboutTriggerVisible={!sourcePickerVisible}
@@ -1104,6 +1150,7 @@ export function ViewerShell({ multiview }: ViewerShellProps = {}) {
       )}
 
       {!hideUI &&
+        !embedded &&
         session.selectedKey !== '' &&
         (!partyActive || (party.mapReady && (partyIsHost || party.serverState?.mapRevealed === true))) && (
           <TransportControls

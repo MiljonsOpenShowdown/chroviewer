@@ -1,5 +1,14 @@
 import { Result } from 'better-result';
-import { BufferAttribute, BufferGeometry, Group, Mesh, PerspectiveCamera, Scene, type WebGLRenderer } from 'three';
+import {
+  BufferAttribute,
+  BufferGeometry,
+  Group,
+  Mesh,
+  PerspectiveCamera,
+  Scene,
+  Vector3,
+  type WebGLRenderer,
+} from 'three';
 
 import { HeckBaseProviderRuntime } from '../core/animation/base-provider';
 import { songBpmTimeToSeconds } from '../core/beatmap/bpm';
@@ -12,7 +21,7 @@ import { applyReplayHeightEvents, applyReplayNoteEvents, type MapRenderData } fr
 import type { PlayerColors } from '../core/player-colors';
 import { DEFAULT_REPLAY_PLAYER_STYLE, playerSaberSettings, type ReplayPlayerStyle } from '../core/replay-player-style';
 import type { HitScoreVisualizerConfig } from '../core/replay/hit-score-visualizer';
-import type { Replay, ReplayHeightEvent, ReplayNoteEvent } from '../core/replay/types';
+import type { Replay, ReplayHeightEvent, ReplayNoteEvent, ReplayVector3 } from '../core/replay/types';
 import {
   DEFAULT_REPLAY_CAMERA_SETTINGS,
   type ReplayCameraSettings,
@@ -43,6 +52,7 @@ import { DEFAULT_QUALITY } from './quality';
 import { DEFAULT_RENDER_PERFORMANCE, type RenderPerformanceOptions } from './render-performance';
 import type { RenderView } from './renderer-lifecycle';
 import { hudLayoutFor } from './replay/hud/hud-layouts';
+import { hudTextSyncing } from './replay/hud/primitives';
 import { ReplayOrthographicOverlay } from './replay/orthographic-overlay';
 import type { ReplayCameraMode } from './replay/replay-camera';
 import { ReplayView } from './replay/replay-view';
@@ -68,6 +78,7 @@ export class MapView implements RenderView {
     0.1,
     GAMEPLAY_CAMERA_FAR,
   );
+  private readonly projectedPoint = new Vector3();
   private readonly playerCameraRoot = new Group();
   private readonly playerCameraHead = new Group();
   private readonly noodlePlayerTransform = new NoodlePlayerTransform();
@@ -585,6 +596,10 @@ export class MapView implements RenderView {
     this.mapObjects.setPreviewHitNotes(enabled);
   }
 
+  setShowHitboxes(enabled: boolean) {
+    this.mapObjects.setShowHitboxes(enabled);
+  }
+
   setPreviewHitLine(enabled: boolean) {
     this.mapObjects.setPreviewHitLine(enabled);
   }
@@ -809,6 +824,20 @@ export class MapView implements RenderView {
       this.skybox.visible = skyboxVisible;
       if (environmentRoot !== undefined) environmentRoot.visible = environmentVisible;
     }
+  }
+
+  setStaticReplayCameraFocus(zoom: number, focus: ReplayVector3 | null) {
+    this.replayView.setStaticCameraFocus(zoom, focus === null ? null : new Vector3(focus.x, focus.y, -focus.z));
+  }
+
+  get textSyncing() {
+    return hudTextSyncing();
+  }
+
+  projectReplayPoint({ x, y, z }: ReplayVector3) {
+    const point = this.projectedPoint.set(x, y, -z).project(this.camera);
+    if (Math.abs(point.z) > 1) return null;
+    return { x: (point.x + 1) / 2, y: (1 - point.y) / 2 };
   }
 
   contextRestored() {
