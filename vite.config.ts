@@ -4,6 +4,7 @@ import viteReact from '@vitejs/plugin-react';
 import rsc from '@vitejs/plugin-rsc';
 import { nitro } from 'nitro/vite';
 import { defineConfig, lazyPlugins } from 'vite-plus';
+import { configDefaults } from 'vite-plus/test/config';
 
 export default defineConfig(({ mode }) => {
   const securityHeaders = {
@@ -144,6 +145,7 @@ export default defineConfig(({ mode }) => {
       '*.{js,jsx,ts,tsx}': 'vp lint --fix',
     },
     test: {
+      exclude: [...configDefaults.exclude, '.00/**', 'test/**'],
       passWithNoTests: true,
     },
     plugins:

@@ -2,21 +2,13 @@ import { create, fromBinary, toBinary } from '@bufbuild/protobuf';
 import { Result } from 'better-result';
 
 import { env } from '../../env';
-import { LiveChatMessageRequestSchema } from './generated/proto/scoresaber/live/v1/chat_pb';
 import { LivePlayerPlatform, LudusClientType } from './generated/proto/scoresaber/live/v1/common_pb';
-import { LudusEnvelopeSchema, type LudusEnvelope } from './generated/proto/scoresaber/live/v1/ludus_pb';
-import { FollowRoomRequestSchema, LudusRoomContextType } from './generated/proto/scoresaber/live/v1/room_actions_pb';
-import { ConnectRequestSchema, HeartbeatSchema } from './generated/proto/scoresaber/live/v1/session_pb';
-import {
-  ClearWatchPartyMapRequestSchema,
-  MuteWatchPartyParticipantRequestSchema,
-  SetWatchPartyMapRequestSchema,
-  SetWatchPartyPlaybackStateRequestSchema,
-  SetWatchPartyViewerSettingsRequestSchema,
-  UnmuteWatchPartyParticipantRequestSchema,
-  type WatchPartyMap,
-  type WatchPartyViewerSettings,
+import { LudusEnvelopeSchema } from './generated/proto/scoresaber/live/v1/ludus_pb';
+import { LudusRoomContextType } from './generated/proto/scoresaber/live/v1/room_actions_pb';
+import type {
+  WatchPartyMap,
   WatchPartyPlaybackState,
+  WatchPartyViewerSettings,
 } from './generated/proto/scoresaber/live/v1/watch_party_pb';
 
 const protocolVersion = 1;
@@ -27,7 +19,9 @@ interface EnvelopeOptions {
   sequence: bigint;
 }
 
-function encodeEnvelope(body: LudusEnvelope['body'], options: EnvelopeOptions) {
+type LudusEnvelopeInit = NonNullable<Parameters<typeof create<typeof LudusEnvelopeSchema>>[1]>;
+
+function encodeEnvelope(body: NonNullable<LudusEnvelopeInit['body']>, options: EnvelopeOptions) {
   return toBinary(
     LudusEnvelopeSchema,
     create(LudusEnvelopeSchema, {
@@ -52,7 +46,7 @@ export function encodeConnectEnvelope(
   return encodeEnvelope(
     {
       case: 'connectRequest',
-      value: create(ConnectRequestSchema, {
+      value: {
         authToken: input.authToken,
         playerId: input.playerId,
         tournamentId: input.tournamentId,
@@ -60,7 +54,7 @@ export function encodeConnectEnvelope(
         clientType: LudusClientType.SPECTATOR,
         initialRoomContext:
           input.tournamentId === undefined ? LudusRoomContextType.PUBLIC_PRESENCE : LudusRoomContextType.TOURNAMENT,
-      }),
+      },
     },
     { sequence },
   );
@@ -70,12 +64,12 @@ export function encodeWatchPartyConnectEnvelope(authToken: string, playerId: str
   return encodeEnvelope(
     {
       case: 'connectRequest',
-      value: create(ConnectRequestSchema, {
+      value: {
         authToken,
         playerId,
         clientType: LudusClientType.WEBSITE,
         initialRoomContext: LudusRoomContextType.WATCH_PARTY,
-      }),
+      },
     },
     { sequence },
   );
@@ -85,7 +79,7 @@ export function encodeFollowRoomEnvelope(matchId: string, playerId: string, sequ
   return encodeEnvelope(
     {
       case: 'followRoomRequest',
-      value: create(FollowRoomRequestSchema, { matchId, playerId }),
+      value: { matchId, playerId },
     },
     { sequence, connectionId },
   );
@@ -95,7 +89,7 @@ export function encodeHeartbeatEnvelope(lastReceivedSequence: bigint, sequence: 
   return encodeEnvelope(
     {
       case: 'heartbeat',
-      value: create(HeartbeatSchema, { lastReceivedSequence }),
+      value: { lastReceivedSequence },
     },
     { sequence, connectionId },
   );
@@ -111,7 +105,7 @@ export function encodeChatEnvelope(
   return encodeEnvelope(
     {
       case: 'chatMessageRequest',
-      value: create(LiveChatMessageRequestSchema, { matchId, text }),
+      value: { matchId, text },
     },
     { sequence, connectionId, messageId },
   );
@@ -121,7 +115,7 @@ export function encodeSetWatchPartyMapEnvelope(map: WatchPartyMap, sequence: big
   return encodeEnvelope(
     {
       case: 'setWatchPartyMapRequest',
-      value: create(SetWatchPartyMapRequestSchema, { map }),
+      value: { map },
     },
     { sequence, connectionId },
   );
@@ -131,7 +125,7 @@ export function encodeClearWatchPartyMapEnvelope(sequence: bigint, connectionId:
   return encodeEnvelope(
     {
       case: 'clearWatchPartyMapRequest',
-      value: create(ClearWatchPartyMapRequestSchema),
+      value: {},
     },
     { sequence, connectionId },
   );
@@ -145,7 +139,7 @@ export function encodeSetWatchPartyPlaybackStateEnvelope(
   return encodeEnvelope(
     {
       case: 'setWatchPartyPlaybackStateRequest',
-      value: create(SetWatchPartyPlaybackStateRequestSchema, { playbackState }),
+      value: { playbackState },
     },
     { sequence, connectionId },
   );
@@ -159,7 +153,7 @@ export function encodeSetWatchPartyViewerSettingsEnvelope(
   return encodeEnvelope(
     {
       case: 'setWatchPartyViewerSettingsRequest',
-      value: create(SetWatchPartyViewerSettingsRequestSchema, { viewerSettings }),
+      value: { viewerSettings },
     },
     { sequence, connectionId },
   );
@@ -173,7 +167,7 @@ export function encodeMuteWatchPartyParticipantEnvelope(
   return encodeEnvelope(
     {
       case: 'muteWatchPartyParticipantRequest',
-      value: create(MuteWatchPartyParticipantRequestSchema, { connectionId: participantConnectionId }),
+      value: { connectionId: participantConnectionId },
     },
     { sequence, connectionId },
   );
@@ -187,7 +181,7 @@ export function encodeUnmuteWatchPartyParticipantEnvelope(
   return encodeEnvelope(
     {
       case: 'unmuteWatchPartyParticipantRequest',
-      value: create(UnmuteWatchPartyParticipantRequestSchema, { connectionId: participantConnectionId }),
+      value: { connectionId: participantConnectionId },
     },
     { sequence, connectionId },
   );

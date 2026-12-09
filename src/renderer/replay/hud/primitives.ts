@@ -106,9 +106,11 @@ export function hudText(
   mesh.addEventListener('syncstart', () => {
     syncingHudTexts++;
   });
-  mesh.addEventListener('synccomplete', () => {
+  const finishSync = () => {
     syncingHudTexts--;
-  });
+  };
+  mesh.addEventListener('synccomplete', finishSync);
+  mesh.addEventListener('syncerror', finishSync);
   if (sync) mesh.sync();
   return mesh;
 }

@@ -353,7 +353,7 @@ export function isLiveSocketUrl(value: string) {
 }
 
 export function isRemoteSourceUrl(value: string) {
-  return remoteSourceUrlSchema.safeParse(value).success;
+  return z.validate(remoteSourceUrlSchema, value);
 }
 
 export function viewerSearchForShare(
