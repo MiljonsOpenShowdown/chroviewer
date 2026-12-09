@@ -122,14 +122,6 @@ const playerSchema: z.ZodType<PlayerContract> = z.object({
   }),
 });
 
-function mapLookup(leaderboard: LeaderboardContract): MapLookup {
-  const label = leaderboard.difficulty.rawDifficulty.replace(/^_/, '').replaceAll('_', ' ');
-  return {
-    label: label === '' ? leaderboard.map.songName : `${leaderboard.map.songName} - ${label}`,
-    hash: leaderboard.map.hash,
-  };
-}
-
 export function scoreSaberReference(input: string): ScoreSaberReference | null {
   const value = input.trim();
   const prefixedScore = /^(?:ss|scoresaber):\s*(\d+)$/i.exec(value)?.[1];
@@ -137,7 +129,7 @@ export function scoreSaberReference(input: string): ScoreSaberReference | null {
   const normalized = /^[a-z]+:\/\//i.test(value) ? value : `https://${value}`;
   if (!URL.canParse(normalized)) return null;
   const url = new URL(normalized);
-  if (!/(^|\.)scoresaber\.com$/i.test(url.hostname)) return null;
+  if (url.hostname !== 'scoresaber.com' && !url.hostname.endsWith('.scoresaber.com')) return null;
   const score = url.searchParams.get('scoreId') ?? /\/(?:score|scores)\/(\d+)/i.exec(url.pathname)?.[1];
   if (score !== undefined && /^\d+$/.test(score)) return { kind: 'score', id: score };
   const leaderboard = /\/leaderboard\/(\d+)/i.exec(url.pathname)?.[1];
@@ -213,23 +205,113 @@ export async function fetchScoreSaberLeaderboards(
       }),
     );
   }
-  const leaderboards = await requestJson(
-    `${env.VITE_SCORESABER_API_URL}/api/v2/leaderboards/hash/${hash}`,
-    leaderboardDifficultiesSchema,
+  return requestJson(`${env.VITE_SCORESABER_API_URL}/api/v2/leaderboards/hash/${hash}`, leaderboardDifficultiesSchema, {
+    ...options,
+    source: 'scoresaber',
+    label: `ScoreSaber map ${hash}`,
+    operation: 'load-map-leaderboards',
+  });
+}
+
+export async function fetchScoreSaberPlayer(
+  playerId: string,
+  options: ResolveOptions = {},
+): Promise<SourceResult<ScoreSaberReplayPlayer>> {
+  if (!/^\d+$/.test(playerId)) {
+    return Result.err(
+      new SourceError({
+        message: 'invalid ScoreSaber player ID',
+        source: 'scoresaber',
+        operation: 'parse-player-id',
+      }),
+    );
+  }
+  const player = await requestJson(`${env.VITE_SCORESABER_API_URL}/api/v2/players/${playerId}`, playerSchema, {
+    ...options,
+    source: 'scoresaber',
+    label: `ScoreSaber player ${playerId}`,
+    operation: 'load-player',
+  });
+  return player.map((value) => replayPlayer(value, { id: playerId, name: 'Player', avatar: '', country: '' }));
+}
+
+export async function fetchScoreSaberReplay(
+  scoreId: string,
+  options: ResolveOptions = {},
+): Promise<SourceResult<ScoreSaberReplaySource>> {
+  const metadataPromise = fetchScoreSaberReplayMetadata(scoreId, options);
+  const replayPromise = fetchScoreSaberReplayFile(scoreId, options);
+  return Result.gen(async function* () {
+    const metadata = yield* Result.await(metadataPromise);
+    const [replay, player] = await Promise.all([
+      metadata.scoreId === scoreId ? replayPromise : fetchScoreSaberReplayFile(metadata.scoreId, options),
+      requestJson(`${env.VITE_SCORESABER_API_URL}/api/v2/players/${metadata.playerId}`, playerSchema, {
+        ...options,
+        source: 'scoresaber',
+        label: `ScoreSaber player ${metadata.playerId}`,
+        operation: 'load-player',
+      }),
+    ]);
+    if (replay.isErr()) return replay;
+    return Result.ok({
+      scoreId: metadata.scoreId,
+      hash: metadata.hash,
+      difficulty: metadata.difficulty,
+      characteristic: metadata.characteristic,
+      player: player.isOk() ? replayPlayer(player.value, metadata.player) : metadata.player,
+      replay: replay.value,
+    });
+  });
+}
+
+export async function fetchScoreSaberReplayMetadata(scoreId: string, options: ResolveOptions = {}) {
+  if (!/^\d+$/.test(scoreId)) {
+    return Result.err(
+      new SourceError({
+        message: 'invalid ScoreSaber score ID',
+        source: 'scoresaber',
+        operation: 'parse-score-id',
+      }),
+    );
+  }
+  const score = await requestJson(
+    `${env.VITE_SCORESABER_API_URL}/api/v2/scores/${scoreId}?includeScoreStats=false`,
+    scoreSchema,
     {
       ...options,
       source: 'scoresaber',
-      label: `ScoreSaber map ${hash}`,
-      operation: 'load-map-leaderboards',
+      label: `ScoreSaber score ${scoreId}`,
+      operation: 'load-score',
     },
   );
-  return leaderboards.map((values) =>
-    values.map(({ id, difficulty, gameMode }) => ({
-      id,
-      difficulty,
-      gameMode,
-    })),
-  );
+  return score.andThen((value) => replayMetadata(value, scoreId));
+}
+
+export async function fetchScoreSaberReplayFile(scoreId: string, options: ResolveOptions = {}) {
+  if (!/^\d+$/.test(scoreId)) {
+    return Result.err(
+      new SourceError({
+        message: 'invalid ScoreSaber score ID',
+        source: 'scoresaber',
+        operation: 'parse-score-id',
+      }),
+    );
+  }
+  return requestArrayBuffer(`${env.VITE_SCORESABER_API_URL}/api/v2/scores/${scoreId}/replay`, {
+    ...options,
+    source: 'scoresaber',
+    label: `ScoreSaber replay ${scoreId}`,
+    operation: 'download-replay',
+  });
+}
+
+function mapLookup(leaderboard: LeaderboardContract): MapLookup {
+  const raw = leaderboard.difficulty.rawDifficulty;
+  const label = (raw.startsWith('_') ? raw.slice(1) : raw).replaceAll('_', ' ');
+  return {
+    label: label === '' ? leaderboard.map.songName : `${leaderboard.map.songName} - ${label}`,
+    hash: leaderboard.map.hash,
+  };
 }
 
 export async function fetchTopScoreSaberScore(leaderboardId: number, options: ResolveOptions = {}) {
@@ -295,97 +377,4 @@ function replayPlayer(player: PlayerContract, fallback: ScoreSaberReplayPlayer) 
     rank: player.stats.rank > 0 ? player.stats.rank : undefined,
     countryRank: player.stats.countryRank > 0 ? player.stats.countryRank : undefined,
   };
-}
-
-export async function fetchScoreSaberPlayer(
-  playerId: string,
-  options: ResolveOptions = {},
-): Promise<SourceResult<ScoreSaberReplayPlayer>> {
-  if (!/^\d+$/.test(playerId)) {
-    return Result.err(
-      new SourceError({
-        message: 'invalid ScoreSaber player ID',
-        source: 'scoresaber',
-        operation: 'parse-player-id',
-      }),
-    );
-  }
-  const player = await requestJson(`${env.VITE_SCORESABER_API_URL}/api/v2/players/${playerId}`, playerSchema, {
-    ...options,
-    source: 'scoresaber',
-    label: `ScoreSaber player ${playerId}`,
-    operation: 'load-player',
-  });
-  return player.map((value) => replayPlayer(value, { id: playerId, name: 'Player', avatar: '', country: '' }));
-}
-
-export async function fetchScoreSaberReplay(
-  scoreId: string,
-  options: ResolveOptions = {},
-): Promise<SourceResult<ScoreSaberReplaySource>> {
-  const metadataPromise = fetchScoreSaberReplayMetadata(scoreId, options);
-  const replayPromise = fetchScoreSaberReplayFile(scoreId, options);
-  return Result.gen(async function* () {
-    const metadata = yield* Result.await(metadataPromise);
-    const [replay, player] = await Promise.all([
-      metadata.scoreId === scoreId ? replayPromise : fetchScoreSaberReplayFile(metadata.scoreId, options),
-      requestJson(`${env.VITE_SCORESABER_API_URL}/api/v2/players/${metadata.playerId}`, playerSchema, {
-        ...options,
-        source: 'scoresaber',
-        label: `ScoreSaber player ${metadata.playerId}`,
-        operation: 'load-player',
-      }),
-    ]);
-    if (replay.isErr()) return replay;
-    return Result.ok({
-      scoreId: metadata.scoreId,
-      hash: metadata.hash,
-      difficulty: metadata.difficulty,
-      characteristic: metadata.characteristic,
-      player: player.isOk() ? replayPlayer(player.value, metadata.player) : metadata.player,
-      replay: replay.value,
-    });
-  });
-}
-
-export async function fetchScoreSaberReplayMetadata(scoreId: string, options: ResolveOptions = {}) {
-  if (!/^\d+$/.test(scoreId)) {
-    return Result.err(
-      new SourceError({
-        message: 'invalid ScoreSaber score ID',
-        source: 'scoresaber',
-        operation: 'parse-score-id',
-      }),
-    );
-  }
-  return Result.gen(async function* () {
-    const score = yield* Result.await(
-      requestJson(`${env.VITE_SCORESABER_API_URL}/api/v2/scores/${scoreId}?includeScoreStats=false`, scoreSchema, {
-        ...options,
-        source: 'scoresaber',
-        label: `ScoreSaber score ${scoreId}`,
-        operation: 'load-score',
-      }),
-    );
-    return replayMetadata(score, scoreId);
-  });
-}
-
-export function fetchScoreSaberReplayFile(scoreId: string, options: ResolveOptions = {}) {
-  return /^\d+$/.test(scoreId)
-    ? requestArrayBuffer(`${env.VITE_SCORESABER_API_URL}/api/v2/scores/${scoreId}/replay`, {
-        ...options,
-        source: 'scoresaber',
-        label: `ScoreSaber replay ${scoreId}`,
-        operation: 'download-replay',
-      })
-    : Promise.resolve(
-        Result.err(
-          new SourceError({
-            message: 'invalid ScoreSaber score ID',
-            source: 'scoresaber',
-            operation: 'parse-score-id',
-          }),
-        ),
-      );
 }

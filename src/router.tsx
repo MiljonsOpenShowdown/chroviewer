@@ -19,6 +19,26 @@ export interface RouterContext {
   queryClient: QueryClient;
 }
 
+export function getRouter() {
+  const queryClient = createQueryClient();
+
+  return createRouter({
+    routeTree,
+    context: { queryClient },
+    defaultErrorComponent: ErrorFallback,
+    defaultOnCatch: (error) => {
+      console.error(error);
+    },
+    defaultPendingComponent: PendingFallback,
+    defaultPreload: 'intent',
+    defaultPreloadDelay: 30,
+    defaultViewTransition: false,
+    scrollRestoration: true,
+    parseSearch: parseUrlSearch,
+    stringifySearch: stringifyUrlSearch,
+  });
+}
+
 const replaySaberSearchKeys = [
   'preferReplayColors',
   'preferReplayEnvironmentColors',
@@ -146,26 +166,29 @@ const searchKeyAliases = new Map(
   }),
 );
 
-const stringSearchAliases = {
-  party: ['party'],
-  map: ['map'],
-  replayUrl: ['replayurl'],
-  scoreId: ['scoreid', 'ssscoreid'],
-  playerId: ['playerid'],
-  liveSource: ['livesource'],
-  tournamentId: ['tournamentid'],
-  roomId: ['roomid'],
-  matchId: ['matchid'],
-  watcherPlayerId: ['watcherplayerid'],
-  authToken: ['authtoken'],
-  syncGroup: ['syncgroup'],
-  ss: ['ss'],
-  bl: ['bl'],
-  catchupUrl: ['catchupurl'],
-  liveUrl: ['liveurl'],
-  showcaseConfig: ['showcaseconfig'],
-  poolShowcaseConfig: ['poolshowcaseconfig'],
-};
+// Preserve string identifiers (e.g. 64-bit Steam IDs) as exact strings rather
+// than letting TanStack Router's JSON parser coerce them into lossy numbers.
+const stringSearchKeys = new Set([
+  'party',
+  'map',
+  'replayUrl',
+  'scoreId',
+  'characteristic',
+  'playerId',
+  'tournamentId',
+  'roomId',
+  'matchId',
+  'watcherPlayerId',
+  'authToken',
+  'liveSource',
+  'syncGroup',
+  'ss',
+  'bl',
+  'catchupUrl',
+  'liveUrl',
+  'showcaseConfig',
+  'poolShowcaseConfig',
+]);
 
 // /br score ID lists: a repeated key (legacy ss=1&ss=2) joins into the canonical comma list ss=1,2
 const commaListSearchKeys = new Set(['ss', 'bl']);
@@ -184,9 +207,17 @@ export function parseUrlSearch(search: string) {
     const direct = key.toLowerCase() === canonical.toLowerCase();
     if (parsed[canonical] === undefined || direct) parsed[canonical] = value;
   }
-  const searchParams = new URLSearchParams(search);
-  for (const [canonical, aliases] of Object.entries(stringSearchAliases)) {
-    const values = [...searchParams].filter(([key]) => aliases.includes(key.toLowerCase())).map(([, value]) => value);
+  // Values keep their URL order; the canonical spelling's values go before an alias's
+  const stringValues = new Map<string, { direct: string[]; aliased: string[] }>();
+  for (const [key, value] of new URLSearchParams(search)) {
+    const canonical = searchKeyAliases.get(key.toLowerCase());
+    if (canonical === undefined || !stringSearchKeys.has(canonical)) continue;
+    const entry = stringValues.get(canonical) ?? { direct: [], aliased: [] };
+    (key.toLowerCase() === canonical.toLowerCase() ? entry.direct : entry.aliased).push(value);
+    stringValues.set(canonical, entry);
+  }
+  for (const [canonical, { direct, aliased }] of stringValues) {
+    const values = [...direct, ...aliased];
     const first = values[0];
     if (first === undefined) continue;
     parsed[canonical] = commaListSearchKeys.has(canonical)
@@ -231,26 +262,6 @@ function appendSearchValue(searchParams: URLSearchParams, key: string, value: Ro
     return;
   }
   searchParams.append(key, value instanceof Object ? JSON.stringify(value) : String(value));
-}
-
-export function getRouter() {
-  const queryClient = createQueryClient();
-
-  return createRouter({
-    routeTree,
-    context: { queryClient },
-    defaultErrorComponent: ErrorFallback,
-    defaultOnCatch: (error) => {
-      console.error(error);
-    },
-    defaultPendingComponent: PendingFallback,
-    defaultPreload: 'intent',
-    defaultPreloadDelay: 30,
-    defaultViewTransition: false,
-    scrollRestoration: true,
-    parseSearch: parseUrlSearch,
-    stringifySearch: stringifyUrlSearch,
-  });
 }
 
 declare module '@tanstack/react-router' {

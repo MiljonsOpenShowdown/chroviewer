@@ -112,7 +112,6 @@ interface MaterialTarget {
 }
 
 interface TubeTarget {
-  target: EnvironmentChromaTubeTarget;
   tracks: string[];
   segments: { target: EnvironmentLightSegment; intensityMultiplier: number }[];
   materialLights: {
@@ -415,7 +414,6 @@ export class ChromaTrackRuntime {
       for (const target of targets) addTargetTrack(tubeTracks, track, target);
     }
     this.tubeTargets = [...tubeTracks].map(([target, tracks]) => ({
-      target,
       tracks,
       segments: target.segments.map((segment) => ({
         target: segment,
@@ -448,10 +446,6 @@ export class ChromaTrackRuntime {
     return this.updateFog(beat, context);
   }
 
-  private track(name: string) {
-    return this.tracks.get(name);
-  }
-
   private sampleVector(events: VectorEvent[], beat: number, context?: PointSampleContext) {
     return sampleEvent(latestEvent(events, beat), beat, sampleVector, context);
   }
@@ -471,10 +465,6 @@ export class ChromaTrackRuntime {
 
   private sampleNumber(events: NumberEvent[], beat: number, context?: PointSampleContext) {
     return sampleEvent(latestEvent(events, beat), beat, sampleNumber, context);
-  }
-
-  private sampleNumberEvent(event: NumberEvent, beat: number, context?: PointSampleContext) {
-    return sampleEvent(event, beat, sampleNumber, context);
   }
 
   /**
@@ -528,7 +518,7 @@ export class ChromaTrackRuntime {
       let scale: Vector3Tuple | undefined;
       let until = Number.POSITIVE_INFINITY;
       for (const name of runtime.tracks) {
-        const track = this.track(name);
+        const track = this.tracks.get(name);
         if (track === undefined) continue;
         position = addVector(position, this.sampleVector(track.position, beat, context));
         localPosition = addVector(localPosition, this.sampleVector(track.localPosition, beat, context));
@@ -613,7 +603,7 @@ export class ChromaTrackRuntime {
     for (const runtime of this.materialTargets) {
       let color: Vector4Tuple | undefined;
       for (const name of runtime.tracks) {
-        const track = this.track(name);
+        const track = this.tracks.get(name);
         if (track !== undefined) color = multiplyColor(color, this.sampleColor(track.color, beat, context));
       }
       const target = shaderColorUniform(runtime.material, '_Color');
@@ -648,8 +638,8 @@ export class ChromaTrackRuntime {
     for (const runtime of this.tubeTargets) {
       const colorEvent = this.componentEvent(runtime.tracks, 'colorAlphaMultiplier', beat);
       const bloomEvent = this.componentEvent(runtime.tracks, 'bloomFogIntensityMultiplier', beat);
-      const color = colorEvent === undefined ? undefined : this.sampleNumberEvent(colorEvent, beat, context);
-      const bloom = bloomEvent === undefined ? undefined : this.sampleNumberEvent(bloomEvent, beat, context);
+      const color = sampleEvent(colorEvent, beat, sampleNumber, context);
+      const bloom = sampleEvent(bloomEvent, beat, sampleNumber, context);
       for (const light of runtime.materialLights) {
         light.target.intensityMultiplier = color ?? light.intensityMultiplier;
       }
@@ -665,7 +655,7 @@ export class ChromaTrackRuntime {
     beat: number,
     context?: PointSampleContext,
   ) {
-    const events = this.track(trackName)?.[property];
+    const events = this.tracks.get(trackName)?.[property];
     return events === undefined ? undefined : this.sampleNumber(events, beat, context);
   }
 
@@ -686,7 +676,7 @@ export class ChromaTrackRuntime {
       for (const [fogProperty, eventProperty] of fogProperties) {
         const event = this.componentEvent(this.fogTracks, eventProperty, beat);
         if (event !== undefined) {
-          next[fogProperty] = this.sampleNumberEvent(event, beat, context) ?? next[fogProperty];
+          next[fogProperty] = sampleEvent(event, beat, sampleNumber, context) ?? next[fogProperty];
         }
       }
     }

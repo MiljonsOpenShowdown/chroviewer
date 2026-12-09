@@ -496,6 +496,7 @@ export function ViewerShell({ multiview }: ViewerShellProps = {}) {
   const partyMapMatchesSource =
     party.serverState?.map !== undefined &&
     sources.mapIdentity?.hash.toLowerCase() === party.serverState.map.hash.toLowerCase();
+  const partyMapVisible = !partyActive || (party.mapReady && (partyIsHost || party.serverState?.mapRevealed === true));
   const showMapCard =
     sources.mapMeta !== null &&
     (!partyActive || (partyMapMatchesSource && (partyIsHost || party.serverState?.mapRevealed === true)));
@@ -545,15 +546,19 @@ export function ViewerShell({ multiview }: ViewerShellProps = {}) {
       document.removeEventListener('focusout', updateViewport);
     };
   }, []);
+  function changeLiveChatOpen(open: boolean) {
+    setLiveChatOpen(open);
+    setSettings((current) => ({ ...current, liveChatCollapsed: !open }));
+    if (open) setMobileMapCollapseRequest((request) => request + 1);
+  }
+
   useEffect(() => {
     if (!liveActive || taLive) return;
     function openChat(event: KeyboardEvent) {
       if (event.key !== 'F8') return;
       event.preventDefault();
       setChromeVisible(true);
-      setLiveChatOpen(true);
-      setSettings((current) => ({ ...current, liveChatCollapsed: false }));
-      setMobileMapCollapseRequest((request) => request + 1);
+      changeLiveChatOpen(true);
       window.requestAnimationFrame(() => liveChatInputRef.current?.focus());
     }
     window.addEventListener('keydown', openChat, true);
@@ -581,10 +586,11 @@ export function ViewerShell({ multiview }: ViewerShellProps = {}) {
     setSettingsOpen((open) => !open);
   }
 
+  const beatStep = transport.beatStepNumerator / transport.beatStepDenominator;
   useViewerControls({
     activePanel,
     autoHide: remoteActive ? false : settings.autoHide,
-    beatStep: transport.beatStepNumerator / transport.beatStepDenominator,
+    beatStep,
     playing: transport.playing,
     transportReadOnly: remoteActive || embedded,
     setActivePanel,
@@ -597,7 +603,6 @@ export function ViewerShell({ multiview }: ViewerShellProps = {}) {
     onTogglePlay: transport.togglePlay,
   });
 
-  const beatStep = transport.beatStepNumerator / transport.beatStepDenominator;
   const displayBeat = quantizedBeatAt(transport.time, sources.songBpm, beatStep);
 
   function seekByWheel(event: ReactWheelEvent) {
@@ -832,7 +837,7 @@ export function ViewerShell({ multiview }: ViewerShellProps = {}) {
     >
       <div
         className={cn(
-          'absolute inset-0 transition-[bottom] duration-300 ease-out',
+          'absolute inset-0 transition-bottom duration-300 ease-out',
           remoteActive &&
             !hideUI &&
             liveChatOpen &&
@@ -842,8 +847,8 @@ export function ViewerShell({ multiview }: ViewerShellProps = {}) {
         <canvas
           ref={session.canvasRef}
           className={cn(
-            'absolute inset-0 size-full transition-[filter,transform] duration-500',
-            sourcePickerVisible && 'scale-[1.01] blur-[3px]',
+            'absolute inset-0 size-full transition-filter-transform duration-500',
+            sourcePickerVisible && 'scale-[1.01] blur-2xs',
             partyActive && !partyIsHost && !(party.mapReady && party.serverState?.mapRevealed === true) && 'invisible',
           )}
           onPointerDown={() => {
@@ -878,7 +883,7 @@ export function ViewerShell({ multiview }: ViewerShellProps = {}) {
         sources.replayRef.current !== null &&
         session.selectedKey !== '' &&
         !isForcedLightshowMode(lightshowMode) &&
-        (!partyActive || (party.mapReady && (partyIsHost || party.serverState?.mapRevealed === true))) && (
+        partyMapVisible && (
           <ReplayOrthoOverlay
             overlayRef={session.orthoOverlayRef}
             view={settings.orthoCameraView}
@@ -954,8 +959,11 @@ export function ViewerShell({ multiview }: ViewerShellProps = {}) {
 
       {!hideUI && !liveActive && transport.audioBlocked && (
         <Button
-          className="fixed bottom-16 left-1/2 z-40 -translate-x-1/2 rounded-full shadow-xl backdrop-blur-xl max-sm:bottom-24"
+          className="fixed bottom-16 left-1/2 z-40 -translate-x-1/2 max-sm:bottom-24"
           variant="outline"
+          radius="full"
+          elevation="xl"
+          glass
           aria-label={t('clickToUnmute')}
           onClick={() => {
             void (partyActive ? party.unlockAudio() : transport.unlockAudio());
@@ -971,8 +979,7 @@ export function ViewerShell({ multiview }: ViewerShellProps = {}) {
           className="fixed inset-x-0 top-0 bottom-[calc(var(--live-mobile-chat-height)+var(--live-safe-area-bottom)+var(--live-keyboard-inset))] z-20 hidden max-sm:block"
           aria-hidden="true"
           onPointerDown={() => {
-            setLiveChatOpen(false);
-            setSettings((current) => ({ ...current, liveChatCollapsed: true }));
+            changeLiveChatOpen(false);
           }}
         />
       )}
@@ -1086,11 +1093,7 @@ export function ViewerShell({ multiview }: ViewerShellProps = {}) {
                 chatOpen={liveChatOpen}
                 live={live}
                 playerId={liveTarget.playerId}
-                onChatOpenChange={(open) => {
-                  setLiveChatOpen(open);
-                  setSettings((current) => ({ ...current, liveChatCollapsed: !open }));
-                  if (open) setMobileMapCollapseRequest((request) => request + 1);
-                }}
+                onChatOpenChange={changeLiveChatOpen}
               />
             ) : partyActive ? (
               <WatchPartyPanel
@@ -1100,24 +1103,11 @@ export function ViewerShell({ multiview }: ViewerShellProps = {}) {
                 onLeave={() => {
                   void router.navigate({ to: '/', search: {}, replace: true });
                 }}
-                onChatOpenChange={(open) => {
-                  setLiveChatOpen(open);
-                  setSettings((current) => ({ ...current, liveChatCollapsed: !open }));
-                  if (open) setMobileMapCollapseRequest((request) => request + 1);
-                }}
+                onChatOpenChange={changeLiveChatOpen}
               />
             ) : (
               sources.replayPlayer !== null && (
-                <ReplayPlayerCard
-                  player={sources.replayPlayer}
-                  platform={
-                    sources.shareScoreIdBL !== null ||
-                    sources.replayRef.current?.metadata.player?.profile === 'beatleader' ||
-                    sources.replayRef.current?.metadata.version.includes('BeatLeader')
-                      ? 'beatleader'
-                      : 'scoresaber'
-                  }
-                />
+                <ReplayPlayerCard player={sources.replayPlayer} platform={session.leaderboardPlatform} />
               )
             )}
           </div>
@@ -1149,119 +1139,113 @@ export function ViewerShell({ multiview }: ViewerShellProps = {}) {
         />
       )}
 
-      {!hideUI &&
-        !embedded &&
-        session.selectedKey !== '' &&
-        (!partyActive || (party.mapReady && (partyIsHost || party.serverState?.mapRevealed === true))) && (
-          <TransportControls
-            mode={partyActive ? 'party' : liveActive ? 'live' : 'playback'}
-            visible={chromeVisible}
-            playing={transport.playing}
-            ended={transport.ended}
-            time={transport.time}
-            duration={transport.duration}
-            songBpm={sources.songBpm}
-            beatStepNumerator={transport.beatStepNumerator}
-            beatStepDenominator={transport.beatStepDenominator}
-            timelineShareUrl={share.timelineShareUrl}
-            timelineCopied={share.timelineCopied}
-            panel={
-              activePanel === 'speed' ||
-              activePanel === 'lights' ||
-              activePanel === 'camera' ||
-              activePanel === 'volume'
-                ? activePanel
-                : null
-            }
-            playbackRate={transport.playbackRate}
-            lightshowMode={lightshowMode}
-            lightshowReadOnly={partyActive && !partyIsHost}
-            replayCamera={settings.replayCamera}
-            orthoCameraEnabled={settings.orthoCameraEnabled}
-            hasReplay={sources.replayRef.current !== null}
-            songMuted={settings.songMuted}
-            masterMuted={settings.masterMuted}
-            masterVolume={settings.masterVolume}
-            songVolume={settings.songVolume}
-            hitsounds={settings.hitsounds}
-            hitsoundVolume={settings.hitsoundVolume}
-            onWheelSeek={seekByWheel}
-            markers={timelineMarkers}
-            aiPlay={
-              aiPreview.active
-                ? {
-                    active: true,
-                    disabled: false,
-                    busy: false,
-                    label: 'Stop AI',
-                    progress: aiPreview.progress < 100 ? aiPreview.progress : undefined,
-                    title: 'Stop the AI and show the map without its play',
-                    onClick: aiPreview.stop,
-                    players: aiPlayers,
-                    player: aiPlayer?.id,
-                  }
-                : {
-                    active: false,
-                    disabled: replay !== null || aiPlayTarget === null || aiModel !== 'available',
-                    busy: aiModel === 'checking',
-                    label: 'AI Play',
-                    title:
-                      replay !== null
-                        ? 'AI Play is unavailable while viewing a replay'
-                        : aiModel === 'missing'
-                          ? 'No AI model installed (public/ai)'
-                          : aiPlayTarget === null
-                            ? 'Load a map to let the AI play it'
-                            : `Let ${aiPlayer === undefined ? 'the AI' : `${aiPlayer.name}'s fork`} play ${aiPlayTarget.characteristic} ${aiPlayTarget.difficulty} (starts once a few seconds are generated)`,
-                    onClick() {
-                      if (aiPlayTarget !== null) void aiPreview.start(aiPlayTarget, aiPlayer);
-                    },
-                    players: aiPlayers,
-                    player: aiPlayer?.id,
-                    onPlayerChange: setAiPlayerChoice,
-                  }
-            }
-            onTogglePlay={() => {
-              transport.togglePlay();
-            }}
-            onSeek={transport.seek}
-            onSeekBeats={(beats) => {
-              transport.seekBeats(beats, sources.songBpm);
-            }}
-            onNumeratorChange={transport.setBeatStepNumerator}
-            onDenominatorChange={transport.setBeatStepDenominator}
-            onCopyTimeline={(target) => {
-              void share.copyTimelineShareLink(target);
-            }}
-            onPanelOpenChange={(panel, open) => {
-              setActivePanel((current) => (open ? panel : current === panel ? null : current));
-            }}
-            onPlaybackRateChange={(rate) => {
-              transport.setPlaybackRate(rate);
-            }}
-            onLightshowModeChange={session.changeLightshowMode}
-            onReplayCameraChange={(replayCamera) => {
-              setSettings({ ...settings, replayCamera });
-            }}
-            onOrthoCameraEnabledChange={(orthoCameraEnabled) => {
-              setSettings((current) => ({ ...current, orthoCameraEnabled }));
-            }}
-            onMasterVolumeChange={(masterVolume) => {
-              if (settingsRef.current.masterVolume === 0 && masterVolume > 0) void transport.unlockAudio();
-              setSettings((current) => ({ ...current, masterVolume }));
-            }}
-            onSongVolumeChange={(songVolume) => {
-              if (settingsRef.current.songVolume === 0 && songVolume > 0) void transport.unlockAudio();
-              setSettings((current) => ({ ...current, songVolume }));
-            }}
-            onHitsoundVolumeChange={(hitsoundVolume) => {
-              setSettings((current) => ({ ...current, hitsoundVolume }));
-            }}
-            onToggleMasterMuted={toggleMasterMuted}
-            onToggleSongMuted={toggleSongMuted}
-            onToggleHitsounds={toggleHitsounds}
-          />
-        )}
+      {!hideUI && !embedded && session.selectedKey !== '' && partyMapVisible && (
+        <TransportControls
+          mode={partyActive ? 'party' : liveActive ? 'live' : 'playback'}
+          visible={chromeVisible}
+          playing={transport.playing}
+          ended={transport.ended}
+          time={transport.time}
+          duration={transport.duration}
+          songBpm={sources.songBpm}
+          beatStepNumerator={transport.beatStepNumerator}
+          beatStepDenominator={transport.beatStepDenominator}
+          timelineShareUrl={share.timelineShareUrl}
+          timelineCopied={share.timelineCopied}
+          panel={
+            activePanel === 'speed' || activePanel === 'lights' || activePanel === 'camera' || activePanel === 'volume'
+              ? activePanel
+              : null
+          }
+          playbackRate={transport.playbackRate}
+          lightshowMode={lightshowMode}
+          lightshowReadOnly={partyActive && !partyIsHost}
+          replayCamera={settings.replayCamera}
+          orthoCameraEnabled={settings.orthoCameraEnabled}
+          hasReplay={sources.replayRef.current !== null}
+          songMuted={settings.songMuted}
+          masterMuted={settings.masterMuted}
+          masterVolume={settings.masterVolume}
+          songVolume={settings.songVolume}
+          hitsounds={settings.hitsounds}
+          hitsoundVolume={settings.hitsoundVolume}
+          onWheelSeek={seekByWheel}
+          markers={timelineMarkers}
+          aiPlay={
+            aiPreview.active
+              ? {
+                  active: true,
+                  disabled: false,
+                  busy: false,
+                  label: 'Stop AI',
+                  progress: aiPreview.progress < 100 ? aiPreview.progress : undefined,
+                  title: 'Stop the AI and show the map without its play',
+                  onClick: aiPreview.stop,
+                  players: aiPlayers,
+                  player: aiPlayer?.id,
+                }
+              : {
+                  active: false,
+                  disabled: replay !== null || aiPlayTarget === null || aiModel !== 'available',
+                  busy: aiModel === 'checking',
+                  label: 'AI Play',
+                  title:
+                    replay !== null
+                      ? 'AI Play is unavailable while viewing a replay'
+                      : aiModel === 'missing'
+                        ? 'No AI model installed (public/ai)'
+                        : aiPlayTarget === null
+                          ? 'Load a map to let the AI play it'
+                          : `Let ${aiPlayer === undefined ? 'the AI' : `${aiPlayer.name}'s fork`} play ${aiPlayTarget.characteristic} ${aiPlayTarget.difficulty} (starts once a few seconds are generated)`,
+                  onClick() {
+                    if (aiPlayTarget !== null) void aiPreview.start(aiPlayTarget, aiPlayer);
+                  },
+                  players: aiPlayers,
+                  player: aiPlayer?.id,
+                  onPlayerChange: setAiPlayerChoice,
+                }
+          }
+          onTogglePlay={() => {
+            transport.togglePlay();
+          }}
+          onSeek={transport.seek}
+          onSeekBeats={(beats) => {
+            transport.seekBeats(beats, sources.songBpm);
+          }}
+          onNumeratorChange={transport.setBeatStepNumerator}
+          onDenominatorChange={transport.setBeatStepDenominator}
+          onCopyTimeline={(target) => {
+            void share.copyTimelineShareLink(target);
+          }}
+          onPanelOpenChange={(panel, open) => {
+            setActivePanel((current) => (open ? panel : current === panel ? null : current));
+          }}
+          onPlaybackRateChange={(rate) => {
+            transport.setPlaybackRate(rate);
+          }}
+          onLightshowModeChange={session.changeLightshowMode}
+          onReplayCameraChange={(replayCamera) => {
+            setSettings((current) => ({ ...current, replayCamera }));
+          }}
+          onOrthoCameraEnabledChange={(orthoCameraEnabled) => {
+            setSettings((current) => ({ ...current, orthoCameraEnabled }));
+          }}
+          onMasterVolumeChange={(masterVolume) => {
+            if (settingsRef.current.masterVolume === 0 && masterVolume > 0) void transport.unlockAudio();
+            setSettings((current) => ({ ...current, masterVolume }));
+          }}
+          onSongVolumeChange={(songVolume) => {
+            if (settingsRef.current.songVolume === 0 && songVolume > 0) void transport.unlockAudio();
+            setSettings((current) => ({ ...current, songVolume }));
+          }}
+          onHitsoundVolumeChange={(hitsoundVolume) => {
+            setSettings((current) => ({ ...current, hitsoundVolume }));
+          }}
+          onToggleMasterMuted={toggleMasterMuted}
+          onToggleSongMuted={toggleSongMuted}
+          onToggleHitsounds={toggleHitsounds}
+        />
+      )}
 
       {!hideUI && error !== '' && (
         <Alert

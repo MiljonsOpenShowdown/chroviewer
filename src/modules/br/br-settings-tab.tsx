@@ -1,4 +1,4 @@
-import { RotateCcw } from 'lucide-react';
+import { ChevronDown, RotateCcw } from 'lucide-react';
 import { useFormatter, useTranslations } from 'use-intl';
 
 import type { PlayerColors } from '../../core/player-colors';
@@ -17,8 +17,8 @@ import {
   type BrSettings,
 } from './br-settings';
 
-import { Accordion, AccordionContent, AccordionItem, AccordionTrigger } from '@/components/ui/accordion';
 import { Button } from '@/components/ui/button';
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible';
 import { Input } from '@/components/ui/input';
 import { Switch } from '@/components/ui/switch';
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group';
@@ -80,10 +80,9 @@ export function BrSettingsTab({ players, settings, sabers, onChange }: BrSetting
         <SettingsRow title={t('orthoView')} description={t('orthoViewDescription')}>
           <ToggleGroup
             className="grid w-full grid-cols-3"
-            type="single"
-            value={settings.orthoView}
+            value={[settings.orthoView]}
             aria-label={t('orthoView')}
-            onValueChange={(value) => {
+            onValueChange={([value]) => {
               const orthoView = orthoViews.find((view) => view === value);
               if (orthoView !== undefined) onChange({ ...settings, orthoView });
             }}
@@ -110,7 +109,7 @@ export function BrSettingsTab({ players, settings, sabers, onChange }: BrSetting
         />
       </SettingsSection>
       <SettingsSection title={t('players')}>
-        <Accordion type="multiple">
+        <div>
           {players.map((player, index) => {
             const overrides = settings.players[player.key] ?? DEFAULT_BR_PLAYER_OVERRIDES;
             const left = overrides.leftColor ?? rgbToHex(player.colors.left);
@@ -155,8 +154,8 @@ export function BrSettingsTab({ players, settings, sabers, onChange }: BrSetting
 
             return (
               // A player listed twice shares one set of overrides, so the index keeps the items apart
-              <AccordionItem key={index} value={String(index)}>
-                <AccordionTrigger className="cursor-pointer items-center">
+              <Collapsible key={index} className="border-b last:border-b-0">
+                <CollapsibleTrigger className="group focus-visible:ring-ring/50 flex w-full cursor-pointer items-center justify-between gap-4 rounded-md py-4 text-left text-sm font-medium outline-none hover:underline focus-visible:ring-3">
                   <span className="flex min-w-0 items-center gap-2">
                     <span
                       className="size-3 shrink-0 rounded-sm"
@@ -165,8 +164,10 @@ export function BrSettingsTab({ players, settings, sabers, onChange }: BrSetting
                     />
                     <span className="truncate">{name}</span>
                   </span>
-                </AccordionTrigger>
-                <AccordionContent className="flex flex-col gap-5">
+                  <ChevronDown className="text-muted-foreground pointer-events-none size-4 shrink-0 transition-transform duration-200 group-data-[panel-open]:rotate-180" />
+                </CollapsibleTrigger>
+                <CollapsibleContent className="overflow-hidden text-sm">
+                  <div className="flex flex-col gap-5 pt-0 pb-4">
                   <Button
                     className="cursor-pointer self-end"
                     type="button"
@@ -261,11 +262,12 @@ export function BrSettingsTab({ players, settings, sabers, onChange }: BrSetting
                       }}
                     />
                   )}
-                </AccordionContent>
-              </AccordionItem>
+                  </div>
+                </CollapsibleContent>
+              </Collapsible>
             );
           })}
-        </Accordion>
+        </div>
       </SettingsSection>
     </div>
   );

@@ -73,6 +73,18 @@ interface RotationRuntime {
   resting: (beat: number) => number;
 }
 
+type TransformRuntimeMode =
+  | { kind: 'idle' }
+  | { kind: 'menu'; environment: LoadedEnvironment; seed: number }
+  | {
+      kind: 'map';
+      rings: RingRuntime[];
+      rotations: RotationRuntime[];
+      glsRotations: GlsRotationRuntime[];
+      glsTranslations: GlsTranslationRuntime[];
+      glsFx: GlsFxRuntime[];
+    };
+
 const zAxis = new Vector3(0, 0, 1);
 const degToRad = Math.PI / 180;
 
@@ -93,12 +105,7 @@ export class EnvironmentTransformRuntime {
   private readonly rotationQuaternion = new Quaternion();
   private readonly rotationAxis = new Vector3();
   private readonly changedMatrices = new Set<Object3D>();
-  private glsRotationRuntime: GlsRotationRuntime[] = [];
-  private glsTranslationRuntime: GlsTranslationRuntime[] = [];
-  private glsFxRuntime: GlsFxRuntime[] = [];
-  private ringRuntime: RingRuntime[] = [];
-  private rotationRuntime: RotationRuntime[] = [];
-  private menuLightshow: { environment: LoadedEnvironment; seed: number } | null = null;
+  private mode: TransformRuntimeMode = { kind: 'idle' };
 
   rebuild(
     environment: LoadedEnvironment,
@@ -106,8 +113,7 @@ export class EnvironmentTransformRuntime {
     jsonTimeToSongBpmTime: (jsonTime: number) => number,
     eventsForType: (eventType: number) => MapRenderData['lightEvents'],
   ) {
-    this.menuLightshow = null;
-    this.ringRuntime = environment.ringGroups.map((group) => {
+    const rings = environment.ringGroups.map((group) => {
       const runtime: RingRuntime = { group };
       if (group.rotationConfig !== undefined && group.rotationEventType !== undefined) {
         const random = deterministicRingRandom(group.seed);
@@ -136,7 +142,7 @@ export class EnvironmentTransformRuntime {
       }
       return runtime;
     });
-    this.rotationRuntime = environment.rotations.map((rotation) => {
+    const rotations = environment.rotations.map((rotation) => {
       const random = deterministicRotationRandom(rotation.seed);
       function create(source: MapRenderData['lightEvents']) {
         return rotation.pair === undefined
@@ -156,7 +162,7 @@ export class EnvironmentTransformRuntime {
       };
     });
 
-    this.glsRotationRuntime = [];
+    const glsRotations: GlsRotationRuntime[] = [];
     for (const environmentGroup of environment.glsRotationGroups) {
       const groups = data.lightRotationEventBoxGroups.filter((group) => group.id === environmentGroup.groupId);
       const expanded = expandGlsEvents<LightRotationEvent, LightTransformEventBox<LightRotationEvent>>(
@@ -165,7 +171,7 @@ export class EnvironmentTransformRuntime {
         (box) => box.axis,
       );
       for (const entry of environmentGroup.entries) {
-        this.glsRotationRuntime.push({
+        glsRotations.push({
           entry,
           tween: glsRotationTween(
             expanded.filter((event) => event.element === entry.id && event.axis === entry.axis),
@@ -179,7 +185,7 @@ export class EnvironmentTransformRuntime {
       }
     }
 
-    this.glsTranslationRuntime = [];
+    const glsTranslations: GlsTranslationRuntime[] = [];
     for (const environmentGroup of environment.glsTranslationGroups) {
       const groups = data.lightTranslationEventBoxGroups.filter((group) => group.id === environmentGroup.groupId);
       const expanded = expandGlsEvents<LightTranslationEvent, LightTransformEventBox<LightTranslationEvent>>(
@@ -191,7 +197,7 @@ export class EnvironmentTransformRuntime {
         const events = expanded.filter((event) => event.element === entry.id && event.axis === entry.axis);
         const limits = environmentGroup.translationLimits[entry.axis] ?? [0, 0];
         const distributionLimits = environmentGroup.distributionLimits[entry.axis] ?? [0, 0];
-        this.glsTranslationRuntime.push({
+        glsTranslations.push({
           entry,
           tween: translationTween(events, jsonTimeToSongBpmTime, limits, distributionLimits, entry.mirrored),
           initial: entry.targets.map((target) => ({ target, value: target.position.clone() })),
@@ -202,43 +208,41 @@ export class EnvironmentTransformRuntime {
       }
     }
 
-    this.glsFxRuntime = [];
+    const glsFx: GlsFxRuntime[] = [];
     for (const environmentGroup of environment.glsFxGroups) {
       const groups = data.fxEventBoxGroups.filter((group) => group.id === environmentGroup.groupId);
       const expanded = expandGlsEvents<FloatFxEvent, EventBox<FloatFxEvent>>(groups, environmentGroup.count);
       for (const entry of environmentGroup.entries) {
         const events = expanded.filter((event) => event.element === entry.id);
-        this.glsFxRuntime.push({
+        glsFx.push({
           targets: entry.targets,
           tween: floatFxTween(events, jsonTimeToSongBpmTime),
           trigger: environmentGroup.trigger,
         });
       }
     }
+
+    this.mode = { kind: 'map', rings, rotations, glsRotations, glsTranslations, glsFx };
   }
 
   rebuildMenuLightshow(environment: LoadedEnvironment, seed: number) {
-    this.clear();
-    this.menuLightshow = { environment, seed };
+    this.mode = { kind: 'menu', environment, seed };
   }
 
   clear() {
-    this.menuLightshow = null;
-    this.glsRotationRuntime = [];
-    this.glsTranslationRuntime = [];
-    this.glsFxRuntime = [];
-    this.ringRuntime = [];
-    this.rotationRuntime = [];
+    this.mode = { kind: 'idle' };
   }
 
   update(beat: number, full: boolean) {
-    if (this.menuLightshow !== null) {
-      this.updateMenuLightshow(beat, this.menuLightshow.environment, this.menuLightshow.seed);
+    if (this.mode.kind === 'idle') return;
+    if (this.mode.kind === 'menu') {
+      this.updateMenuLightshow(beat, this.mode.environment, this.mode.seed);
       return;
     }
+    const { rings, rotations, glsRotations, glsTranslations, glsFx } = this.mode;
     const changed = this.changedMatrices;
     changed.clear();
-    for (const runtime of this.rotationRuntime) {
+    for (const runtime of rotations) {
       const rotation = runtime.rotation;
       const angle = (full ? runtime.full : runtime.resting)(beat);
       this.rotationAxis.fromArray(rotation.axis).normalize();
@@ -246,13 +250,13 @@ export class EnvironmentTransformRuntime {
       rotation.target.quaternion.fromArray(rotation.startRotation).multiply(this.rotationQuaternion);
       changed.add(rotation.target);
     }
-    for (const runtime of this.ringRuntime) {
+    for (const runtime of rings) {
       const group = runtime.group;
       const rotationSampler = full ? runtime.fullRotation : runtime.restingRotation;
       if (rotationSampler !== undefined) {
-        const rotations = rotationSampler(beat);
+        const ringRotations = rotationSampler(beat);
         group.rings.forEach((ring, index) => {
-          ring.target.quaternion.setFromAxisAngle(zAxis, (rotations[index] ?? 0) * degToRad);
+          ring.target.quaternion.setFromAxisAngle(zAxis, (ringRotations[index] ?? 0) * degToRad);
           changed.add(ring.target);
         });
       }
@@ -269,7 +273,7 @@ export class EnvironmentTransformRuntime {
         });
       }
     }
-    for (const runtime of this.glsRotationRuntime) {
+    for (const runtime of glsRotations) {
       const firstEventTime = runtime.tween[0]?.time;
       if (!full || firstEventTime === undefined || beat < firstEventTime) {
         for (const { target, value } of runtime.initial) {
@@ -297,7 +301,7 @@ export class EnvironmentTransformRuntime {
         changed.add(target);
       }
     }
-    for (const runtime of this.glsTranslationRuntime) {
+    for (const runtime of glsTranslations) {
       const firstEventTime = runtime.tween[0]?.time;
       if (!full || firstEventTime === undefined || beat < firstEventTime) {
         for (const { target, value } of runtime.initial) {
@@ -325,7 +329,7 @@ export class EnvironmentTransformRuntime {
         changed.add(target);
       }
     }
-    for (const runtime of this.glsFxRuntime) {
+    for (const runtime of glsFx) {
       const firstEventTime = runtime.tween[0]?.time;
       // game zeroes non-trigger fx targets at construction, overriding material defaults
       if (!full || (runtime.trigger && (firstEventTime === undefined || beat < firstEventTime))) {

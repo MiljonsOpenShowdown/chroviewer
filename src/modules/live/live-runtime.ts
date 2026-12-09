@@ -1,3 +1,5 @@
+import { Result } from 'better-result';
+
 import type { SongClock } from '../../core/clock/song-clock';
 import type { Replay } from '../../core/replay/types';
 import { CoCuLiveSocketUrl, env, TALiveSocketUrl } from '../../env';
@@ -131,6 +133,26 @@ export function createLiveRuntime(target: LiveTarget): LiveRuntime {
         ? `${liveSocketBase(target)}/live/u/${encodeURIComponent(target.playerId)}`
         : ludusWebSocketUrl(env.VITE_LUDUS_URL),
   };
+}
+
+export function reconnectDelayFor(attempt: number) {
+  return reconnectDelays[Math.min(attempt, reconnectDelays.length - 1)] ?? 10_000;
+}
+
+export function sendSocketBytes(socket: WebSocket | null, bytes: Uint8Array<ArrayBuffer>) {
+  if (socket?.readyState !== WebSocket.OPEN) return false;
+  return Result.try(() => {
+    socket.send(bytes);
+  }).isOk();
+}
+
+export function detachAndCloseSocket(socket: WebSocket | null) {
+  if (socket === null) return;
+  socket.onopen = null;
+  socket.onmessage = null;
+  socket.onerror = null;
+  socket.onclose = null;
+  socket.close();
 }
 
 export function applyLivePlaybackBuffer(runtime: LiveRuntime, buffer: LivePlaybackBuffer | undefined) {

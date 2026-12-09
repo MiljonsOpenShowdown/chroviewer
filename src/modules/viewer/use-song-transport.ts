@@ -148,6 +148,16 @@ export function useSongTransport({ lightshowModeRef, settings, settingsRef }: Us
     clockRef.current = null;
   }
 
+  function resetPlayback(nextDuration: number) {
+    autoplayRef.current = false;
+    setLooping(false);
+    setDuration(nextDuration);
+    setTime(0);
+    setStarted(false);
+    setAudioBlocked(false);
+    setPlaying(false);
+  }
+
   function setLooping(next: boolean) {
     loopingRef.current = next;
     setLoopingState(next);
@@ -204,13 +214,7 @@ export function useSongTransport({ lightshowModeRef, settings, settingsRef }: Us
     retainedAudioRef.current = null;
     hitsounds.clear();
     disposeClock();
-    autoplayRef.current = false;
-    setLooping(false);
-    setDuration(0);
-    setTime(0);
-    setStarted(false);
-    setAudioBlocked(false);
-    setPlaying(false);
+    resetPlayback(0);
   }
 
   async function load(options: LoadSongOptions) {
@@ -265,14 +269,8 @@ export function useSongTransport({ lightshowModeRef, settings, settingsRef }: Us
     );
     clock.setEffects(audioEffectsRef.current.volume, audioEffectsRef.current.lowpassHz, 0);
     clockRef.current = clock;
-    autoplayRef.current = false;
-    setLooping(false);
     hitsounds.load(audioActiveRef.current ? options.hitsoundEvents : []);
-    setDuration(clock.duration);
-    setTime(0);
-    setStarted(false);
-    setAudioBlocked(false);
-    setPlaying(false);
+    resetPlayback(clock.duration);
     return clock;
   }
 

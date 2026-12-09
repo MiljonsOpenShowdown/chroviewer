@@ -12,7 +12,12 @@ import type { Rgb } from '../../core/colors';
 
 type InstanceColor = readonly [number, number, number, number?];
 const unitScale: Rgb = [1, 1, 1];
-const unitObstacleEdgeScale: Rgb = unitScale;
+
+function uploadRange(attribute: InstancedBufferAttribute, count: number) {
+  attribute.clearUpdateRanges();
+  attribute.addUpdateRange(0, count);
+  attribute.needsUpdate = true;
+}
 
 export class InstancedGroup {
   readonly mesh: InstancedMesh;
@@ -76,7 +81,7 @@ export class InstancedGroup {
     dissolve = 1,
     cutoutSeed = 1,
     uvScale: Rgb = unitScale,
-    obstacleEdgeScale: Rgb = unitObstacleEdgeScale,
+    obstacleEdgeScale: Rgb = unitScale,
   ) {
     if (this.cursor >= this.capacity) return;
     this.mesh.setMatrixAt(this.cursor, matrix);
@@ -145,45 +150,31 @@ export class InstancedGroup {
     this.mesh.count = this.cursor;
     const attribute = this.mesh.instanceMatrix;
     attribute.clearUpdateRanges();
-    if (this.cursor > 0) {
-      attribute.addUpdateRange(0, this.cursor * 16);
-      attribute.needsUpdate = true;
-      if (this.colorsDirty) {
-        this.instanceColors.clearUpdateRanges();
-        this.instanceColors.addUpdateRange(0, this.cursor * 3);
-        this.instanceColors.needsUpdate = true;
-        this.colorsDirty = false;
-      }
-      if (this.dissolvesDirty) {
-        this.instanceDissolves.clearUpdateRanges();
-        this.instanceDissolves.addUpdateRange(0, this.cursor);
-        this.instanceDissolves.needsUpdate = true;
-        this.dissolvesDirty = false;
-      }
-      if (this.cutoutSeedsDirty) {
-        this.instanceCutoutSeeds.clearUpdateRanges();
-        this.instanceCutoutSeeds.addUpdateRange(0, this.cursor);
-        this.instanceCutoutSeeds.needsUpdate = true;
-        this.cutoutSeedsDirty = false;
-      }
-      if (this.instanceObstacleEdgeScales !== undefined && this.obstacleEdgeScalesDirty) {
-        this.instanceObstacleEdgeScales.clearUpdateRanges();
-        this.instanceObstacleEdgeScales.addUpdateRange(0, this.cursor * 3);
-        this.instanceObstacleEdgeScales.needsUpdate = true;
-        this.obstacleEdgeScalesDirty = false;
-      }
-      if (this.colorAlphasDirty) {
-        this.instanceColorAlphas.clearUpdateRanges();
-        this.instanceColorAlphas.addUpdateRange(0, this.cursor);
-        this.instanceColorAlphas.needsUpdate = true;
-        this.colorAlphasDirty = false;
-      }
-      if (this.uvScalesDirty) {
-        this.instanceUvScales.clearUpdateRanges();
-        this.instanceUvScales.addUpdateRange(0, this.cursor * 3);
-        this.instanceUvScales.needsUpdate = true;
-        this.uvScalesDirty = false;
-      }
+    if (this.cursor === 0) return;
+    uploadRange(attribute, this.cursor * 16);
+    if (this.colorsDirty) {
+      uploadRange(this.instanceColors, this.cursor * 3);
+      this.colorsDirty = false;
+    }
+    if (this.dissolvesDirty) {
+      uploadRange(this.instanceDissolves, this.cursor);
+      this.dissolvesDirty = false;
+    }
+    if (this.cutoutSeedsDirty) {
+      uploadRange(this.instanceCutoutSeeds, this.cursor);
+      this.cutoutSeedsDirty = false;
+    }
+    if (this.instanceObstacleEdgeScales !== undefined && this.obstacleEdgeScalesDirty) {
+      uploadRange(this.instanceObstacleEdgeScales, this.cursor * 3);
+      this.obstacleEdgeScalesDirty = false;
+    }
+    if (this.colorAlphasDirty) {
+      uploadRange(this.instanceColorAlphas, this.cursor);
+      this.colorAlphasDirty = false;
+    }
+    if (this.uvScalesDirty) {
+      uploadRange(this.instanceUvScales, this.cursor * 3);
+      this.uvScalesDirty = false;
     }
   }
 

@@ -21,20 +21,6 @@ interface EnvelopeOptions {
 
 type LudusEnvelopeInit = NonNullable<Parameters<typeof create<typeof LudusEnvelopeSchema>>[1]>;
 
-function encodeEnvelope(body: NonNullable<LudusEnvelopeInit['body']>, options: EnvelopeOptions) {
-  return toBinary(
-    LudusEnvelopeSchema,
-    create(LudusEnvelopeSchema, {
-      protocolVersion,
-      messageId: options.messageId ?? crypto.randomUUID(),
-      connectionId: options.connectionId,
-      sequence: options.sequence,
-      clientTimeUnixMs: BigInt(Date.now()),
-      body,
-    }),
-  );
-}
-
 export function decodeLudusEnvelope(bytes: ArrayBuffer) {
   return Result.try(() => fromBinary(LudusEnvelopeSchema, new Uint8Array(bytes)));
 }
@@ -76,23 +62,11 @@ export function encodeWatchPartyConnectEnvelope(authToken: string, playerId: str
 }
 
 export function encodeFollowRoomEnvelope(matchId: string, playerId: string, sequence: bigint, connectionId: string) {
-  return encodeEnvelope(
-    {
-      case: 'followRoomRequest',
-      value: { matchId, playerId },
-    },
-    { sequence, connectionId },
-  );
+  return encodeEnvelope({ case: 'followRoomRequest', value: { matchId, playerId } }, { sequence, connectionId });
 }
 
 export function encodeHeartbeatEnvelope(lastReceivedSequence: bigint, sequence: bigint, connectionId: string) {
-  return encodeEnvelope(
-    {
-      case: 'heartbeat',
-      value: { lastReceivedSequence },
-    },
-    { sequence, connectionId },
-  );
+  return encodeEnvelope({ case: 'heartbeat', value: { lastReceivedSequence } }, { sequence, connectionId });
 }
 
 export function encodeChatEnvelope(
@@ -103,32 +77,17 @@ export function encodeChatEnvelope(
   messageId: string,
 ) {
   return encodeEnvelope(
-    {
-      case: 'chatMessageRequest',
-      value: { matchId, text },
-    },
+    { case: 'chatMessageRequest', value: { matchId, text } },
     { sequence, connectionId, messageId },
   );
 }
 
 export function encodeSetWatchPartyMapEnvelope(map: WatchPartyMap, sequence: bigint, connectionId: string) {
-  return encodeEnvelope(
-    {
-      case: 'setWatchPartyMapRequest',
-      value: { map },
-    },
-    { sequence, connectionId },
-  );
+  return encodeEnvelope({ case: 'setWatchPartyMapRequest', value: { map } }, { sequence, connectionId });
 }
 
 export function encodeClearWatchPartyMapEnvelope(sequence: bigint, connectionId: string) {
-  return encodeEnvelope(
-    {
-      case: 'clearWatchPartyMapRequest',
-      value: {},
-    },
-    { sequence, connectionId },
-  );
+  return encodeEnvelope({ case: 'clearWatchPartyMapRequest', value: {} }, { sequence, connectionId });
 }
 
 export function encodeSetWatchPartyPlaybackStateEnvelope(
@@ -137,10 +96,7 @@ export function encodeSetWatchPartyPlaybackStateEnvelope(
   connectionId: string,
 ) {
   return encodeEnvelope(
-    {
-      case: 'setWatchPartyPlaybackStateRequest',
-      value: { playbackState },
-    },
+    { case: 'setWatchPartyPlaybackStateRequest', value: { playbackState } },
     { sequence, connectionId },
   );
 }
@@ -151,10 +107,7 @@ export function encodeSetWatchPartyViewerSettingsEnvelope(
   connectionId: string,
 ) {
   return encodeEnvelope(
-    {
-      case: 'setWatchPartyViewerSettingsRequest',
-      value: { viewerSettings },
-    },
+    { case: 'setWatchPartyViewerSettingsRequest', value: { viewerSettings } },
     { sequence, connectionId },
   );
 }
@@ -165,10 +118,7 @@ export function encodeMuteWatchPartyParticipantEnvelope(
   connectionId: string,
 ) {
   return encodeEnvelope(
-    {
-      case: 'muteWatchPartyParticipantRequest',
-      value: { connectionId: participantConnectionId },
-    },
+    { case: 'muteWatchPartyParticipantRequest', value: { connectionId: participantConnectionId } },
     { sequence, connectionId },
   );
 }
@@ -179,10 +129,7 @@ export function encodeUnmuteWatchPartyParticipantEnvelope(
   connectionId: string,
 ) {
   return encodeEnvelope(
-    {
-      case: 'unmuteWatchPartyParticipantRequest',
-      value: { connectionId: participantConnectionId },
-    },
+    { case: 'unmuteWatchPartyParticipantRequest', value: { connectionId: participantConnectionId } },
     { sequence, connectionId },
   );
 }
@@ -204,6 +151,20 @@ export function resolveLudusWebSocketUrl(baseUrl: string, relayOrigin: string | 
   else if (url.protocol === 'http:') url.protocol = 'ws:';
   url.pathname = path;
   return url.toString();
+}
+
+function encodeEnvelope(body: NonNullable<LudusEnvelopeInit['body']>, options: EnvelopeOptions) {
+  return toBinary(
+    LudusEnvelopeSchema,
+    create(LudusEnvelopeSchema, {
+      protocolVersion,
+      messageId: options.messageId ?? crypto.randomUUID(),
+      connectionId: options.connectionId,
+      sequence: options.sequence,
+      clientTimeUnixMs: BigInt(Date.now()),
+      body,
+    }),
+  );
 }
 
 export function ludusWebSocketUrl(baseUrl: string) {

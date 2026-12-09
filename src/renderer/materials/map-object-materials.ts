@@ -1,6 +1,5 @@
 import {
   AddEquation,
-  Color,
   CustomBlending,
   DoubleSide,
   FrontSide,
@@ -42,59 +41,43 @@ import { writeScoreOccluderStencil } from './score-occluder-stencil';
 import { additive, linearColor, materialFogUniforms } from './shared';
 import { worldNoiseTexture } from './world-noise-texture';
 
-function createNoteSurfaceMaterial(
-  fog: FogUniforms,
-  color: Color,
-  reflection: Texture,
-  surfaceGain: number,
-  edgeStrength: number,
-  edgeBias: number,
-  edgeDistanceStart: number,
-  edgeDistanceGain: number,
-  edgeShadow: number,
-  surfaceGloss = 0.95,
-) {
-  return new ShaderMaterial({
-    defines: {
-      INSTANCED_COLOR: '',
-      REFLECTION_RIM: '',
-      REFLECTIVE_SURFACE: '',
-    },
-    vertexShader: OBJECT_VERT,
-    fragmentShader: NOTE_FRAG,
-    side: FrontSide,
-    uniforms: {
-      ...materialFogUniforms(fog, {
-        startOffset: 100,
-        scale: 0.5,
-        heightEnabled: true,
-        heightScale: 2.5,
-      }),
-      _ReflectionMap: { value: reflection },
-      _Color: { value: color },
-      _SurfaceGain: { value: surfaceGain },
-      _EdgeStrength: { value: edgeStrength },
-      _EdgeBias: { value: edgeBias },
-      _EdgeDistanceStart: { value: edgeDistanceStart },
-      _EdgeDistanceGain: { value: edgeDistanceGain },
-      _EdgeShadow: { value: edgeShadow },
-      _SurfaceGloss: { value: surfaceGloss },
-      _CutoutNoiseTex: { value: worldNoiseTexture() },
-      _CutoutTexScale: { value: 0.5 },
-      _CutoutEdgeGlow: { value: 1 },
-    },
-  });
-}
-
 export function createNoteMaterial(fog: FogUniforms, color: Rgb, reflection: Texture) {
   return writeScoreOccluderStencil(
-    createNoteSurfaceMaterial(fog, linearColor(color), reflection, 0.92, 2, -0.1, 5, 0.03, 0.2, 0.95),
+    new ShaderMaterial({
+      defines: {
+        INSTANCED_COLOR: '',
+        REFLECTION_RIM: '',
+        REFLECTIVE_SURFACE: '',
+      },
+      vertexShader: OBJECT_VERT,
+      fragmentShader: NOTE_FRAG,
+      side: FrontSide,
+      uniforms: {
+        ...materialFogUniforms(fog, {
+          startOffset: 100,
+          scale: 0.5,
+          heightEnabled: true,
+          heightScale: 2.5,
+        }),
+        _ReflectionMap: { value: reflection },
+        _Color: { value: linearColor(color) },
+        _SurfaceGain: { value: 0.92 },
+        _EdgeStrength: { value: 2 },
+        _EdgeBias: { value: -0.1 },
+        _EdgeDistanceStart: { value: 5 },
+        _EdgeDistanceGain: { value: 0.03 },
+        _EdgeShadow: { value: 0.2 },
+        _SurfaceGloss: { value: 0.95 },
+        _CutoutNoiseTex: { value: worldNoiseTexture() },
+        _CutoutTexScale: { value: 0.5 },
+        _CutoutEdgeGlow: { value: 1 },
+      },
+    }),
   );
 }
 
 function directionalMaterial(fog: FogUniforms, decorative: boolean) {
-  const defines = { INSTANCED_COLOR: '' };
-  if (decorative) Object.assign(defines, { DECORATIVE_ARROW: '' });
+  const defines = decorative ? { INSTANCED_COLOR: '', DECORATIVE_ARROW: '' } : { INSTANCED_COLOR: '' };
   const material = new ShaderMaterial({
     defines,
     vertexShader: OBJECT_VERT,
@@ -131,8 +114,7 @@ export function createDecorativeDirectionalMaterial(fog: FogUniforms) {
 }
 
 function createNoteGlowMaterial(fog: FogUniforms, fragmentShader: string, additiveBlend: boolean, decorative = false) {
-  const defines = { INSTANCED_COLOR: '' };
-  if (decorative) Object.assign(defines, { DECORATIVE_ARROW: '' });
+  const defines = decorative ? { INSTANCED_COLOR: '', DECORATIVE_ARROW: '' } : { INSTANCED_COLOR: '' };
   return new ShaderMaterial({
     defines,
     vertexShader: OBJECT_VERT,

@@ -34,50 +34,20 @@ interface CachedEnvironmentAssets {
 
 const environmentAssetsCache = new Map<string, CachedEnvironmentAssets>();
 
-function materialTextureAssets(data: EnvironmentData) {
-  return [
-    ...Object.values(data.materials).flatMap((material) =>
-      Object.values(material.textures ?? {}).map((texture) => texture.asset),
-    ),
-    ...(data.particleSystems ?? []).map((system) => system.texture),
-  ];
-}
-
-function linearTextureAssets(data: EnvironmentData) {
-  const linearAssets = new Set(
-    Object.values(data.materials).flatMap((material) => {
-      const textures = material.textures;
-      if (textures === undefined) return [];
-      const assets = [
-        '_NormalTex',
-        '_MaskTex',
-        '_Mask2Tex',
-        '_DisplacementTex',
-        '_NoiseTex',
-        '_DistortTex',
-        '_MetalSmoothnessTex',
-        '_DirtDetailTex',
-        '_EmissionTex',
-        '_EmissionMask',
-        '_SecondaryEmissionMask',
-        '_NormalTexture',
-      ].flatMap((property) => textures[property]?.asset ?? []);
-      const main = textures._MainTex;
-      if (
-        main !== undefined &&
-        material.keywords.includes('_ALPHACHANNEL_RED') &&
-        !material.keywords.includes('TEXTURE_COLOR')
-      ) {
-        assets.push(main.asset);
-      }
-      return assets;
-    }),
-  );
-  for (const system of data.particleSystems ?? []) {
-    if (system.alphaChannelRed) linearAssets.add(system.texture);
-  }
-  return linearAssets;
-}
+const LINEAR_TEXTURE_PROPERTIES = [
+  '_NormalTex',
+  '_MaskTex',
+  '_Mask2Tex',
+  '_DisplacementTex',
+  '_NoiseTex',
+  '_DistortTex',
+  '_MetalSmoothnessTex',
+  '_DirtDetailTex',
+  '_EmissionTex',
+  '_EmissionMask',
+  '_SecondaryEmissionMask',
+  '_NormalTexture',
+];
 
 async function loadEnvironmentAssetsUncached(
   id: string,
@@ -85,24 +55,8 @@ async function loadEnvironmentAssetsUncached(
   loadData: EnvironmentDataLoader = loadEnvironmentData,
 ): Promise<LoadedEnvironmentAssets> {
   const data = await loadData(id, signal);
+  const { assets, clampedAssets, linearAssets } = collectTextureAssets(data);
 
-  const assets = new Set(materialTextureAssets(data));
-  const clampedAssets = new Set(
-    Object.values(data.materials).flatMap((material) =>
-      material.shader === 'ChroMapper/Parametric Slice Billboard'
-        ? (material.textures?._MainTex?.asset ?? PARAMETRIC_SLICE_TEXTURE)
-        : [],
-    ),
-  );
-  for (const system of data.particleSystems ?? []) clampedAssets.add(system.texture);
-  if (Object.values(data.materials).some((material) => material.shader === 'ChroMapper/Parametric Box Fake Glow')) {
-    assets.add(PARAMETRIC_FAKE_GLOW_TEXTURE);
-  }
-  if (Object.values(data.materials).some((material) => material.shader === 'ChroMapper/Parametric Slice Billboard')) {
-    assets.add(PARAMETRIC_SLICE_TEXTURE);
-  }
-
-  const linearAssets = linearTextureAssets(data);
   const textureLoader = new TextureLoader();
   const textures = new Map<string, Texture>();
   let reflectionProbe: CubeTexture | undefined;
@@ -114,6 +68,7 @@ async function loadEnvironmentAssetsUncached(
   }
 
   try {
+    // settle all concurrent texture loads before disposing so nothing leaks after rejection
     let textureFailure: { cause: unknown } | undefined;
     await Promise.all(
       [...assets].map(async (asset) => {
@@ -139,15 +94,15 @@ async function loadEnvironmentAssetsUncached(
     if (reflectionProbe !== undefined) reflectionProbe.colorSpace = SRGBColorSpace;
     if (data.bakedReflectionProbe !== undefined) {
       const [first, second] = data.bakedReflectionProbe.textures;
-      const textures: [CubeTexture, CubeTexture] = await Promise.all([
+      const probeTextures: [CubeTexture, CubeTexture] = await Promise.all([
         new CubeTextureLoader().loadAsync(first.map((asset) => `${import.meta.env.BASE_URL}environments/${asset}`)),
         new CubeTextureLoader().loadAsync(second.map((asset) => `${import.meta.env.BASE_URL}environments/${asset}`)),
       ]);
-      for (const texture of textures) texture.colorSpace = SRGBColorSpace;
+      for (const texture of probeTextures) texture.colorSpace = SRGBColorSpace;
       const position = new Vector3(...data.bakedReflectionProbe.position);
       const halfSize = new Vector3(...data.bakedReflectionProbe.size).multiplyScalar(0.5);
       bakedReflectionProbe = {
-        textures,
+        textures: probeTextures,
         position,
         boxMin: position.clone().sub(halfSize),
         boxMax: position.clone().add(halfSize),
@@ -161,6 +116,43 @@ async function loadEnvironmentAssetsUncached(
     dispose();
     throw error;
   }
+}
+
+function collectTextureAssets(data: EnvironmentData) {
+  const assets = new Set<string>();
+  const clampedAssets = new Set<string>();
+  const linearAssets = new Set<string>();
+
+  for (const material of Object.values(data.materials)) {
+    if (material.shader === 'ChroMapper/Parametric Box Fake Glow') assets.add(PARAMETRIC_FAKE_GLOW_TEXTURE);
+    if (material.shader === 'ChroMapper/Parametric Slice Billboard') {
+      assets.add(PARAMETRIC_SLICE_TEXTURE);
+      clampedAssets.add(material.textures?._MainTex?.asset ?? PARAMETRIC_SLICE_TEXTURE);
+    }
+    const materialTextures = material.textures;
+    if (materialTextures === undefined) continue;
+    for (const texture of Object.values(materialTextures)) assets.add(texture.asset);
+    for (const property of LINEAR_TEXTURE_PROPERTIES) {
+      const asset = materialTextures[property]?.asset;
+      if (asset !== undefined) linearAssets.add(asset);
+    }
+    const main = materialTextures._MainTex;
+    if (
+      main !== undefined &&
+      material.keywords.includes('_ALPHACHANNEL_RED') &&
+      !material.keywords.includes('TEXTURE_COLOR')
+    ) {
+      linearAssets.add(main.asset);
+    }
+  }
+
+  for (const system of data.particleSystems ?? []) {
+    assets.add(system.texture);
+    clampedAssets.add(system.texture);
+    if (system.alphaChannelRed) linearAssets.add(system.texture);
+  }
+
+  return { assets, clampedAssets, linearAssets };
 }
 
 function cloneBakedReflectionProbe(probe: EnvironmentBakedReflectionProbe | undefined) {
