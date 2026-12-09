@@ -215,7 +215,7 @@ export const DEFAULT_REPLAY_CAMERA_SETTINGS: ReplayCameraSettings = {
   replayCameraSmoothing: true,
   replayCameraSmoothingSpeed: 4,
   replayCameraFov: 70,
-  previewCameraDistance: 4,
+  previewCameraDistance: 2,
   fixedCameraDistance: 4,
   replayCameraXOffset: 0,
   replayCameraYOffset: 0,
@@ -320,7 +320,8 @@ export const DEFAULT_VIEWER_SETTINGS: ViewerSettings = {
   keepMapInfoVisible: false,
 };
 
-const storageKey = 'chroviewer.settings.v10';
+const storageKey = 'chroviewer.settings.v11';
+const v10StorageKey = 'chroviewer.settings.v10';
 const previousStorageKey = 'chroviewer.settings.v9';
 const v8StorageKey = 'chroviewer.settings.v8';
 const v7StorageKey = 'chroviewer.settings.v7';
@@ -552,60 +553,66 @@ export function loadViewerSettings(
     return parsed.isOk() ? parsed.value : defaults;
   }
 
+  const v10Text = storage.getItem(v10StorageKey);
+  if (v10Text !== null) {
+    const parsed = parseStoredViewerSettings(v10Text);
+    return parsed.isOk() ? migratePreviewCameraDistance(parsed.value) : defaults;
+  }
+
   const previousText = storage.getItem(previousStorageKey);
   if (previousText !== null) {
     const parsed = parseStoredViewerSettings(previousText, true);
     if (parsed.isErr()) return defaults;
-    return parsed.value;
+    return migratePreviewCameraDistance(parsed.value);
   }
 
   const v8Text = storage.getItem(v8StorageKey);
   if (v8Text !== null) {
     const parsed = parseStoredViewerSettings(v8Text, true);
     if (parsed.isErr()) return defaults;
-    return parsed.value;
+    return migratePreviewCameraDistance(parsed.value);
   }
 
   const v7Text = storage.getItem(v7StorageKey);
   if (v7Text !== null) {
     const parsed = parseStoredViewerSettings(v7Text, true);
     if (parsed.isErr()) return defaults;
-    return parsed.value;
+    return migratePreviewCameraDistance(parsed.value);
   }
 
   const v6Text = storage.getItem(v6StorageKey);
   if (v6Text !== null) {
     const parsed = parseStoredViewerSettings(v6Text, true);
     if (parsed.isErr()) return defaults;
-    return resetSaberModel(parsed.value);
+    return migratePreviewCameraDistance(resetSaberModel(parsed.value));
   }
 
   const incorrectColorText = storage.getItem(incorrectColorStorageKey);
   if (incorrectColorText !== null) {
     const parsed = parseStoredViewerSettings(incorrectColorText, true);
     if (parsed.isErr()) return defaults;
-    return resetSaberSettings(migrateIncorrectDefaultColors(parsed.value));
+    return migrateFromV9(migrateIncorrectDefaultColors(parsed.value));
   }
 
   const olderText = storage.getItem(olderStorageKey);
   if (olderText !== null) {
     const parsed = parseStoredViewerSettings(olderText, true);
     if (parsed.isErr()) return defaults;
-    return resetSaberSettings(migrateLegacyColorOverrides(parsed.value));
+    return migrateFromV9(migrateLegacyColorOverrides(parsed.value));
   }
 
   const legacyText = storage.getItem(legacyStorageKey);
   if (legacyText !== null) {
     const parsed = parseStoredViewerSettings(legacyText, true);
     if (parsed.isErr()) return defaults;
-    return resetSaberSettings(migrateLegacyColorOverrides(parsed.value));
+    return migrateFromV9(migrateLegacyColorOverrides(parsed.value));
   }
 
   const oldestText = storage.getItem(oldestStorageKey);
   if (oldestText !== null) {
     const parsed = parseStoredViewerSettings(oldestText, true);
     if (parsed.isErr()) return defaults;
-    const settings = resetSaberSettings(migrateLegacyColorOverrides(parsed.value));
+    const settings = migrateFromV9(migrateLegacyColorOverrides(parsed.value));
     return settings.graphicsQuality === 'medium'
       ? { ...settings, graphicsQuality: defaults.graphicsQuality }
       : settings;
@@ -615,7 +622,7 @@ export function loadViewerSettings(
   if (originalText === null) return defaults;
   const parsed = parseStoredViewerSettings(originalText, true);
   if (parsed.isErr()) return defaults;
-  const settings = resetSaberSettings(migrateLegacyColorOverrides(parsed.value));
+  const settings = migrateFromV9(migrateLegacyColorOverrides(parsed.value));
   return settings.graphicsQuality === 'high' ? { ...settings, graphicsQuality: defaults.graphicsQuality } : settings;
 }
 
@@ -623,8 +630,14 @@ export function defaultViewerSettings(mobile = isMobileDevice()): ViewerSettings
   return mobile ? { ...DEFAULT_VIEWER_SETTINGS, graphicsQuality: 'medium' } : { ...DEFAULT_VIEWER_SETTINGS };
 }
 
-function resetSaberSettings(settings: ViewerSettings): ViewerSettings {
-  return { ...settings, ...DEFAULT_REPLAY_SABER_SETTINGS };
+function migrateFromV9(settings: ViewerSettings): ViewerSettings {
+  return migratePreviewCameraDistance({ ...settings, ...DEFAULT_REPLAY_SABER_SETTINGS });
+}
+
+function migratePreviewCameraDistance(settings: ViewerSettings): ViewerSettings {
+  return settings.previewCameraDistance === 4
+    ? { ...settings, previewCameraDistance: DEFAULT_VIEWER_SETTINGS.previewCameraDistance }
+    : settings;
 }
 
 function resetSaberModel(settings: ViewerSettings): ViewerSettings {
