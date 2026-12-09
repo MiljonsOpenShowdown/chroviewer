@@ -10,7 +10,7 @@ import type { LiveStatus, LiveTarget } from '../live/live-types';
 import { useLiveExperience } from '../live/use-live-experience';
 import { multiviewReplayScore } from '../multiview/multiview-replay-score';
 import { useAiPreview } from '../viewer/use-ai-play';
-import { useSongTransport } from '../viewer/use-song-transport';
+import { useSongTransport, useTransportTime } from '../viewer/use-song-transport';
 import { useViewerSession } from '../viewer/use-viewer-session';
 import { useViewerSources } from '../viewer/use-viewer-sources';
 import { dynamicLocationValues, dynamicSettingsPatch, initialViewerSettings } from '../viewer/viewer-embed-settings';
@@ -145,6 +145,7 @@ export function OverlayShell({ multiview }: OverlayShellProps = {}) {
     settings,
     settingsRef,
   });
+  const transportTime = useTransportTime(transport.time);
   const embeddedScoreTimelineRef = useRef(new EmbeddedRealtimeScoreTimeline());
   const embeddedScoreParentOriginRef = useRef<string | null>(null);
   const embeddedScorePlatformIdsRef = useRef<string[]>([]);
@@ -270,7 +271,7 @@ export function OverlayShell({ multiview }: OverlayShellProps = {}) {
   useEffect(() => {
     if (!taLive || liveTarget === null) return;
     const parentOrigin = embeddedScoreParentOriginRef.current;
-    const cached = embeddedScoreTimelineRef.current.at(transport.time);
+    const cached = embeddedScoreTimelineRef.current.at(transportTime);
     if (parentOrigin === null || cached === null) return;
     const signature = `${cached.position}\0${cached.signature}`;
     if (signature === lastEmbeddedScoreSignatureRef.current) return;
@@ -281,13 +282,13 @@ export function OverlayShell({ multiview }: OverlayShellProps = {}) {
         version: 1,
         playerId: liveTarget.playerId,
         platformIds: embeddedScorePlatformIdsRef.current,
-        replayTime: transport.time,
+        replayTime: transportTime,
         score: cached.score,
         sentAt: Date.now(),
       },
       parentOrigin,
     );
-  }, [liveTarget?.playerId, taLive, transport.time]);
+  }, [liveTarget?.playerId, taLive, transportTime]);
   useEffect(() => {
     if (multiview !== undefined) return;
 
@@ -415,9 +416,9 @@ export function OverlayShell({ multiview }: OverlayShellProps = {}) {
     if (multiview === undefined) return;
     multiview.onPlayback({
       playerId: multiview.playerId,
-      time: transport.clockRef.current?.currentTime() ?? transport.time,
+      time: transport.clockRef.current?.currentTime() ?? transportTime,
       duration: transport.duration,
-      beat: quantizedBeatAt(transport.clockRef.current?.currentTime() ?? transport.time, sources.songBpm, 1 / 1000),
+      beat: quantizedBeatAt(transport.clockRef.current?.currentTime() ?? transportTime, sources.songBpm, 1 / 1000),
       bpm: sources.songBpm,
       playing: transport.playing,
       status: multiview.replayUrl === undefined ? live.status : replayStatus,
@@ -446,7 +447,7 @@ export function OverlayShell({ multiview }: OverlayShellProps = {}) {
     sources.songBpm,
     transport.duration,
     transport.playing,
-    transport.time,
+    transportTime,
   ]);
 
   // Multiview tiles draw into the shared multiview canvas

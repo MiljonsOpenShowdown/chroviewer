@@ -59,7 +59,7 @@ import { useLoopCapture } from './loop-capture';
 import { buildTimelineMarkers } from './timeline-markers';
 import { TransportControls } from './transport/transport-controls';
 import { AI_PLAYER_CHOICE, useAiModelAvailability, useAiPlayers, useAiPreview, type AiPlayTarget } from './use-ai-play';
-import { useSongTransport } from './use-song-transport';
+import { useSongTransport, useTransportTime } from './use-song-transport';
 import { useViewerControls } from './use-viewer-controls';
 import { useViewerSession } from './use-viewer-session';
 import { useViewerShare } from './use-viewer-share';
@@ -183,6 +183,7 @@ export function ViewerShell({ multiview }: ViewerShellProps = {}) {
     settings,
     settingsRef,
   });
+  const transportTime = useTransportTime(transport.time);
   const embeddedScoreTimelineRef = useRef(new EmbeddedRealtimeScoreTimeline());
   const embeddedScoreParentOriginRef = useRef<string | null>(null);
   const embeddedScorePlatformIdsRef = useRef<string[]>([]);
@@ -194,6 +195,7 @@ export function ViewerShell({ multiview }: ViewerShellProps = {}) {
     () => !settings.liveChatCollapsed && window.matchMedia('(min-width: 40rem)').matches,
   );
   const [mobileMapCollapseRequest, setMobileMapCollapseRequest] = useState(0);
+  const [, setLiveReplayRevision] = useState(0);
   const [mobileViewport, setMobileViewport] = useState({
     chatHeight: 'min(44dvh, 20.4rem)',
     centerY: '50dvh',
@@ -342,7 +344,7 @@ export function ViewerShell({ multiview }: ViewerShellProps = {}) {
   useEffect(() => {
     if (!taLive || liveTarget === null) return;
     const parentOrigin = embeddedScoreParentOriginRef.current;
-    const cached = embeddedScoreTimelineRef.current.at(transport.time);
+    const cached = embeddedScoreTimelineRef.current.at(transportTime);
     if (parentOrigin === null || cached === null) return;
     const signature = `${cached.position}\0${cached.signature}`;
     if (signature === lastEmbeddedScoreSignatureRef.current) return;
@@ -353,13 +355,13 @@ export function ViewerShell({ multiview }: ViewerShellProps = {}) {
         version: 1,
         playerId: liveTarget.playerId,
         platformIds: embeddedScorePlatformIdsRef.current,
-        replayTime: transport.time,
+        replayTime: transportTime,
         score: cached.score,
         sentAt: Date.now(),
       },
       parentOrigin,
     );
-  }, [liveTarget?.playerId, taLive, transport.time]);
+  }, [liveTarget?.playerId, taLive, transportTime]);
   useEffect(() => {
     if (!embeddedSource || multiview !== undefined) return;
 
@@ -427,7 +429,10 @@ export function ViewerShell({ multiview }: ViewerShellProps = {}) {
   const selectedInfoDifficulty = sources.rows.find((row) => row.key === session.selectedKey)?.infoDifficulty;
   const live = useLiveExperience({
     appendReplayHeightEvents: session.appendLiveReplayHeightEvents,
-    appendReplayNoteEvents: session.appendLiveReplayNoteEvents,
+    appendReplayNoteEvents: (events) => {
+      session.appendLiveReplayNoteEvents(events);
+      setLiveReplayRevision((revision) => revision + 1);
+    },
     refreshReplayDisplay: session.refreshLiveReplayDisplay,
     externalTimeline: multiview !== undefined,
     taSyncGroup: search.syncGroup,
@@ -603,8 +608,6 @@ export function ViewerShell({ multiview }: ViewerShellProps = {}) {
     onTogglePlay: transport.togglePlay,
   });
 
-  const displayBeat = quantizedBeatAt(transport.time, sources.songBpm, beatStep);
-
   function seekByWheel(event: ReactWheelEvent) {
     if (remoteActive || embedded || session.selectedKey === '' || event.deltaY === 0 || event.ctrlKey || event.metaKey)
       return;
@@ -691,7 +694,7 @@ export function ViewerShell({ multiview }: ViewerShellProps = {}) {
     ],
   );
   const share = useViewerShare({
-    beat: displayBeat,
+    beatStep,
     lightshowMode,
     liveTarget: liveTarget ?? undefined,
     mapIdentity: sources.mapIdentity,
@@ -699,8 +702,10 @@ export function ViewerShell({ multiview }: ViewerShellProps = {}) {
     scoreIdBL: sources.shareScoreIdBL,
     selectedDifficultyIndex: session.selectedDifficultyIndex,
     settings,
+    songBpm: sources.songBpm,
     sourceLink: sources.sourceLink,
     setError,
+    time: transport.time,
   });
   const liveInterruption =
     live.status === 'connecting' || live.status === 'reconnecting'
@@ -789,9 +794,9 @@ export function ViewerShell({ multiview }: ViewerShellProps = {}) {
     if (multiview === undefined) return;
     multiview.onPlayback({
       playerId: multiview.playerId,
-      time: transport.clockRef.current?.currentTime() ?? transport.time,
+      time: transport.clockRef.current?.currentTime() ?? transportTime,
       duration: transport.duration,
-      beat: quantizedBeatAt(transport.clockRef.current?.currentTime() ?? transport.time, sources.songBpm, 1 / 1000),
+      beat: quantizedBeatAt(transport.clockRef.current?.currentTime() ?? transportTime, sources.songBpm, 1 / 1000),
       bpm: sources.songBpm,
       playing: transport.playing,
       status: multiview.replayUrl === undefined ? live.status : replayStatus,
@@ -819,7 +824,7 @@ export function ViewerShell({ multiview }: ViewerShellProps = {}) {
     sources.songBpm,
     transport.duration,
     transport.playing,
-    transport.time,
+    transportTime,
   ]);
 
   if (multiview !== undefined) return null;
@@ -1125,7 +1130,8 @@ export function ViewerShell({ multiview }: ViewerShellProps = {}) {
           shareCategories={share.shareCategories}
           shareIncludeTimecode={share.includeTimecode}
           shareOpen={activePanel === 'share'}
-          shareUrl={share.shareUrl}
+          shareUrlAt={share.shareUrlAt}
+          time={transport.time}
           onAboutOpenChange={(open) => {
             setActivePanel(open ? 'about' : null);
           }}
@@ -1150,7 +1156,7 @@ export function ViewerShell({ multiview }: ViewerShellProps = {}) {
           songBpm={sources.songBpm}
           beatStepNumerator={transport.beatStepNumerator}
           beatStepDenominator={transport.beatStepDenominator}
-          timelineShareUrl={share.timelineShareUrl}
+          timelineShareEnabled={share.timelineShareEnabled}
           timelineCopied={share.timelineCopied}
           panel={
             activePanel === 'speed' || activePanel === 'lights' || activePanel === 'camera' || activePanel === 'volume'

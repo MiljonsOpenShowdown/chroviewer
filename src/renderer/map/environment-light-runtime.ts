@@ -472,7 +472,7 @@ export class EnvironmentLightRuntime {
       for (const initial of runtime.initialMaterials) {
         const color = shaderColorUniform(initial.material, initial.colorProperty);
         if (color !== undefined && initial.color !== undefined) color.copy(initial.color);
-        const alpha = initial.material.uniforms[`${initial.colorProperty}Alpha`];
+        const alpha = initial.material.uniforms[alphaUniformName(initial.colorProperty)];
         if (initial.alpha !== undefined && alpha !== undefined) alpha.value = initial.alpha;
         if (initial.multiplier !== undefined && initial.material.uniforms._ColorMultiplier !== undefined) {
           initial.material.uniforms._ColorMultiplier.value = initial.multiplier;

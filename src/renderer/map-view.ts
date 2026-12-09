@@ -754,7 +754,7 @@ export class MapView implements RenderView {
       renderer,
       this.scene,
       this.camera,
-      this.mapRoot.visible && this.mapObjects.wallsVisible,
+      this.mapRoot.visible ? this.mapObjects.wallDisplacementRegion(this.camera) : null,
       output,
     );
     if (this.orthoCameraEnabled && this.replayView.hasReplay && !isForcedLightshowMode(this.lightshowMode)) {

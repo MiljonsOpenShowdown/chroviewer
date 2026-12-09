@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 
-import type { useSongTransport } from '../viewer/use-song-transport';
+import { useTransportTime, type useSongTransport } from '../viewer/use-song-transport';
 import type { useViewerSession } from '../viewer/use-viewer-session';
 import type { PreparedBeatLeaderShowcase, useViewerSources } from '../viewer/use-viewer-sources';
 import { difficultyRank, type MapPoolShowcaseConfig, type MapPoolShowcaseMap } from './map-pool-showcase';
@@ -70,6 +70,7 @@ export function useMapPoolShowcase({
   sources: Sources;
   transport: Transport;
 }) {
+  const transportTime = useTransportTime(transport.time);
   const [active, setActive] = useState<ActiveEntry | null>(null);
   const [transitionPhase, setTransitionPhase] = useState<TransitionPhase>('idle');
   const [visualFaded, setVisualFaded] = useState(false);
@@ -260,7 +261,7 @@ export function useMapPoolShowcase({
     const config = configRef.current;
     if (config?.durationMode !== 'seconds') return;
     const requested = config.durationSeconds;
-    const remaining = transport.duration > 0 ? Math.max(0.1, transport.duration - transport.time) : requested;
+    const remaining = transport.duration > 0 ? Math.max(0.1, transport.duration - transportTime) : requested;
     const delaySeconds = Math.max(0.1, Math.min(requested, remaining) - TRANSITION_DURATION_SECONDS);
     const generation = generationRef.current;
     const index = indexRef.current;
@@ -275,9 +276,9 @@ export function useMapPoolShowcase({
       transport.ended ||
       (config?.durationMode === 'full' &&
         transport.duration > 0 &&
-        transport.duration - transport.time <= TRANSITION_DURATION_SECONDS);
+        transport.duration - transportTime <= TRANSITION_DURATION_SECONDS);
     if (shouldAdvance) void activate(indexRef.current + 1, generationRef.current);
-  }, [active, enabled, transport.duration, transport.ended, transport.time]);
+  }, [active, enabled, transport.duration, transport.ended, transportTime]);
 
   useEffect(() => {
     if (!enabled || active === null) return;
@@ -287,16 +288,16 @@ export function useMapPoolShowcase({
     lastPublishRef.current = { identity, at: now };
     publish({
       ...active.map,
-      currentSeconds: active.replayAvailable ? transport.time : 0,
+      currentSeconds: active.replayAvailable ? transportTime : 0,
       durationSeconds: transport.duration || active.map.durationSeconds,
       progressPercent:
         active.replayAvailable && transport.duration > 0
-          ? Math.min(100, (transport.time / transport.duration) * 100)
+          ? Math.min(100, (transportTime / transport.duration) * 100)
           : 0,
       replayAvailable: active.replayAvailable,
       replayPlayer: active.replayAvailable ? sources.replayPlayer : null,
     });
-  }, [active, enabled, sources.replayPlayer, transport.duration, transport.time]);
+  }, [active, enabled, sources.replayPlayer, transport.duration, transportTime]);
 
   useEffect(
     () => () => {

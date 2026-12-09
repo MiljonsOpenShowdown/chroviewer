@@ -11,6 +11,7 @@ import { ReplayOrthoOverlay } from '../viewer/components/replay-ortho-overlay';
 import { ViewerActions } from '../viewer/components/viewer-actions';
 import { ViewerOverlay } from '../viewer/components/viewer-overlay';
 import { TransportControls } from '../viewer/transport/transport-controls';
+import { useTransportTime } from '../viewer/use-song-transport';
 import { useViewerControls } from '../viewer/use-viewer-controls';
 import type { ViewerPanel } from '../viewer/viewer-types';
 import type { BrSession } from './br-load';
@@ -42,12 +43,13 @@ function BrViewer({ session }: { session: BrSession }) {
   const commonT = useTranslations('common');
   const viewer = useBrViewer(session);
   const { settings, setSettings, settingsRef, transport } = viewer;
+  const transportTime = useTransportTime(transport.time);
   const [activePanel, setActivePanel] = useState<ViewerPanel>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [chromeVisible, setChromeVisible] = useState(true);
   const triggerRef = useRef<HTMLElement | null>(null);
   const beatStep = transport.beatStepNumerator / transport.beatStepDenominator;
-  const scores = viewer.timelines?.map((timeline) => replayScoreAt(timeline, transport.time)) ?? null;
+  const scores = viewer.timelines?.map((timeline) => replayScoreAt(timeline, transportTime)) ?? null;
 
   function toggleSettings(event: ReactMouseEvent<HTMLButtonElement>) {
     triggerRef.current = event.currentTarget;
@@ -164,7 +166,8 @@ function BrViewer({ session }: { session: BrSession }) {
         shareCategories={[]}
         shareIncludeTimecode={false}
         shareOpen={false}
-        shareUrl={null}
+        shareUrlAt={() => null}
+        time={transport.time}
         onAboutOpenChange={(open) => {
           setActivePanel(open ? 'about' : null);
         }}
@@ -185,7 +188,7 @@ function BrViewer({ session }: { session: BrSession }) {
         songBpm={viewer.songBpm}
         beatStepNumerator={transport.beatStepNumerator}
         beatStepDenominator={transport.beatStepDenominator}
-        timelineShareUrl={null}
+        timelineShareEnabled={false}
         timelineCopied={null}
         panel={
           activePanel === 'speed' || activePanel === 'lights' || activePanel === 'camera' || activePanel === 'volume'

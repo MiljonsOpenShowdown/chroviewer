@@ -60,6 +60,8 @@ export function applyLiveReplayChunk(
   pruneLiveReplay(runtime, runtime.latestFrameTime);
   if (
     notes.length > 0 ||
+    events.pauseEvents.length > 0 ||
+    chunk.replayExtensions.length > 0 ||
     events.scoreEvents.length > 0 ||
     events.comboEvents.length > 0 ||
     events.multiplierEvents.length > 0 ||

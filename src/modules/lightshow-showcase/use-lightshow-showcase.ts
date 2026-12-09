@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 
 import type { BeatSaverMapSource } from '../../sources/source-types';
-import type { useSongTransport } from '../viewer/use-song-transport';
+import { useTransportTime, type useSongTransport } from '../viewer/use-song-transport';
 import type { useViewerSession } from '../viewer/use-viewer-session';
 import type { useViewerSources } from '../viewer/use-viewer-sources';
 import {
@@ -108,6 +108,7 @@ export function useLightshowShowcase({
   sources: Sources;
   transport: Transport;
 }) {
+  const transportTime = useTransportTime(transport.time);
   const [active, setActive] = useState<PlannedLightshowMap | null>(null);
   const configRef = useRef<LightshowShowcaseConfig | null>(null);
   const entriesRef = useRef<PlannedLightshowMap[]>([]);
@@ -247,7 +248,7 @@ export function useLightshowShowcase({
       await activate(afterLoad.index, generation);
       return;
     }
-    if (Math.abs(transport.time - afterLoad.startSeconds) > 0.25) transport.seek(afterLoad.startSeconds);
+    if (Math.abs(transportTime - afterLoad.startSeconds) > 0.25) transport.seek(afterLoad.startSeconds);
     setActive({ ...entry, startSeconds: afterLoad.startSeconds });
     // Once the current map is visible, prepare just the next transition. The
     // two-entry window keeps playback smooth without retaining three complete
@@ -300,8 +301,8 @@ export function useLightshowShowcase({
     }
     if (expected.index < activeIndexRef.current) return;
     // Keep the wall-clock countdown authoritative if loading or playback drifted.
-    if (Math.abs(transport.time - expected.startSeconds) > 1) transport.seek(expected.startSeconds);
-  }, [active, enabled, transport.time]);
+    if (Math.abs(transportTime - expected.startSeconds) > 1) transport.seek(expected.startSeconds);
+  }, [active, enabled, transportTime]);
 
   useEffect(() => {
     if (!enabled || active === null || session.selectedKey === '') return;
@@ -311,11 +312,11 @@ export function useLightshowShowcase({
     lastPublishRef.current = { identity, at: now };
     publish({
       ...active.map,
-      currentSeconds: transport.time,
+      currentSeconds: transportTime,
       durationSeconds: transport.duration || active.map.durationSeconds,
-      progressPercent: transport.duration > 0 ? Math.min(100, (transport.time / transport.duration) * 100) : 0,
+      progressPercent: transport.duration > 0 ? Math.min(100, (transportTime / transport.duration) * 100) : 0,
     });
-  }, [active, enabled, session.selectedKey, transport.duration, transport.time]);
+  }, [active, enabled, session.selectedKey, transport.duration, transportTime]);
 
   useEffect(
     () => () => {
