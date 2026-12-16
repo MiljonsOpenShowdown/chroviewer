@@ -81,7 +81,7 @@ export function BrPlayerPanel({
     }
     if (moving.length === 0) return;
     // Applies the start positions before the transition back to 0
-    void moving[0]?.offsetHeight;
+    moving[0]?.getBoundingClientRect();
     for (const row of moving) {
       row.style.transition = rowMoveTransition;
       row.style.transform = '';

@@ -1,4 +1,4 @@
-import { useRef, useState, type MouseEvent as ReactMouseEvent } from 'react';
+import { useRef, useState, type MouseEvent as ReactMouseEvent, type WheelEvent as ReactWheelEvent } from 'react';
 
 import { useSearch } from '@tanstack/react-router';
 import { AlertCircle, LoaderCircle, Play, RotateCcw, Volume2, X } from 'lucide-react';
@@ -50,6 +50,11 @@ function BrViewer({ session }: { session: BrSession }) {
   const triggerRef = useRef<HTMLElement | null>(null);
   const beatStep = transport.beatStepNumerator / transport.beatStepDenominator;
   const scores = viewer.timelines?.map((timeline) => replayScoreAt(timeline, transportTime)) ?? null;
+
+  function seekByWheel(event: ReactWheelEvent) {
+    if (!viewer.ready || event.deltaY === 0 || event.ctrlKey || event.metaKey) return;
+    transport.seekBeats(Math.sign(event.deltaY) * beatStep * (settings.reverseTimelineScroll ? -1 : 1), viewer.songBpm);
+  }
 
   function toggleSettings(event: ReactMouseEvent<HTMLButtonElement>) {
     triggerRef.current = event.currentTarget;
@@ -208,7 +213,7 @@ function BrViewer({ session }: { session: BrSession }) {
         songVolume={settings.songVolume}
         hitsounds={settings.hitsounds}
         hitsoundVolume={settings.hitsoundVolume}
-        reverseTimelineScroll={settings.reverseTimelineScroll}
+        onWheelSeek={seekByWheel}
         markers={[]}
         onTogglePlay={() => {
           transport.togglePlay();

@@ -6,7 +6,8 @@ import { applyLiveReplayExtensions, createLiveReplay } from './live-replay';
 
 // These tests exercise the real extension parser, without creating the browser
 // LZMA worker used to decompress complete ScoreSaber replay files.
-vi.mock('lzma-web/dist/lzma.js', () => ({ LZMA: () => ({ decompress: vi.fn() }) }));
+vi.mock('lzma-web/decompress', () => ({ decompressAsync: vi.fn() }));
+vi.mock('lzma-web/worker', () => ({ createWorkerLZMA: vi.fn() }));
 
 const extension = (payload: number[]) =>
   create(ReplayExtensionSchema, {

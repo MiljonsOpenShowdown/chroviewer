@@ -25,7 +25,8 @@ vi.mock('react', async (importOriginal) => ({
   ...(await importOriginal<typeof import('react')>()),
   useEffect: useEffectMock,
 }));
-vi.mock('lzma-web/dist/lzma.js', () => ({ LZMA: () => ({ decompress: vi.fn() }) }));
+vi.mock('lzma-web/decompress', () => ({ decompressAsync: vi.fn() }));
+vi.mock('lzma-web/worker', () => ({ createWorkerLZMA: vi.fn() }));
 
 const cleanups: (() => void)[] = [];
 const barriers: MultiviewStartBarrier[] = [];

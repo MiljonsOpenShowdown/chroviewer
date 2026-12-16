@@ -17,7 +17,8 @@ import { createLiveReplay } from './live-replay';
 import { applyLiveReplayChunk, applyLiveReplayEnd } from './live-replay-stream';
 import { createLiveRuntime, pruneLiveReplay, resetLiveStream } from './live-runtime';
 
-vi.mock('lzma-web/dist/lzma.js', () => ({ LZMA: () => ({ decompress: vi.fn() }) }));
+vi.mock('lzma-web/decompress', () => ({ decompressAsync: vi.fn() }));
+vi.mock('lzma-web/worker', () => ({ createWorkerLZMA: vi.fn() }));
 
 function fixture(source: 'ta' | 'scoresaber' = 'ta') {
   const runtime = createLiveRuntime({ source, playerId: 'player' });

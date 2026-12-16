@@ -9,7 +9,8 @@ import {
 import { isTaReplayFile, parseTaReplayFile, TA_REPLAY_FILE_HEADER } from './ta-replay-file';
 
 // live-replay imports the ScoreSaber parser, whose LZMA worker is browser-only.
-vi.mock('lzma-web/dist/lzma.js', () => ({ LZMA: () => ({ decompress: vi.fn() }) }));
+vi.mock('lzma-web/decompress', () => ({ decompressAsync: vi.fn() }));
+vi.mock('lzma-web/worker', () => ({ createWorkerLZMA: vi.fn() }));
 
 type PacketInit = Parameters<typeof create<typeof ReplayStreamPacketSchema>>[1];
 
