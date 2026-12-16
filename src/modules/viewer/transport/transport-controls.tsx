@@ -163,6 +163,11 @@ export function TransportControls({
     [],
   );
 
+  const aiPlayerItems = [
+    { value: AI_PLAYER_CHOICE, label: 'MOSes' },
+    ...(aiPlay?.players ?? []).map((player) => ({ value: player.id, label: player.name })),
+  ];
+
   return (
     <Card
       data-transport-controls
@@ -194,47 +199,46 @@ export function TransportControls({
           {ended ? <RotateCcw /> : playing ? <Pause /> : <Play />}
         </Button>
       )}
-      {!readOnly &&
-        aiPlay && (
-          // Disabled buttons drop pointer events, so the tooltip lives on a wrapper.
-          <span className="flex shrink-0 items-center gap-1 max-sm:order-2" title={aiPlay.title}>
-            {aiPlay.players !== undefined && aiPlay.players.length > 0 && (
-              <Select
-                value={aiPlay.player ?? AI_PLAYER_CHOICE}
-                disabled={aiPlay.active || aiPlay.busy}
-                onValueChange={(value) => {
-                  if (value !== null) aiPlay.onPlayerChange?.(value);
-                }}
-              >
-                <SelectTrigger className="h-8 w-32 text-xs" aria-label="Who plays">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value={AI_PLAYER_CHOICE}>MOSes</SelectItem>
-                  {aiPlay.players.map((player) => (
-                    <SelectItem key={player.id} value={player.id}>
-                      {player.name}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            )}
-            <Button
-              variant="ghost"
-              size="sm"
-              aria-label={aiPlay.title}
-              disabled={aiPlay.disabled || aiPlay.busy}
-              onClick={aiPlay.onClick}
+      {!readOnly && aiPlay && (
+        // Disabled buttons drop pointer events, so the tooltip lives on a wrapper.
+        <span className="flex shrink-0 items-center gap-1 max-sm:order-2" title={aiPlay.title}>
+          {aiPlay.players !== undefined && aiPlay.players.length > 0 && (
+            <Select
+              items={aiPlayerItems}
+              value={aiPlay.player ?? AI_PLAYER_CHOICE}
+              disabled={aiPlay.active || aiPlay.busy}
+              onValueChange={(value) => {
+                if (value !== null) aiPlay.onPlayerChange?.(value);
+              }}
             >
-              {aiPlay.busy ? <LoaderCircle className="animate-spin" /> : aiPlay.active ? <Square /> : <Bot />}
-              {aiPlay.label}
-              {aiPlay.progress !== undefined && (
-                // Fixed-width digits and room for "(99%)", so the button does not shift.
-                <span className="min-w-[5ch] text-left tabular-nums">({aiPlay.progress}%)</span>
-              )}
-            </Button>
-          </span>
-        )}
+              <SelectTrigger className="h-8 w-32 text-xs" aria-label="Who plays">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                {aiPlayerItems.map((item) => (
+                  <SelectItem key={item.value} value={item.value}>
+                    {item.label}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          )}
+          <Button
+            variant="ghost"
+            size="sm"
+            aria-label={aiPlay.title}
+            disabled={aiPlay.disabled || aiPlay.busy}
+            onClick={aiPlay.onClick}
+          >
+            {aiPlay.busy ? <LoaderCircle className="animate-spin" /> : aiPlay.active ? <Square /> : <Bot />}
+            {aiPlay.label}
+            {aiPlay.progress !== undefined && (
+              // Fixed-width digits and room for "(99%)", so the button does not shift.
+              <span className="min-w-[5ch] text-left tabular-nums">({aiPlay.progress}%)</span>
+            )}
+          </Button>
+        </span>
+      )}
       <TimelineSlider
         className="max-sm:order-1 max-sm:col-span-3"
         time={time}

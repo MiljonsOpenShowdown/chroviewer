@@ -31,6 +31,11 @@ export function GeneralSettings({ active, settings, isMapPreview, onChange }: Ge
     onChange({ ...settings, [key]: value });
   }
 
+  const compositorSyncItems: { value: ViewerSettings['compositorSyncType']; label: string }[] = [
+    { value: 'slow', label: t('compositorSyncSlow') },
+    { value: 'wait-for-all', label: t('compositorSyncWait') },
+  ];
+
   const hitsoundPresets: { value: HitsoundPreset; label: string }[] = [
     { value: 'default', label: t('presetDefault') },
     { value: 'ChromapperTick', label: 'Chromapper' },
@@ -83,6 +88,7 @@ export function GeneralSettings({ active, settings, isMapPreview, onChange }: Ge
             htmlFor="settings-compositor-sync"
             control={
               <Select
+                items={compositorSyncItems}
                 value={settings.compositorSyncType}
                 onValueChange={(value) => {
                   if (value !== null) update('compositorSyncType', value);
@@ -93,8 +99,11 @@ export function GeneralSettings({ active, settings, isMapPreview, onChange }: Ge
                 </SelectTrigger>
                 <SelectContent>
                   <SelectGroup>
-                    <SelectItem value="slow">{t('compositorSyncSlow')}</SelectItem>
-                    <SelectItem value="wait-for-all">{t('compositorSyncWait')}</SelectItem>
+                    {compositorSyncItems.map((item) => (
+                      <SelectItem key={item.value} value={item.value}>
+                        {item.label}
+                      </SelectItem>
+                    ))}
                   </SelectGroup>
                 </SelectContent>
               </Select>

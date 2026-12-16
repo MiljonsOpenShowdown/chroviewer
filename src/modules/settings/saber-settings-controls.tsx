@@ -71,6 +71,11 @@ export function SaberSettingsControls({
   const percent = (value: number) => format.number(value, 'percent', { maximumFractionDigits: 0 });
   const multiplier = (value: number) => t('multiplier', { value: format.number(value, 'decimal') });
 
+  // A hidden saber still shows while selected, so the trigger has a label; dev builds list them all for testing
+  const saberModelItems = replaySaberModelIds
+    .filter((model) => import.meta.env.DEV || !menuHiddenSaberModelIds.has(model) || model === settings.saberModel)
+    .map((model) => ({ value: model, label: t(`saberModels.${model}`) }));
+
   return (
     <>
       <SettingsSection title={t('blade')}>
@@ -79,6 +84,7 @@ export function SaberSettingsControls({
           htmlFor={`${idPrefix}-saber-model`}
           control={
             <Select
+              items={saberModelItems}
               value={settings.saberModel}
               onValueChange={(saberModel) => {
                 const selected = replaySaberModelIds.find((model) => model === saberModel);
@@ -90,17 +96,11 @@ export function SaberSettingsControls({
               </SelectTrigger>
               <SelectContent>
                 <SelectGroup>
-                  {/* A hidden saber still shows while selected, so the trigger has a label; dev builds list them all for testing */}
-                  {replaySaberModelIds
-                    .filter(
-                      (model) =>
-                        import.meta.env.DEV || !menuHiddenSaberModelIds.has(model) || model === settings.saberModel,
-                    )
-                    .map((model) => (
-                      <SelectItem key={model} value={model}>
-                        {t(`saberModels.${model}`)}
-                      </SelectItem>
-                    ))}
+                  {saberModelItems.map((item) => (
+                    <SelectItem key={item.value} value={item.value}>
+                      {item.label}
+                    </SelectItem>
+                  ))}
                 </SelectGroup>
               </SelectContent>
             </Select>

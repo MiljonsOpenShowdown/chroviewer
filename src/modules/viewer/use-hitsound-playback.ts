@@ -193,6 +193,10 @@ export function useHitsoundPlayback({
     player.suspend();
   }
 
+  function running() {
+    return player.running();
+  }
+
   function seek(time: number) {
     timeRef.current = time;
     const rate = clockRef.current?.getRate() ?? 1;
@@ -209,6 +213,7 @@ export function useHitsoundPlayback({
     disable,
     load,
     resume,
+    running,
     seek,
     setTransitionGain,
     suspend,

@@ -440,8 +440,14 @@ export function useSongTransport({ lightshowModeRef, settings, settingsRef }: Us
 
   useEffect(() => {
     function unlockOnInteraction(event: Event) {
-      if (!event.isTrusted || !clockRef.current?.audioBlocked()) return;
-      void unlockAudio();
+      const clock = clockRef.current;
+      if (!event.isTrusted || clock === null) return;
+      // Autoplay starts the hitsound context before any gesture, so it stays suspended until resumed in one
+      const currentSettings = settingsRef.current;
+      if (clock.isPlaying() && currentSettings.masterVolume > 0 && currentSettings.hitsounds && !hitsounds.running()) {
+        hitsounds.resume();
+      }
+      if (clock.audioBlocked()) void unlockAudio();
     }
 
     window.addEventListener('pointerdown', unlockOnInteraction, true);
