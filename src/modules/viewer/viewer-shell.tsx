@@ -137,6 +137,9 @@ export function ViewerShell({ multiview }: ViewerShellProps = {}) {
   const partyT = useTranslations('watchParty');
   const partyActive = search.party !== undefined;
   const hideUI = search.hideUI === true;
+  const hideChat = search.hideChat === true;
+  // mobileUi=true: the html data-force-mobile attribute makes the max-sm: variants apply at any width
+  const forceMobileUi = multiview === undefined && search.mobileUi === true;
   const taLiveSource = search.liveSource === 'ta' || search.liveSource === 'cocu';
   const configuredShowcase = hasConfiguredShowcase(search);
   const configuredPoolShowcase = hasConfiguredPoolShowcase(search);
@@ -192,9 +195,9 @@ export function ViewerShell({ multiview }: ViewerShellProps = {}) {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [chromeVisible, setChromeVisible] = useState(true);
   const [liveChatOpen, setLiveChatOpen] = useState(
-    () => !settings.liveChatCollapsed && window.matchMedia('(min-width: 40rem)').matches,
+    () => !hideChat && !settings.liveChatCollapsed && !forceMobileUi && window.matchMedia('(min-width: 40rem)').matches,
   );
-  const [mobileMapCollapseRequest, setMobileMapCollapseRequest] = useState(0);
+  const [mobileMapCollapseRequest, setMobileMapCollapseRequest] = useState(search.infoCollapsed === true ? 1 : 0);
   const [, setLiveReplayRevision] = useState(0);
   const [mobileViewport, setMobileViewport] = useState({
     chatHeight: 'min(44dvh, 20.4rem)',
@@ -507,9 +510,29 @@ export function ViewerShell({ multiview }: ViewerShellProps = {}) {
     (!partyActive || (partyMapMatchesSource && (partyIsHost || party.serverState?.mapRevealed === true)));
   useEffect(() => {
     setLiveChatOpen(
-      !taLive && !settingsRef.current.liveChatCollapsed && window.matchMedia('(min-width: 40rem)').matches,
+      !taLive &&
+        !hideChat &&
+        !settingsRef.current.liveChatCollapsed &&
+        !forceMobileUi &&
+        window.matchMedia('(min-width: 40rem)').matches,
     );
-  }, [search.matchId, search.party, search.playerId, search.roomId, search.tournamentId, taLive]);
+  }, [
+    forceMobileUi,
+    hideChat,
+    search.matchId,
+    search.party,
+    search.playerId,
+    search.roomId,
+    search.tournamentId,
+    taLive,
+  ]);
+  useEffect(() => {
+    if (!forceMobileUi) return;
+    document.documentElement.dataset.forceMobile = '';
+    return () => {
+      delete document.documentElement.dataset.forceMobile;
+    };
+  }, [forceMobileUi]);
   useEffect(() => {
     const viewport = window.visualViewport;
     if (viewport === null) return;
@@ -558,7 +581,7 @@ export function ViewerShell({ multiview }: ViewerShellProps = {}) {
   }
 
   useEffect(() => {
-    if (!liveActive || taLive) return;
+    if (!liveActive || taLive || hideChat) return;
     function openChat(event: KeyboardEvent) {
       if (event.key !== 'F8') return;
       event.preventDefault();
@@ -570,7 +593,7 @@ export function ViewerShell({ multiview }: ViewerShellProps = {}) {
     return () => {
       window.removeEventListener('keydown', openChat, true);
     };
-  }, [liveActive, taLive]);
+  }, [hideChat, liveActive, taLive]);
   function toggleHitsounds() {
     setSettings((current) => ({ ...current, hitsounds: !current.hitsounds }));
   }
@@ -1093,7 +1116,7 @@ export function ViewerShell({ multiview }: ViewerShellProps = {}) {
           <div className={chromeVisible ? 'contents' : 'hidden'}>
             {liveActive ? (
               <LiveViewerPanel
-                chatEnabled={!taLive}
+                chatEnabled={!taLive && !hideChat}
                 chatInputRef={liveChatInputRef}
                 chatOpen={liveChatOpen}
                 live={live}
@@ -1102,6 +1125,7 @@ export function ViewerShell({ multiview }: ViewerShellProps = {}) {
               />
             ) : partyActive ? (
               <WatchPartyPanel
+                chatEnabled={!hideChat}
                 chatInputRef={liveChatInputRef}
                 chatOpen={liveChatOpen}
                 party={party}

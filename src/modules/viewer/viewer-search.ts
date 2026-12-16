@@ -158,6 +158,12 @@ export const viewerSearchSchema = z.pipe(
     aiChar: z.catch(z.optional(z.string().check(z.regex(/^[A-Za-z0-9]{1,24}$/))), undefined),
     // /overlay only: the embedding page plays, pauses and seeks the AI instead of it starting itself
     parentControl: z.catch(z.optional(z.boolean()), undefined),
+    // Map info card starts collapsed; the user can still expand it
+    infoCollapsed: z.catch(z.optional(z.boolean()), undefined),
+    // No chat toggle button, and the chat never opens
+    hideChat: z.catch(z.optional(z.boolean()), undefined),
+    // Mobile layout at any window size (e.g. a 1280x720 OBS or iframe embed)
+    mobileUi: z.catch(z.optional(z.boolean()), undefined),
     tournamentId: z.catch(z.optional(liveIdSchema), undefined),
     roomId: z.catch(z.optional(liveIdSchema), undefined),
     matchId: z.catch(z.optional(liveIdSchema), undefined),

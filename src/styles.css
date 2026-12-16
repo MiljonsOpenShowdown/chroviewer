@@ -5,6 +5,31 @@
 
 @custom-variant dark (&:is(.dark *));
 
+/* mobileUi=true sets data-force-mobile on <html>: max-sm applies at any width and sm/lg never do.
+   :where keeps the specificity of the built-in media variants. */
+@custom-variant max-sm {
+  @media (width < 40rem) {
+    @slot;
+  }
+  &:where([data-force-mobile] *) {
+    @slot;
+  }
+}
+@custom-variant sm {
+  @media (width >= 40rem) {
+    &:where(:not([data-force-mobile] *)) {
+      @slot;
+    }
+  }
+}
+@custom-variant lg {
+  @media (width >= 64rem) {
+    &:where(:not([data-force-mobile] *)) {
+      @slot;
+    }
+  }
+}
+
 @font-face {
   font-family: 'Geist';
   font-style: normal;

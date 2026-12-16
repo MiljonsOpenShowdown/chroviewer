@@ -14,6 +14,7 @@ import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover
 import { cn } from '@/lib/utils';
 
 interface WatchPartyPanelProps {
+  chatEnabled?: boolean;
   chatInputRef: RefObject<HTMLTextAreaElement | null>;
   chatOpen: boolean;
   onChatOpenChange: (open: boolean) => void;
@@ -21,7 +22,14 @@ interface WatchPartyPanelProps {
   party: WatchPartyExperience;
 }
 
-export function WatchPartyPanel({ chatInputRef, chatOpen, onChatOpenChange, onLeave, party }: WatchPartyPanelProps) {
+export function WatchPartyPanel({
+  chatEnabled = true,
+  chatInputRef,
+  chatOpen,
+  onChatOpenChange,
+  onLeave,
+  party,
+}: WatchPartyPanelProps) {
   const t = useTranslations('watchParty');
   const liveT = useTranslations('live');
   const owner = party.session?.owner;
@@ -79,45 +87,49 @@ export function WatchPartyPanel({ chatInputRef, chatOpen, onChatOpenChange, onLe
             showRanks={false}
           />
         )}
-        <LiveChat
-          disabledPlaceholder={disabledPlaceholder}
-          inputRef={chatInputRef}
-          live={party}
-          open={chatOpen}
-          onToggle={toggleChat}
-          renderMessageActions={(message) => {
-            if (!party.connected || party.selfCapabilities?.canModerate !== true) return null;
-            const participant = party.participants.find(
-              (candidate) => candidate.authenticated && candidate.playerId === message.senderPlayerId,
-            );
-            if (participant === undefined || participant.playerId === viewerPlayerId) return null;
-            return (
-              <ParticipantModerationMenu
-                participant={participant}
-                onToggleMute={() => {
-                  if (participant.muted) party.unmuteParticipant(participant.connectionId);
-                  else party.muteParticipant(participant.connectionId);
-                }}
-              />
-            );
-          }}
-        />
+        {chatEnabled && (
+          <LiveChat
+            disabledPlaceholder={disabledPlaceholder}
+            inputRef={chatInputRef}
+            live={party}
+            open={chatOpen}
+            onToggle={toggleChat}
+            renderMessageActions={(message) => {
+              if (!party.connected || party.selfCapabilities?.canModerate !== true) return null;
+              const participant = party.participants.find(
+                (candidate) => candidate.authenticated && candidate.playerId === message.senderPlayerId,
+              );
+              if (participant === undefined || participant.playerId === viewerPlayerId) return null;
+              return (
+                <ParticipantModerationMenu
+                  participant={participant}
+                  onToggleMute={() => {
+                    if (participant.muted) party.unmuteParticipant(participant.connectionId);
+                    else party.muteParticipant(participant.connectionId);
+                  }}
+                />
+              );
+            }}
+          />
+        )}
       </div>
 
-      <Button
-        type="button"
-        variant="secondary"
-        size="icon"
-        radius="full"
-        elevation="lg"
-        className="fixed top-[var(--live-viewport-center-y)] right-[max(0.5rem,env(safe-area-inset-right))] z-50 hidden -translate-y-1/2 max-sm:inline-flex"
-        aria-expanded={chatOpen}
-        aria-label={liveT(chatOpen ? 'chat.close' : 'chat.open')}
-        title={liveT(chatOpen ? 'chat.close' : 'chat.open')}
-        onClick={toggleChat}
-      >
-        <MessageCircle className={cn(chatOpen && 'fill-current')} />
-      </Button>
+      {chatEnabled && (
+        <Button
+          type="button"
+          variant="secondary"
+          size="icon"
+          radius="full"
+          elevation="lg"
+          className="fixed top-[var(--live-viewport-center-y)] right-[max(0.5rem,env(safe-area-inset-right))] z-50 hidden -translate-y-1/2 max-sm:inline-flex"
+          aria-expanded={chatOpen}
+          aria-label={liveT(chatOpen ? 'chat.close' : 'chat.open')}
+          title={liveT(chatOpen ? 'chat.close' : 'chat.open')}
+          onClick={toggleChat}
+        >
+          <MessageCircle className={cn(chatOpen && 'fill-current')} />
+        </Button>
+      )}
     </>
   );
 }
