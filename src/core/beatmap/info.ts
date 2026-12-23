@@ -311,14 +311,17 @@ export function usesLegacyNoodleV2Semantics(info: MapInfo) {
   return major === 0 && minor !== undefined && minor <= 7;
 }
 
+/** Also true for the names that mods make of the two, for example Generated360Degree. */
+export function isRotationCharacteristic(characteristic: string) {
+  return /(?:90|360)degree/i.test(characteristic);
+}
+
 export function environmentNameForDifficulty(info: MapInfo, difficulty: InfoDifficulty): string {
   const indexed = info.environmentNames[difficulty.environmentNameIndex];
   if (indexed !== undefined && indexed !== '') return indexed;
-  const fallback =
-    difficulty.characteristic === '90Degree' || difficulty.characteristic === '360Degree'
-      ? info.allDirectionsEnvironmentName
-      : info.environmentName;
-  return fallback || 'DefaultEnvironment';
+  return isRotationCharacteristic(difficulty.characteristic)
+    ? info.allDirectionsEnvironmentName || 'GlassDesertEnvironment'
+    : info.environmentName || 'DefaultEnvironment';
 }
 
 export function colorSchemeForDifficulty(info: MapInfo, difficulty: InfoDifficulty) {

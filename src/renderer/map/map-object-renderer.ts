@@ -640,6 +640,11 @@ export class MapObjectRenderer {
     return region;
   }
 
+  setLaneYaw(yaw: number) {
+    this.hitLine.position.set(0, 0.01, -Z_OFFSET).applyAxisAngle(yAxis, yaw);
+    this.hitLine.quaternion.setFromAxisAngle(yAxis, yaw);
+  }
+
   update(now: number, replayView: ReplayView, context?: PointSampleContext) {
     const data = this.data;
     const colors = this.colors;
@@ -882,7 +887,7 @@ export class MapObjectRenderer {
       if ((noodle.dissolve ?? 1) <= 0) continue;
       const transform = wallTransform(wall, wallAheadDistance(wall, wall.pullBeat, movementBeat), reveal);
       this.setWallRootPosition(wall, transform.position, reveal, this.position);
-      this.quaternion.setFromAxisAngle(yAxis, transform.yawDeg * degToRad);
+      this.quaternion.identity();
       this.noodleObjectTransform.applyWorldRotation(this.pose, wall.worldRotation);
       this.scale.set(1, 1, 1);
       const preJumpPosition =
@@ -1395,10 +1400,7 @@ export class MapObjectRenderer {
     reveal: number,
     target: Vector3,
   ) {
-    this.quaternion.setFromAxisAngle(yAxis, -wall.rotationDeg * degToRad);
-    this.wallOffset
-      .set(0, (wall.height * reveal) / 2, -Math.abs(wall.lengthUnits) / 2)
-      .applyQuaternion(this.quaternion);
+    this.wallOffset.set(0, (wall.height * reveal) / 2, -Math.abs(wall.lengthUnits) / 2);
     return target.fromArray(center).sub(this.wallOffset);
   }
 }

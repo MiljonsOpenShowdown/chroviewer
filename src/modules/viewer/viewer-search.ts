@@ -172,6 +172,7 @@ export const viewerSearchSchema = z.pipe(
     outputWidth: z.catch(z.optional(outputWidthSchema), undefined),
     outputHeight: z.catch(z.optional(outputHeightSchema), undefined),
     camera: z.catch(z.optional(z.enum(['static', 'follow', 'first-person'])), undefined),
+    laneCamera: z.catch(z.optional(z.boolean()), undefined),
     fov: z.catch(z.optional(fovSchema), undefined),
     audioOffsetMs: z.catch(z.optional(audioOffsetSchema), undefined),
     settings: z.catch(z.optional(viewerSettingsPatchSchema), undefined),
@@ -279,6 +280,7 @@ export function hasExternallyConfiguredSettings(search: ViewerSearch) {
     search.hitsoundVolume !== undefined ||
     search.hitsounds !== undefined ||
     search.camera !== undefined ||
+    search.laneCamera !== undefined ||
     search.fov !== undefined ||
     search.audioOffsetMs !== undefined ||
     search.lights !== undefined ||

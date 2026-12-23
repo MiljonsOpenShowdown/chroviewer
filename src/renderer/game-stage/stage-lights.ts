@@ -8,6 +8,8 @@ import { easingFromId } from '../../core/easing';
 import { expandGlsEvents } from '../../core/lighting/gls-events';
 import type { MapRenderData } from '../../core/placement/map-render-data';
 import type { FireEffectData } from '../environment/types';
+import type { BeatLines } from './beat-lines';
+import type { ChevronSlots } from './spawn-rotation';
 import {
   chromaEvents,
   ChromaSwitch,
@@ -71,7 +73,14 @@ interface StageTintData {
 
 /** What a light component does with the color of its id. */
 type StageLightRule =
-  | { kind: 'tube'; ids: number[]; slots: number[]; alpha?: number }
+  | {
+      kind: 'tube';
+      ids: number[];
+      slots: number[];
+      alpha?: number;
+      chevron?: number;
+      beatLine?: number;
+    }
   | {
       kind: 'instanced';
       ids: number[];
@@ -488,6 +497,8 @@ export class StageLights {
     map: MapRenderData,
     fires: readonly FireEffectData[],
     readonly clock: StageClock,
+    readonly chevrons?: ChevronSlots,
+    readonly beatLines?: BeatLines,
   ) {
     const secondsAt = gameBeatTimes(map.bpmEvents, map.songBpm);
     const events = new Map<number, SwitchEvent[]>(data.switches.map(({ eventType }) => [eventType, []]));
@@ -650,6 +661,8 @@ export class StageLights {
   update(seconds: number, colors: ColorScheme, brightness: number) {
     const now = Math.fround(seconds);
     this.now = now;
+    this.chevrons?.update(seconds);
+    this.beatLines?.update(seconds);
     const toggleCount = countUntil(this.toggles, itself, now);
     const all = toggleCount !== this.toggleCount || colors !== this.colors || brightness !== this.brightness;
     if (all) {
@@ -786,7 +799,9 @@ export class StageLights {
     let stamp = 0;
     for (const input of light.inputs) stamp = Math.max(stamp, input?.stamp ?? 0);
     // Which of several ids came last can change without a new color
-    if (light.stamp === stamp && (data.kind !== 'tube' || data.ids.length === 1)) return light;
+    const settled =
+      data.kind !== 'tube' || (data.ids.length === 1 && data.chevron === undefined && data.beatLine === undefined);
+    if (light.stamp === stamp && settled) return light;
     light.stamp = stamp;
     light.visible = true;
     const input = data.kind === 'mixed' ? CLEAR : this.latestColor(light.inputs);
@@ -796,6 +811,8 @@ export class StageLights {
     switch (data.kind) {
       case 'tube':
         alpha = data.alpha ?? alpha;
+        if (data.chevron !== undefined) alpha *= this.chevrons?.amounts[data.chevron] ?? 0;
+        if (data.beatLine !== undefined) alpha = this.beatLines?.alphas[data.beatLine] ?? 0;
         break;
       case 'instanced': {
         if (!data.setColorOnly) {

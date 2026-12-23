@@ -1,10 +1,12 @@
 import type { EnvironmentColorScheme } from '../../core/colors';
 import type { FogParams } from '../fog-math';
+import type { BeatLineData } from '../game-stage/beat-lines';
 import type { GameMotionData } from '../game-stage/game-motion';
 import type { GameMaterialData } from '../game-stage/material-entry';
 import type { MotionPresetsData } from '../game-stage/motion-presets';
 import type { GameParticleSystemData } from '../game-stage/particles-data';
 import type { SdfPointData } from '../game-stage/sdf-points';
+import type { ChevronTimes } from '../game-stage/spawn-rotation';
 import type { StageLightData, StageLightsData } from '../game-stage/stage-lights';
 import type {
   ColorArrayLightsData,
@@ -900,5 +902,7 @@ export interface EnvironmentData {
   colliderMeshes?: Record<string, StageColliderMeshData>;
   /** Game look only. */
   motionPresets?: MotionPresetsData;
+  /** Game look only: the lane of the stage of the 90 and 360 degree maps. */
+  spawnRotation?: { chevrons: ChevronTimes; ahead: number; smooth: number; beatLines?: BeatLineData };
   objects: EnvironmentObjectData[];
 }

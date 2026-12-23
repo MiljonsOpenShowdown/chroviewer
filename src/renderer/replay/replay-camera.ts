@@ -10,6 +10,7 @@ const maxPortraitPullback = 1.5;
 const maxSmoothingDistance = 10;
 const uprightPitch = degToRad;
 const uprightPitchInfluence = 1;
+const yAxis = new Vector3(0, 1, 0);
 
 function portraitAmount(aspect: number) {
   return Math.min(Math.max((1 - aspect) / 0.75, 0), 1);
@@ -39,6 +40,9 @@ export class ReplayCameraController {
   private readonly rotationQuaternion = new Quaternion();
   private readonly euler = new Euler(0, 0, 0, 'YXZ');
   private readonly headEuler = new Euler(0, 0, 0, 'YXZ');
+  private readonly laneQuaternion = new Quaternion();
+  private laneYaw = 0;
+  private headTurns = false;
   private mode: ReplayCameraMode = DEFAULT_REPLAY_CAMERA_SETTINGS.replayCamera;
   private settings: ReplayCameraSettings = DEFAULT_REPLAY_CAMERA_SETTINGS;
   private previewCameraDistanceOverride: number | null = null;
@@ -72,9 +76,22 @@ export class ReplayCameraController {
     this.applyFov();
     if (mode === 'static') {
       this.moveToFixedPosition();
-      if (this.staticFocus === null) this.camera.quaternion.identity();
+      if (this.staticFocus === null) this.camera.quaternion.copy(this.laneQuaternion);
       else this.camera.lookAt(this.staticFocus);
     }
+  }
+
+  /** Turns the static and the follow camera with the lane of the map: radians in the space of three.js. */
+  setLaneYaw(yaw: number) {
+    if (yaw === this.laneYaw) return;
+    this.laneYaw = yaw;
+    this.laneQuaternion.setFromAxisAngle(yAxis, yaw);
+    if (!this.forced && this.mode === 'static' && this.staticFocus === null) this.setMode('static');
+  }
+
+  /** On a 90 or 360 degree map the offsets of the first person camera follow the head. */
+  setHeadTurns(headTurns: boolean) {
+    this.headTurns = headTurns;
   }
 
   setStaticFocus(zoom: number, focus: Vector3 | null) {
@@ -137,8 +154,8 @@ export class ReplayCameraController {
       this.updateFirstPerson(head, time);
     } else if (this.mode === 'follow') {
       head.getWorldPosition(this.position);
-      this.camera.position.copy(this.position).add(this.offset.set(0, 0.4, 2.5));
-      this.camera.lookAt(this.position.add(this.offset.set(0, 0, -2)));
+      this.camera.position.copy(this.position).add(this.offset.set(0, 0.4, 2.5).applyQuaternion(this.laneQuaternion));
+      this.camera.lookAt(this.position.add(this.offset.set(0, 0, -2).applyQuaternion(this.laneQuaternion)));
       this.camera.position.add(this.offset.set(0, 0, this.responsivePullback).applyQuaternion(this.camera.quaternion));
     }
   }
@@ -153,9 +170,12 @@ export class ReplayCameraController {
     this.replayTime = time;
     this.updatedAt = now;
     head.getWorldPosition(this.position);
-    this.position.add(
-      this.offset.set(settings.replayCameraXOffset, settings.replayCameraYOffset, -settings.replayCameraDepthOffset),
-    );
+    this.offset.set(settings.replayCameraXOffset, settings.replayCameraYOffset, -settings.replayCameraDepthOffset);
+    if (this.headTurns) {
+      this.headEuler.setFromQuaternion(head.getWorldQuaternion(this.quaternion), 'YXZ');
+      this.offset.applyAxisAngle(yAxis, this.headEuler.y);
+    }
+    this.position.add(this.offset);
     this.euler.set(
       -settings.replayCameraXRotation * degToRad,
       -settings.replayCameraYRotation * degToRad,
@@ -176,6 +196,7 @@ export class ReplayCameraController {
 
   private moveToFixedPosition() {
     this.camera.position.set(...fixedCameraPosition(this.staticCameraDistance));
+    if (!this.forced && this.staticFocus === null) this.camera.position.applyQuaternion(this.laneQuaternion);
   }
 
   private applyFov() {

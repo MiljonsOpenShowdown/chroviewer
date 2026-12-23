@@ -39,6 +39,7 @@ import type {
 } from '../environment/environment-runtime';
 import { environmentMaterialFamily } from '../environment/materials/create-environment-material';
 import type { GroupLightReference } from '../environment/types';
+import { BeatLines } from '../game-stage/beat-lines';
 import {
   applyFire,
   fireSegments,
@@ -47,6 +48,7 @@ import {
   type FireSegment,
 } from '../game-stage/fire-effects';
 import { SongSpectrum } from '../game-stage/song-spectrum';
+import { ChevronSlots } from '../game-stage/spawn-rotation';
 import { applySpectrum } from '../game-stage/spectrum-effects';
 import { usesChromaLights } from '../game-stage/stage-chroma';
 import { LIVE_STAGE_CLOCK, type StageClock } from '../game-stage/stage-clock';
@@ -271,17 +273,7 @@ export class EnvironmentLightRuntime {
     this.environment = environment;
     this.rebuildTimelineCaches();
     environment.applyChromaRemoval(this.data?.environmentRemoval ?? []);
-    this.lightSegments.length = 0;
-    for (const segment of environment.lightSegments) {
-      this.lightSegments.push({
-        ...segment,
-        stage: undefined,
-        start: [...segment.start],
-        end: [...segment.end],
-        color: [...segment.color],
-        intensityMultiplier: segment.intensityMultiplier ?? 1,
-      });
-    }
+    this.copyLightSegments(environment, 0);
     if (this.data === null) this.colors = resolveColorScheme(environment.data.colorScheme);
     this.transparentLights.clear();
     environment.root.traverse((object) => {
@@ -298,6 +290,27 @@ export class EnvironmentLightRuntime {
     });
     this.chromaTracks.rebuild(environment);
     this.rebuildRuntime();
+  }
+
+  private copyLightSegments({ lightSegments }: LoadedEnvironment, first: number) {
+    this.lightSegments.length = first;
+    for (const segment of lightSegments.slice(first)) {
+      this.lightSegments.push({
+        ...segment,
+        stage: undefined,
+        start: [...segment.start],
+        end: [...segment.end],
+        color: [...segment.color],
+        intensityMultiplier: segment.intensityMultiplier ?? 1,
+      });
+    }
+  }
+
+  private resizeBeatLines(count: number) {
+    const { environment } = this;
+    if (environment?.beatLines === undefined) return;
+    environment.beatLines.resize(count);
+    this.copyLightSegments(environment, environment.beatLines.firstSegment);
   }
 
   setMap(data: MapRenderData, colors: ColorScheme) {
@@ -321,6 +334,7 @@ export class EnvironmentLightRuntime {
 
   clearMap() {
     this.data = null;
+    this.resizeBeatLines(0);
     this.environment?.applyChromaRemoval([]);
   }
 
@@ -361,6 +375,7 @@ export class EnvironmentLightRuntime {
     this.setActiveStage(full ? this.stageLights : null);
     const fireStates = this.sampleFires(full);
     this.activeStage?.update(this.songTime.value, this.colors, this.lightBrightness);
+    environment.beatLines?.update(this.activeStage?.beatLines);
     this.updateBakedReflectionProbe(beat, boosted, songBpm);
     for (const target of environment.boostSwitches) target.apply(boosted);
     for (const target of environment.eventSwitches) {
@@ -467,9 +482,14 @@ export class EnvironmentLightRuntime {
       );
       if (data !== null) {
         const fires = (environment.fires ?? []).map((fire) => fire.data);
-        this.stageLights = new StageLights(stageData, data, fires, this.stageClock);
+        const { spawnRotation } = environment.data;
+        const chevrons = spawnRotation && new ChevronSlots(data, spawnRotation.chevrons, this.stageClock);
+        const lines = data.rotationMode ? spawnRotation?.beatLines : undefined;
+        const beatLines = lines && new BeatLines(data, lines, this.stageClock);
+        this.stageLights = new StageLights(stageData, data, fires, this.stageClock, chevrons, beatLines);
       }
     }
+    this.resizeBeatLines(this.stageLights?.beatLines?.capacity ?? 0);
     if (data === null) {
       if (this.menuLightshowSeed === null) this.transforms.clear();
       else this.transforms.rebuildMenuLightshow(environment, this.menuLightshowSeed);
@@ -574,6 +594,7 @@ export class EnvironmentLightRuntime {
       this.jsonTimeToSongBpmTime,
       (eventType) => this.lightEventsByType.get(eventType) ?? [],
       this.stageClock,
+      this.stageLights?.chevrons,
     );
   }
 

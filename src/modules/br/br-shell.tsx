@@ -291,6 +291,7 @@ function BrViewer({ session }: { session: BrSession }) {
         environments={environmentsForLook(look)}
         hasReplay
         isMapPreview={false}
+        isRotationMap={viewer.isRotationMap}
         onChange={setSettings}
         onClose={() => {
           setSettingsOpen(false);

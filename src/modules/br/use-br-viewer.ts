@@ -337,6 +337,7 @@ export function useBrViewer(session: BrSession) {
     brSettings,
     setBrSettings,
     settingsPlayers,
+    isRotationMap: loaded?.selection.data.rotationMode === true,
     mapMeta,
     orthoOverlayRef,
     players: namedPlayers,

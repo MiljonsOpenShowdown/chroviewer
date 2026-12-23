@@ -9,6 +9,7 @@
 !vite.config.ts
 !patches/**
 public/ai/**
+public/game-assets/**
 src/app/assets/*.ai
 src/modules/live/proto/**
 src/sources/*/openapi.json

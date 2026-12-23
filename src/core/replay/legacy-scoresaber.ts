@@ -1,6 +1,8 @@
 import { songBpmTimeToSeconds } from '../beatmap/bpm';
+import { isRotationCharacteristic } from '../beatmap/info';
 import { NoteType, type Difficulty, type Note } from '../beatmap/types';
 import { gridPosition } from '../placement/grid';
+import { laneRotationOf, turnWithLane } from '../placement/lane-rotation';
 import type { LegacyScoreSaberFrame, Replay, ReplayNoteEvent, ReplayPose, ReplayVector3 } from './types';
 
 interface ComboChange {
@@ -28,6 +30,7 @@ export function convertLegacyScoreSaberReplay(replay: Replay, difficulty: Diffic
   );
   const times = notes.map((note) => songBpmTimeToSeconds(note.songBpmTime, songBpm));
   const matched = notes.map(() => false);
+  const laneRotation = laneRotationOf(difficulty, isRotationCharacteristic(replay.metadata.characteristic));
   const events: ReplayNoteEvent[] = [];
 
   for (const action of noteActions(legacy.frames, comboChanges(legacy.frames))) {
@@ -36,14 +39,14 @@ export function convertLegacyScoreSaberReplay(replay: Replay, difficulty: Diffic
     const time = times[index];
     if (index < 0 || note === undefined || time === undefined) continue;
     matched[index] = true;
-    const eventType = action.hit ? 1 : badCut(replay.poses, note, time) ? 2 : 3;
-    events.push(noteEvent(note, time, eventType, replay.metadata.initialHeight, action.baseScore));
+    const eventType = action.hit ? 1 : badCut(replay.poses, note, time, laneRotation(note)) ? 2 : 3;
+    events.push(noteEvent(note, time, eventType, replay.metadata.initialHeight, laneRotation(note), action.baseScore));
   }
   for (let index = 0; index < notes.length; index++) {
     const note = notes[index];
     const time = times[index];
     if (matched[index] !== true && note !== undefined && time !== undefined) {
-      events.push(noteEvent(note, time, 3, replay.metadata.initialHeight));
+      events.push(noteEvent(note, time, 3, replay.metadata.initialHeight, laneRotation(note)));
     }
   }
   events.sort((left, right) => left.time - right.time);
@@ -205,7 +208,7 @@ function closestNote(notes: Note[], times: number[], matched: boolean[], action:
   return bestIndex;
 }
 
-function badCut(frames: ReplayPose[], note: Note, time: number) {
+function badCut(frames: ReplayPose[], note: Note, time: number, laneRotation: number) {
   if (note.cutDirection < 0 || note.cutDirection > 7 || frames.length < 2) return false;
   const frameIndex = closestFrame(frames, time);
   let bestSpeed = 0;
@@ -232,7 +235,8 @@ function badCut(frames: ReplayPose[], note: Note, time: number) {
     }
   }
   if (bestSpeed < 1) return false;
-  const swingAngle = Math.atan2(bestDirection.x, -bestDirection.y) * (180 / Math.PI);
+  const swing = turnWithLane(bestDirection, -laneRotation);
+  const swingAngle = Math.atan2(swing.x, -swing.y) * (180 / Math.PI);
   const targetAngle = cutDirectionAngles[note.cutDirection] ?? 0;
   const difference = ((((swingAngle - targetAngle) % 360) + 540) % 360) - 180;
   return Math.abs(difference) > 45;
@@ -257,6 +261,7 @@ function noteEvent(
   time: number,
   eventType: 1 | 2 | 3,
   playerHeight: number,
+  laneRotation: number,
   baseScore = 0,
 ): ReplayNoteEvent {
   const swingScore = Math.max(0, baseScore - 15);
@@ -271,9 +276,9 @@ function noteEvent(
       cutDirection: note.cutDirection,
     },
     eventType,
-    cutPoint: approximateCutPoint(note, playerHeight),
-    cutNormal: { x: 0, y: 0, z: 1 },
-    saberDirection: { x: 0, y: 0, z: 1 },
+    cutPoint: turnWithLane(approximateCutPoint(note, playerHeight), laneRotation),
+    cutNormal: turnWithLane({ x: 0, y: 0, z: 1 }, laneRotation),
+    saberDirection: turnWithLane({ x: 0, y: 0, z: 1 }, laneRotation),
     saberType: note.type,
     directionOk: eventType !== 2,
     saberSpeed: eventType === 3 ? 0 : 5,

@@ -36,6 +36,7 @@ import type {
 import { GameGroups, type GroupTimeline } from '../game-stage/game-groups';
 import { GameMotionRuntime } from '../game-stage/game-motion';
 import { MotionPresetsRuntime } from '../game-stage/motion-presets';
+import type { ChevronSlots } from '../game-stage/spawn-rotation';
 import { gameBeatTimes, type StageClock } from '../game-stage/stage-clock';
 import { menuLightshowRandom } from './menu-lightshow';
 
@@ -121,6 +122,7 @@ export class EnvironmentTransformRuntime {
     jsonTimeToSongBpmTime: (jsonTime: number) => number,
     eventsForType: (eventType: number) => MapRenderData['lightEvents'],
     clock: StageClock,
+    chevrons: ChevronSlots | undefined,
   ) {
     const { gameMotion } = environment;
     const rings = (gameMotion === undefined ? environment.ringGroups : []).map((group) => {
@@ -237,13 +239,15 @@ export class EnvironmentTransformRuntime {
 
     let game: ((seconds: number, full: boolean) => void) | undefined;
     if (gameMotion !== undefined && beatSeconds !== undefined && gameGroups !== undefined) {
-      const create = (source: MapRenderData, groups: GameGroups, events: typeof eventsForType) =>
+      const create = (source: MapRenderData, groups: GameGroups, events: typeof eventsForType, lit?: ChevronSlots) =>
         new GameMotionRuntime(gameMotion, {
           data: source,
           groups,
           eventSeconds: ({ jsonTime }) => beatSeconds(jsonTime),
           eventsForType: events,
           clock,
+          chevrons: lit,
+          lane: environment.data.spawnRotation,
         });
       let playing: GameMotionRuntime | undefined;
       let resting: GameMotionRuntime | undefined;
@@ -254,6 +258,7 @@ export class EnvironmentTransformRuntime {
           bombs: [],
           walls: [],
           arcs: [],
+          laneObjects: [],
           lightEvents: [],
           lightRotationEventBoxGroups: [],
           lightTranslationEventBoxGroups: [],
@@ -269,7 +274,7 @@ export class EnvironmentTransformRuntime {
         ),
       };
       game = (seconds, full) => {
-        const runtime = full ? (playing ??= create(data, gameGroups, eventsForType)) : (resting ??= rest());
+        const runtime = full ? (playing ??= create(data, gameGroups, eventsForType, chevrons)) : (resting ??= rest());
         runtime.update(seconds);
         presets?.[full ? 'playing' : 'resting'].update(seconds);
       };

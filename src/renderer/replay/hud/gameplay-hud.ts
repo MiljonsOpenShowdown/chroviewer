@@ -193,6 +193,11 @@ export class ReplayGameplayHud {
     this.root.visible = enabled && this.timeline !== null;
   }
 
+  /** The flying scores stay: they have the rotation of their note. */
+  setLaneYaw(yaw: number) {
+    this.scoreHud.rotation.y = yaw;
+  }
+
   setHitScoresOnly(hitScoresOnly: boolean) {
     this.hitScoresOnly = hitScoresOnly;
     this.scoreHud.visible = !hitScoresOnly && this.timeline !== null && this.timeline.replay.scores.length > 0;

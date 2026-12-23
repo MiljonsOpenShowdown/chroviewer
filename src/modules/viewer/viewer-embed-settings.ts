@@ -44,6 +44,7 @@ export function initialViewerSettings(search: ViewerSearch, saved: ViewerSetting
     ...(search.worldSmoke === undefined ? {} : { worldSmoke: search.worldSmoke }),
     ...(search.worldParticles === undefined ? {} : { worldParticles: search.worldParticles }),
     ...(search.camera === undefined ? {} : { replayCamera: search.camera }),
+    ...(search.laneCamera === undefined ? {} : { laneCamera: search.laneCamera }),
     ...(search.fov === undefined ? {} : { replayCameraFov: search.fov }),
     ...(search.audioOffsetMs === undefined ? {} : { audioOffsetMs: search.audioOffsetMs }),
     ...(search.liveSource === 'ta' || search.liveSource === 'cocu'

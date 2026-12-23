@@ -1,3 +1,4 @@
+import { quaternionFromEuler } from '../animation/point-definition';
 import { secondsToSongBpmTime, songBpmTimeToSeconds } from '../beatmap/bpm';
 import type { Difficulty } from '../beatmap/types';
 import { NoteType } from '../beatmap/types';
@@ -55,7 +56,6 @@ export interface WallInstance extends ObjectMotion {
   x: number;
   y: number;
   interactable: boolean;
-  rotationDeg: number;
   width: number;
   height: number;
   lengthUnits: number;
@@ -121,12 +121,25 @@ export interface ArcInstance {
   points: ArcPathPoint[];
 }
 
+/** Where the lane is for one object. */
+interface LaneObjectBeat {
+  beat: number;
+  /** 0 for all but walls. */
+  durationBeats: number;
+  /** Degrees, positive turns right. */
+  rotation: number;
+  isNote: boolean;
+}
+
 export interface MapRenderData {
   notes: NoteInstance[];
   bombs: BombInstance[];
   walls: WallInstance[];
   chainLinks: ChainLinkInstance[];
   arcs: ArcInstance[];
+  laneObjects: LaneObjectBeat[];
+  /** A 90 or 360 degree map: the lane, the HUD and the camera can turn. */
+  rotationMode: boolean;
   capacity: { notes: number; bombs: number; walls: number; chainLinks: number };
   endBeat: number;
   songBpm: number;
@@ -161,6 +174,7 @@ export interface MapRenderOptions {
   replayHeights?: ReplayHeightEvent[];
   environmentRemoval?: string[];
   modifiers?: string[];
+  rotationMode?: boolean;
 }
 
 /** What one player did with one map object, derived from the replay event type. */
@@ -209,7 +223,8 @@ function buildMapRenderDataForPlayers(
   options: MapRenderOptions,
   playerNotes: readonly (readonly ReplayNoteEvent[])[],
 ): MultiReplayMapRenderData {
-  const heck = new HeckPlacement(difficulty, options.leftHanded === true);
+  const rotationMode = options.rotationMode === true;
+  const heck = new HeckPlacement(difficulty, options.leftHanded === true, rotationMode);
   const provider = createSpawnProvider(
     difficulty.njsEvents,
     options.noteJumpSpeed,
@@ -255,6 +270,7 @@ function buildMapRenderDataForPlayers(
   function takeReplayEvent(
     kind: ReplayPlayerObjectResult['kind'],
     index: number,
+    worldRotation: NoodleWorldRotation | undefined,
     matches: (event: ReplayNoteEvent) => boolean,
   ) {
     let earliest: ReplayNoteEvent | undefined;
@@ -263,6 +279,7 @@ function buildMapRenderDataForPlayers(
       if (eventIndex < 0) continue;
       const event = events.splice(eventIndex, 1)[0];
       if (event === undefined) continue;
+      fillWorldRotation(event, worldRotation);
       const outcome = replayOutcomes[event.eventType];
       if (outcome !== undefined) {
         playerResults[playerIndex]?.push({ kind, index, outcome, score: replayCutScore(event)?.total ?? 0, event });
@@ -274,6 +291,7 @@ function buildMapRenderDataForPlayers(
 
   const notes: NoteInstance[] = [];
   const bombs: BombInstance[] = [];
+  const laneObjects: LaneObjectBeat[] = [];
   function isChainHead(note: Difficulty['notes'][number]) {
     const notePosition = heck.position(note);
     return difficulty.chains.some(
@@ -285,7 +303,13 @@ function buildMapRenderDataForPlayers(
   }
   for (const { note, cutDirection: formedCutDirection, formation } of formedNotes) {
     const extension = heck.resolve(note);
-    const { noodle, coordinates, worldRotation } = extension;
+    const { noodle, coordinates, laneRotation, worldRotation } = extension;
+    laneObjects.push({
+      beat: note.songBpmTime,
+      durationBeats: 0,
+      rotation: laneRotation,
+      isNote: note.type !== NoteType.Bomb,
+    });
     const interactable = !note.customFake && noodle?.uninteractable !== true;
     const replayable = !note.customFake && heck.canBecomeInteractable(note);
     const state = stateAt(note.songBpmTime, noodle, legacyTiming.notes.has(note));
@@ -309,6 +333,7 @@ function buildMapRenderDataForPlayers(
         : takeReplayEvent(
             'bomb',
             bombs.length,
+            worldRotation,
             (event) =>
               event.eventType === 4 &&
               approximately(event.noteId.time, noteTime) &&
@@ -338,6 +363,7 @@ function buildMapRenderDataForPlayers(
         : takeReplayEvent(
             'note',
             notes.length,
+            worldRotation,
             (event) =>
               event.eventType >= 1 &&
               event.eventType <= 3 &&
@@ -385,7 +411,13 @@ function buildMapRenderDataForPlayers(
   const walls: WallInstance[] = [];
   for (const obstacle of difficulty.obstacles) {
     const extension = heck.resolve(obstacle);
-    const { noodle, worldRotation } = extension;
+    const { noodle, laneRotation, worldRotation } = extension;
+    laneObjects.push({
+      beat: obstacle.songBpmTime,
+      durationBeats: obstacle.durationSongBpmTime,
+      rotation: laneRotation,
+      isNote: false,
+    });
     const state = stateAt(obstacle.songBpmTime, noodle, legacyTiming.obstacles.has(obstacle));
     const unitsPerBeat = state.halfJumpDistance / state.halfJumpDurationInBeats;
     const motion = motionFor(
@@ -402,7 +434,6 @@ function buildMapRenderDataForPlayers(
       x: options.leftHanded === true ? -placement.x : placement.x,
       y: placement.y,
       interactable: !obstacle.customFake && heck.canBecomeInteractable(obstacle),
-      rotationDeg: worldRotation === undefined ? obstacle.rotation * (options.leftHanded === true ? -1 : 1) : 0,
       width: placement.width,
       height: placement.height,
       lengthUnits:
@@ -422,7 +453,8 @@ function buildMapRenderDataForPlayers(
   const links: ChainLinkInstance[] = [];
   for (const chain of difficulty.chains) {
     const extension = heck.resolve(chain);
-    const { noodle, worldRotation } = extension;
+    const { noodle, laneRotation, worldRotation } = extension;
+    laneObjects.push({ beat: chain.songBpmTime, durationBeats: 0, rotation: laneRotation, isNote: false });
     const interactable = !chain.customFake && noodle?.uninteractable !== true;
     const replayable = !chain.customFake && heck.canBecomeInteractable(chain);
     const state = stateAt(chain.songBpmTime, noodle);
@@ -440,6 +472,7 @@ function buildMapRenderDataForPlayers(
         : takeReplayEvent(
             'chainLink',
             links.length,
+            worldRotation,
             (event) =>
               event.eventType >= 1 &&
               event.eventType <= 3 &&
@@ -473,7 +506,8 @@ function buildMapRenderDataForPlayers(
   const arcs: ArcInstance[] = [];
   for (const [index, arc] of difficulty.arcs.entries()) {
     const extension = heck.resolve(arc);
-    const { noodle, worldRotation } = extension;
+    const { noodle, laneRotation, worldRotation } = extension;
+    laneObjects.push({ beat: arc.songBpmTime, durationBeats: 0, rotation: laneRotation, isNote: false });
     const state = stateAt(arc.songBpmTime, noodle);
     const unitsPerBeat = state.halfJumpDistance / state.halfJumpDurationInBeats;
     const zDistance = (arc.tailSongBpmTime - arc.songBpmTime) * unitsPerBeat;
@@ -536,6 +570,8 @@ function buildMapRenderDataForPlayers(
     walls,
     chainLinks: links,
     arcs,
+    laneObjects,
+    rotationMode,
     capacity: {
       notes: notes.some((note) => noodleTrackControlsTime(note.noodle, difficulty.noodle))
         ? notes.length
@@ -562,7 +598,7 @@ function buildMapRenderDataForPlayers(
     chromaEnvironment: difficulty.chromaEnvironment,
     noodle: difficulty.noodle,
     leftHanded: options.leftHanded === true,
-    tracksPlayerZ: difficulty.rotationEvents.length === 0,
+    tracksPlayerZ: !rotationMode,
     initialPlayerHeight,
     replayHeights,
     legacyNoodleV2Semantics: options.legacyNoodleV2Semantics === true,
@@ -606,6 +642,7 @@ export function applyReplayNoteEvents(data: MapRenderData, events: ReplayNoteEve
       });
       if (bomb !== undefined) {
         bomb.replayEndTime = event.time;
+        fillWorldRotation(event, bomb.worldRotation);
         propagate(bomb, event.time, undefined);
       }
       continue;
@@ -624,6 +661,7 @@ export function applyReplayNoteEvents(data: MapRenderData, events: ReplayNoteEve
       });
       if (link !== undefined) {
         link.replayEndTime = event.time;
+        fillWorldRotation(event, link.worldRotation);
         link.replayEventType = event.eventType;
       }
       continue;
@@ -644,9 +682,17 @@ export function applyReplayNoteEvents(data: MapRenderData, events: ReplayNoteEve
     if (note === undefined) continue;
     note.replayEndTime = event.time;
     note.replayEventType = event.eventType;
+    fillWorldRotation(event, note.worldRotation);
     propagate(note, event.time, event.eventType);
     if (identity.gameplayType !== undefined) note.lookAtPlayer = identity.gameplayType === 0;
   }
+}
+
+/** Most replays do not have the rotation of a note, and the effects of a cut need it. */
+function fillWorldRotation(event: ReplayNoteEvent, rotation: NoodleWorldRotation | undefined) {
+  if (event.worldRotation !== undefined || rotation === undefined) return;
+  const [x, y, z, w] = quaternionFromEuler(rotation);
+  event.worldRotation = { x, y, z, w };
 }
 
 function propagateInitialLinkedCuts(

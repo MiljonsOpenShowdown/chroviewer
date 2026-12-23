@@ -28,6 +28,7 @@ import type {
   Vec3,
 } from './pack-format';
 import { gameParticleSystem } from './particles-data';
+import { CHEVRON_COPIES } from './spawn-rotation';
 import type { StageSlotData } from './stage-chroma';
 import type { StageColorData, StageLightData, StageLightsData, StageMixData } from './stage-lights';
 
@@ -47,6 +48,8 @@ type ComponentOf<Name extends keyof Components> = NonNullable<Components[Name]>[
 
 /** From here on, the Chroma id of a light that is in no table: its place among the lights of its light id is added. */
 const UNLISTED_LIGHT_ID = 10_000;
+/** The pack does not have the layer of the lines on the floor. */
+const NEON_LIGHT_LAYER = 13;
 export const GAME_BOX_MESH = '__game_box';
 export const GAME_SPRITE_MESH = '__game_sprite';
 /** Prefix of the presets that Chroma geometry materials start from (chroma-material-assets.ts). */
@@ -151,6 +154,8 @@ class PackConverter {
   private readonly children: number[][] = [];
   private readonly clones = new Set<number>();
   private readonly templates = new Set<number>();
+  /** The objects of the chevrons, each with the copy it belongs to. */
+  private readonly chevronCopies = new Map<number, number>();
   private readonly materials: Record<string, EnvironmentMaterialData> = {};
   private readonly materialByName = new Map<string, number>();
   private readonly lighting: PackLighting;
@@ -237,6 +242,7 @@ class PackConverter {
       stageLights: this.stageLights(),
       colliderMeshes: this.lighting.colliderMeshes,
       motionPresets: this.motionPresets(),
+      spawnRotation: this.spawnRotation(),
       objects: this.objects,
     };
   }
@@ -483,6 +489,60 @@ class PackConverter {
         color: [1, 1, 1, 1],
       };
     }
+    for (let copy = 0; copy < CHEVRON_COPIES; copy++) {
+      const object = copy === 0 ? root : this.clone(root, -1, true);
+      const chevron = this.objects[object];
+      if (chevron !== undefined) chevron.active = copy === 0;
+      for (const part of this.subtree(object)) this.chevronCopies.set(part, copy);
+    }
+  }
+
+  private spawnRotation(): EnvironmentData['spawnRotation'] {
+    const { spawnRotation } = this.lighting;
+    if (spawnRotation == null) return undefined;
+    const { chevrons, env, beatLines } = spawnRotation;
+    return {
+      chevrons: {
+        ...chevrons,
+        fadeInCurve: curve(chevrons.fadeInCurve),
+        fadeOutCurve: curve(chevrons.fadeOutCurve),
+      },
+      ahead: env.aheadTime,
+      smooth: env.smooth,
+      beatLines: beatLines && {
+        height: beatLines.linesYPosition,
+        alphaMultiplier: beatLines.alphaMul,
+        maxAlpha: beatLines.maxAlpha,
+        arriveCurve: curve(beatLines.arriveFadeCurve),
+        jumpCurve: curve(beatLines.jumpFadeCurve),
+        ...this.beatLineTube(beatLines),
+      },
+    };
+  }
+
+  /** The tube light of a line on the floor. It is not in the scene, so all that it adds leaves the lists again. */
+  private beatLineTube({ id, tube }: NonNullable<NonNullable<PackLighting['spawnRotation']>['beatLines']>) {
+    const line = this.pushHelper('BeatLine');
+    const box = this.pushHelper(tube.boxNode ?? '');
+    this.children[line]?.push(box);
+    const known = new Set(Object.keys(this.materials));
+    this.addTube(line, tube);
+    const objects = this.objects.splice(line);
+    const materials: EnvironmentData['materials'] = {};
+    for (const name of objects.flatMap((object) => object.materials ?? [])) {
+      const material = name === null ? undefined : this.materials[name];
+      if (name === null || material === undefined) continue;
+      materials[name] = material;
+      if (!known.has(name)) delete this.materials[name];
+    }
+    for (const object of objects) object.layer = NEON_LIGHT_LAYER;
+    const [root, body] = objects;
+    if (body !== undefined) body.parent = 0;
+    for (const light of root?.components?.ParametricBloomFogLightController ?? []) {
+      if (light.BoxLight !== null) light.BoxLight.obj -= line;
+      light.StageLight = { kind: 'tube', ids: [id], slots: [-1] };
+    }
+    return { objects, materials };
   }
 
   /** The place of a light among the lights of its id, -1 for none. */
@@ -698,6 +758,7 @@ class PackConverter {
           ids: tubes.map(({ lightId }) => lightId ?? -1),
           slots: tubes.map((tube) => this.lightSlot(tube.lightId ?? -1, this.slotKey(index, tube))),
           alpha: setColorOnly ? (light.color?.[3] ?? 1) : undefined,
+          chevron: this.chevronCopies.get(index),
         };
       }
       default:
@@ -1422,14 +1483,15 @@ class PackConverter {
   }
 
   private addMotion(index: number, extras: PackExtras) {
-    const { laserRot, rot = [], trans = [], legacyAnimation, copyPosition } = extras;
+    const { laserRot, hudRotation, rot = [], trans = [], legacyAnimation, copyPosition } = extras;
     const scene = !this.clones.has(index);
     const { groups, translationGroups, animationClips } = this.lighting;
     const count = (groupId: number) => groups.find((group) => group.groupId === groupId)?.count ?? 0;
     const clip = scene && legacyAnimation?.playAutomatically !== false && animationClips?.[legacyAnimation?.clip ?? ''];
     const motion: GameMotionData = {
       laserRot,
-      chevron: extras.chevron !== undefined || undefined,
+      chevron: extras.chevron === undefined ? undefined : this.chevronCopies.get(index),
+      hudRotation,
       // The game's rings have none of these
       ...(scene && {
         smoothStep: extras.smoothStep,
@@ -1437,7 +1499,7 @@ class PackConverter {
         sinMove: extras.sinMove,
         floating: extras.floating,
       }),
-      start: laserRot === undefined ? [0, 0, 0, 1] : this.worldRotation(index),
+      start: laserRot === undefined && hudRotation === undefined ? [0, 0, 0, 1] : this.worldRotation(index),
       ringDepth: laserRot?.some(({ pair }) => pair?.useZOffset === true) === true ? this.ringDepth(index) : undefined,
       rotations: rot.length === 0 ? undefined : rot.map((tag) => ({ ...tag, count: count(tag.groupId) })),
       translations: trans.flatMap((tag) => {

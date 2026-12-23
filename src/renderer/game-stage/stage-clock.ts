@@ -17,7 +17,8 @@ export function stageClockForReplay(replay: Replay | null): StageClock {
   return { frames: frames.length < 2 ? LIVE_STAGE_CLOCK.frames : frames, speed: replaySpeed(replay) };
 }
 
-function replaySpeed({ metadata: { songSpeed, modifiers } }: Replay) {
+/** Song seconds per game second. */
+export function replaySpeed({ metadata: { songSpeed, modifiers } }: Replay) {
   if (songSpeed !== undefined && songSpeed > 0.0001) return songSpeed;
   if (modifiers.includes('SF')) return 1.5;
   if (modifiers.includes('FS')) return 1.2;

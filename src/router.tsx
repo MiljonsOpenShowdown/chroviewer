@@ -159,6 +159,7 @@ const searchKeyAliases = new Map(
     outputwidth: 'outputWidth',
     outputheight: 'outputHeight',
     camera: 'camera',
+    lanecamera: 'laneCamera',
     fov: 'fov',
     audiooffsetms: 'audioOffsetMs',
     settings: 'settings',

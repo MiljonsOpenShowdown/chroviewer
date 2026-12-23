@@ -1,14 +1,16 @@
 import { expect, test } from 'vite-plus/test';
 
+import { parseV2Difficulty } from '../beatmap/parse-v2';
+import { parseV3Difficulty } from '../beatmap/parse-v3';
+import { parseV4Difficulty } from '../beatmap/parse-v4';
 import { createDifficulty, type Obstacle } from '../beatmap/types';
 import type { ReplayNoteEvent } from '../replay/types';
-import { buildMapRenderData, buildMultiReplayMapRenderData } from './map-render-data';
+import { applyReplayNoteEvents, buildMapRenderData, buildMultiReplayMapRenderData } from './map-render-data';
 
 function obstacle(overrides: Partial<Obstacle> = {}): Obstacle {
   return {
     jsonTime: 1,
     songBpmTime: 1,
-    rotation: 0,
     posX: 0,
     posY: 0,
     type: 0,
@@ -71,7 +73,6 @@ function noteDifficulty() {
     type: 0,
     cutDirection: 1,
     angleOffset: 0,
-    rotation: 0,
     customFake: false,
   }));
   return difficulty;
@@ -122,4 +123,60 @@ test('a cut by one player wins over a miss by another, whatever the times', () =
   expect(data.notes.map((note) => note.replayEventType)).toEqual([1, 3]);
   expect(playerResults[0]?.map((result) => result.outcome)).toEqual(['miss', 'miss']);
   expect(playerResults[1]?.map((result) => result.outcome)).toEqual(['hit']);
+});
+
+const anglesOf = (difficulty: ReturnType<typeof createDifficulty>, options = {}) =>
+  buildMapRenderData(difficulty, { ...noteOptions, ...options }).notes.map((note) => note.worldRotation);
+
+test('a v2, v3 or v4 map turns its objects with the lane', () => {
+  const v2 = parseV2Difficulty({
+    _version: '2.0.0',
+    _events: [
+      { _time: 5, _type: 14, _value: 5 },
+      { _time: 5, _type: 14, _value: 1375 },
+    ],
+    _notes: [4, 6].map((time) => ({ _time: time, _lineIndex: 1, _lineLayer: 0, _type: 0, _cutDirection: 1 })),
+  });
+  expect(anglesOf(v2, { rotationMode: true })).toEqual([undefined, [0, 45, 0]]);
+  expect(anglesOf(v2)).toEqual([undefined, [0, 30, 0]]);
+  expect(anglesOf(v2, { rotationMode: true, leftHanded: true })).toEqual([undefined, [0, -45, 0]]);
+
+  const v3 = parseV3Difficulty({
+    version: '3.0.0',
+    rotationEvents: [{ b: 5, e: 0, r: -15 }],
+    colorNotes: [4, 6].map((b) => ({ b, x: 1, y: 0, c: 0, d: 1, a: 0 })),
+  });
+  expect(anglesOf(v3, { rotationMode: true })).toEqual([undefined, [0, -15, 0]]);
+
+  // The own angle of an object counts before the events, also when it is 0
+  const v4 = parseV4Difficulty({
+    version: '4.0.0',
+    colorNotesData: [{ x: 1, y: 0, c: 0, d: 1, a: 0 }],
+    colorNotes: [{ b: 4, r: 30 }, { b: 6, r: 0 }, { b: 7 }],
+    spawnRotationsData: [{ t: 0, r: 90 }],
+    spawnRotations: [{ b: 5 }],
+  });
+  expect(anglesOf(v4, { rotationMode: true })).toEqual([[0, 30, 0], undefined, [0, 90, 0]]);
+});
+
+test('a note event gets the angle of its note, but a recorded rotation stays', () => {
+  const difficulty = noteDifficulty();
+  difficulty.rotationEvents = [{ jsonTime: 1, songBpmTime: 1, executionTime: 0, rotation: 90 }];
+  const turned = { x: 0, y: expect.closeTo(Math.SQRT1_2), z: 0, w: expect.closeTo(Math.SQRT1_2) };
+  const recorded = { x: 0, y: 0, z: 0, w: 1 };
+  const [plain, kept, live] = [
+    replayEvent(2, 2),
+    replayEvent(3, 3, { worldRotation: recorded }),
+    replayEvent(2, 2),
+  ] as const;
+  buildMapRenderData(difficulty, { ...noteOptions, replayNotes: [plain, kept] });
+  expect(plain.worldRotation).toEqual(turned);
+  expect(kept.worldRotation).toBe(recorded);
+
+  applyReplayNoteEvents(buildMapRenderData(difficulty, noteOptions), [live]);
+  expect(live.worldRotation).toEqual(turned);
+
+  const normal = replayEvent(2, 2);
+  buildMapRenderData(noteDifficulty(), { ...noteOptions, replayNotes: [normal] });
+  expect(normal.worldRotation).toBeUndefined();
 });

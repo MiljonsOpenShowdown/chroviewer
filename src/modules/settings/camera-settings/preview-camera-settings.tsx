@@ -2,16 +2,17 @@ import { useFormatter, useTranslations } from 'use-intl';
 
 import { DEFAULT_REPLAY_CAMERA_SETTINGS, type ViewerSettings } from '../../../core/viewer-settings';
 import type { CameraSettingsUpdate } from '../camera-settings';
-import { SettingsSection } from '../components/settings-layout';
+import { SettingsSection, SwitchRow } from '../components/settings-layout';
 import { SliderSetting } from '../components/slider-setting';
 
 interface PreviewCameraSettingsProps {
   hasReplay: boolean;
+  isRotationMap: boolean;
   settings: ViewerSettings;
   update: CameraSettingsUpdate;
 }
 
-export function PreviewCameraSettings({ hasReplay, settings, update }: PreviewCameraSettingsProps) {
+export function PreviewCameraSettings({ hasReplay, isRotationMap, settings, update }: PreviewCameraSettingsProps) {
   const format = useFormatter();
   const t = useTranslations('settings.camera');
   const distanceKey = hasReplay ? 'fixedCameraDistance' : 'previewCameraDistance';
@@ -59,6 +60,17 @@ export function PreviewCameraSettings({ hasReplay, settings, update }: PreviewCa
           }
           onChange={(distance) => {
             update(distanceKey, distance);
+          }}
+        />
+      )}
+      {isRotationMap && (
+        <SwitchRow
+          id="settings-lane-camera"
+          title={t('laneCamera')}
+          description={t('laneCameraDescription')}
+          checked={settings.laneCamera}
+          onCheckedChange={(laneCamera) => {
+            update('laneCamera', laneCamera);
           }}
         />
       )}

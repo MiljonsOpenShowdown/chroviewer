@@ -366,6 +366,18 @@ export class ReplayView {
     this.updateHeadsetVisibility();
   }
 
+  setCameraLaneYaw(yaw: number) {
+    this.cameraController?.setLaneYaw(yaw);
+  }
+
+  setHudLaneYaw(yaw: number) {
+    this.gameplayHud?.setLaneYaw(yaw);
+  }
+
+  setHeadTurns(headTurns: boolean) {
+    this.cameraController?.setHeadTurns(headTurns);
+  }
+
   refreshTimeline() {
     this.gameplayHud?.refreshTimeline();
     this.updateRootVisibility();

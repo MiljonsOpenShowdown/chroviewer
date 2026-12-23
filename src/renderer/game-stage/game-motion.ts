@@ -3,7 +3,6 @@
 // where z points away
 import { Euler, Quaternion, Vector3, type Object3D } from 'three';
 
-import { songBpmTimeToSeconds } from '../../core/beatmap/bpm';
 import type { BasicEvent } from '../../core/beatmap/types';
 import type { MapRenderData } from '../../core/placement/map-render-data';
 import type { EnvironmentRingGroup, EnvironmentRotation } from '../environment/environment-runtime';
@@ -19,7 +18,8 @@ import {
   type LegacyAnimationData,
 } from './legacy-animation';
 import type { PackExtras, PackGroupTransform, Quat } from './pack-format';
-import { deliveryTime, frameBefore, type StageClock } from './stage-clock';
+import { mapLaneMotion, type ChevronSlots, type LaneMotion } from './spawn-rotation';
+import { frameBefore, type StageClock } from './stage-clock';
 
 export interface GameMotionData extends Pick<
   PackExtras,
@@ -36,8 +36,10 @@ export interface GameMotionData extends Pick<
     distributionLimits: [number, number];
   })[];
   animation?: LegacyAnimationData;
-  /** Shows from the moment the first object of the map comes. */
-  chevron?: true;
+  /** The copy of the chevron that it is. */
+  chevron?: number;
+  /** Turns in the world with the HUD. */
+  hudRotation?: { smooth: number };
 }
 
 interface MotionNode {
@@ -54,7 +56,7 @@ export interface GameMotion {
   nodes: MotionNode[];
   ringGroups: EnvironmentRingGroup[];
   animations: LegacyAnimation[];
-  chevrons: Object3D[];
+  chevrons: { target: Object3D; copy: number }[];
   /** The lasers for the menu, where no events move them. */
   menuRotations: EnvironmentRotation[];
 }
@@ -78,8 +80,6 @@ const AXIS_INDEX = { x: 0, y: 1, z: 2 } as const;
 const DEG_TO_RAD = Math.PI / 180;
 /** How long after the last event a laser can still ask for the depth of its ring. */
 const HISTORY_TAIL = 10;
-/** How many seconds before its jump the game makes an object. */
-const CHEVRON_AHEAD = 0.5;
 
 export function collectGameMotion(
   data: EnvironmentData,
@@ -128,19 +128,11 @@ export function collectGameMotion(
     nodes: motionNodes,
     ringGroups,
     animations: collectLegacyAnimations(data, nodes),
-    chevrons: motionNodes.flatMap(({ target, data: motion }) => (motion?.chevron === true ? [target] : [])),
+    chevrons: motionNodes.flatMap(({ target, data: motion }) =>
+      motion?.chevron === undefined ? [] : [{ target, copy: motion.chevron }],
+    ),
     menuRotations,
   };
-}
-
-/** When the first object of the map comes, and with it the chevron. Every map plays in one direction here. */
-function chevronStart({ data: { notes, bombs, walls, arcs, songBpm }, clock }: MotionSource) {
-  let first = Infinity;
-  for (const objects of [notes, bombs, walls]) {
-    for (const { beat, hjdBeats } of objects) first = Math.min(first, beat - hjdBeats);
-  }
-  for (const { headBeat, hjdBeats } of arcs) first = Math.min(first, headBeat - hjdBeats);
-  return first === Infinity ? first : deliveryTime(clock, songBpmTimeToSeconds(first, songBpm) - CHEVRON_AHEAD);
 }
 
 export interface MotionSource {
@@ -149,6 +141,8 @@ export interface MotionSource {
   eventSeconds: (event: BasicEvent) => number;
   eventsForType: (eventType: number) => readonly BasicEvent[];
   clock: StageClock;
+  chevrons?: ChevronSlots;
+  lane?: { ahead: number; smooth: number };
 }
 
 /** Moves a stage as a function of the song time alone. */
@@ -159,7 +153,7 @@ export class GameMotionRuntime {
   private readonly turn = new Quaternion();
   private readonly angles = new Euler();
   private readonly offset = new Vector3();
-  private readonly chevronStart: number;
+  private readonly lane: LaneMotion | null;
 
   constructor(
     private readonly motion: GameMotion,
@@ -176,12 +170,17 @@ export class GameMotionRuntime {
         ),
     );
     const lasers: LaserEvents = { forType: eventsForType, seconds: eventSeconds, clock, chroma };
+    const hudSmooth = motion.nodes.flatMap(({ data: node }) => node?.hudRotation?.smooth ?? []);
+    this.lane =
+      source.lane === undefined || hudSmooth.length === 0
+        ? null
+        : mapLaneMotion(data, clock.speed, { ...source.lane, hudSmooth });
     this.driven = this.driveNodes(lasers);
-    this.chevronStart = motion.chevrons.length === 0 ? Infinity : chevronStart(source);
   }
 
   update(seconds: number) {
     for (const rings of this.rings) rings.advance(seconds);
+    this.lane?.advance(seconds);
     const { position, rotation } = this.pose;
     for (const { node, steps, moves, turns } of this.driven) {
       const { target } = node;
@@ -204,7 +203,12 @@ export class GameMotionRuntime {
       }
       if (changed) target.updateMatrix();
     }
-    for (const chevron of this.motion.chevrons) chevron.visible = seconds >= this.chevronStart;
+    for (const { target, copy } of this.motion.chevrons) {
+      target.visible = (this.source.chevrons?.amounts[copy] ?? 0) > 0;
+      if (!target.visible) continue;
+      target.quaternion.setFromAxisAngle(AXES.y, -(this.source.chevrons?.rotations[copy] ?? 0) * DEG_TO_RAD);
+      target.updateMatrix();
+    }
     for (const animation of this.motion.animations) {
       applyLegacyAnimation(animation, seconds, this.source.clock.speed);
     }
@@ -224,6 +228,7 @@ export class GameMotionRuntime {
     for (const { rotId, eventType, pair } of this.motion.nodes.flatMap((node) => node.data?.laserRot ?? [])) {
       if (pair != null) pairTypes.set(rotId, (pairTypes.get(rotId) ?? new Set()).add(eventType));
     }
+    let hudNodes = 0;
     const depthHistories = new Map<GameRings, Float32Array>();
     const lastEvent = data.lightEvents[data.lightEvents.length - 1];
     const historyEnd = (lastEvent === undefined ? 0 : eventSeconds(lastEvent)) + HISTORY_TAIL;
@@ -275,6 +280,15 @@ export class GameMotionRuntime {
           const angle = laserAngle(spin, seconds) * DEG_TO_RAD;
           this.angles.set(axis.x * angle, axis.y * angle, axis.z * angle, 'YXZ');
           rotation.copy(start).multiply(this.turn.setFromEuler(this.angles));
+        });
+      }
+      const { lane } = this;
+      if (motion.hudRotation !== undefined && lane !== null) {
+        const hudNode = hudNodes++;
+        const parentInverse = node.rotation.clone().multiply(start.clone().invert());
+        turn(({ rotation }) => {
+          this.turn.setFromAxisAngle(AXES.y, lane.hudAngle(hudNode) * DEG_TO_RAD);
+          rotation.copy(parentInverse).multiply(this.turn);
         });
       }
       for (const tag of motion.smoothStep ?? []) {

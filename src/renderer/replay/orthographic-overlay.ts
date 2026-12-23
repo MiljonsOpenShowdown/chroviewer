@@ -114,6 +114,7 @@ export class ReplayOrthographicOverlay {
   private readonly previousScissor = new Vector4();
   private readonly previousClearColor = new Color();
   private view: ViewerSettings['orthoCameraView'] = 'back';
+  private laneYaw = 0;
 
   /** `fullscreen`: fills the whole canvas (renderFullscreen) instead of an inset, and also draws name labels. */
   constructor(fullscreen = false) {
@@ -127,6 +128,13 @@ export class ReplayOrthographicOverlay {
   setView(view: ViewerSettings['orthoCameraView']) {
     if (view === this.view) return;
     this.view = view;
+    this.applyView();
+  }
+
+  /** Turns the view about the player with the lane of the map: radians in the space of three.js. */
+  setLaneYaw(yaw: number) {
+    if (yaw === this.laneYaw) return;
+    this.laneYaw = yaw;
     this.applyView();
   }
 
@@ -157,6 +165,7 @@ export class ReplayOrthographicOverlay {
         this.camera.position.set(CAMERA_DISTANCE, CAMERA_HEIGHT, 0);
         break;
     }
+    if (this.laneYaw !== 0) this.camera.position.applyAxisAngle(this.camera.up, this.laneYaw);
     this.camera.lookAt(0, CAMERA_HEIGHT, 0);
   }
 

@@ -9,6 +9,8 @@ export interface GameFrameUniforms {
   _GameBlueNoiseTex: { value: Texture };
   /** Song seconds */
   _GameTime: { value: number };
+  /** The lane of a 90 or 360 degree map in the space of three.js, radians. */
+  _GameLaneYaw: { value: number };
 }
 
 let blueNoise: Promise<Uint8Array<ArrayBuffer> | null> | null = null;
@@ -38,6 +40,7 @@ export class GameFrame {
     // Mid grey until the noise has loaded: no dither
     _GameBlueNoiseTex: { value: noiseTexture(new Uint8Array([128]), 1) },
     _GameTime: { value: 0 },
+    _GameLaneYaw: { value: 0 },
   };
 
   private frame = 0;

@@ -44,7 +44,8 @@ import { loadEnvironment } from './environment/environment-loader';
 import type { LoadedEnvironment } from './environment/environment-runtime';
 import { holdWorldParticleTextures } from './environment/environment-world-particles';
 import type { FogParams } from './fog-math';
-import { stageClockForReplay } from './game-stage/stage-clock';
+import { mapCameraMotion, mapLaneMotion, type LaneMotion } from './game-stage/spawn-rotation';
+import { replaySpeed, stageClockForReplay } from './game-stage/stage-clock';
 import { gameStagePack } from './game-stage/stage-packs';
 import { findVideoScreen, type MapCover, type VideoScreen } from './game-stage/video-screen';
 import type { RendererLook } from './look';
@@ -88,6 +89,8 @@ function fullscreenTriangle() {
 function rgba([red, green, blue]: Rgb) {
   return [red, green, blue, 1];
 }
+
+const laneYaw = (degrees: number) => (-degrees * Math.PI) / 180;
 
 function unionRegions<Region extends { minX: number; minY: number; maxX: number; maxY: number }>(
   first: Region | null,
@@ -167,6 +170,10 @@ export class MapView implements RenderView {
   private worldParticles = false;
 
   private data: MapRenderData | null = null;
+  // 90 and 360 degree maps: the lane with the HUD, and the camera, which also turns with the notes of other maps
+  private laneMotion: LaneMotion | null = null;
+  private cameraMotion: LaneMotion | null = null;
+  private laneSpeed = 1;
   private cover: MapCover | null = null;
   // Game look: the screen of the stage that shows the cover
   private videoScreen: VideoScreen | null = null;
@@ -457,6 +464,7 @@ export class MapView implements RenderView {
     this.replayView.setReplay(replay, hitScoreVisualizer);
     this.setEffectsReplay(replay);
     this.setStageReplay(replay);
+    this.setLaneReplay(replay);
     this.baseProviders.reset();
     this.mapObjects.invalidate();
   }
@@ -473,6 +481,7 @@ export class MapView implements RenderView {
   ) {
     this.clearReplayPlayers();
     this.setStageReplay(players[0]?.replay ?? null);
+    this.setLaneReplay(players[0]?.replay ?? null);
     const focused = players[focusedIndex];
     if (focused === undefined) {
       this.replayView.setReplay(null);
@@ -521,6 +530,41 @@ export class MapView implements RenderView {
     if (this.look !== 'game' || replay === this.stageReplay) return;
     this.stageReplay = replay;
     this.environmentLights.setStageClock(stageClockForReplay(replay));
+    // The clock can change the number of lines on the floor
+    if (this.data?.rotationMode === true) this.mirror.updateMaterials(this.scene);
+  }
+
+  /** The lane eases in game time. */
+  private setLaneReplay(replay: Replay | null) {
+    const speed = replay === null ? 1 : replaySpeed(replay);
+    if (speed === this.laneSpeed) return;
+    this.laneSpeed = speed;
+    this.rebuildLane();
+  }
+
+  private rebuildLane() {
+    const { data } = this;
+    this.laneMotion = data === null ? null : mapLaneMotion(data, this.laneSpeed);
+    this.cameraMotion = data === null ? null : mapCameraMotion(data, this.laneSpeed);
+    this.replayView.setHeadTurns(data?.rotationMode === true);
+    if (this.cameraMotion === null) this.updateLane(0);
+  }
+
+  private updateLane(seconds: number) {
+    const { laneMotion, cameraMotion } = this;
+    laneMotion?.advance(seconds);
+    cameraMotion?.advance(seconds);
+    const lineYaw = laneYaw(cameraMotion?.angle ?? 0);
+    const cameraYaw = this.replayCameraSettings?.laneCamera === false ? 0 : lineYaw;
+    this.mapObjects.setLaneYaw(lineYaw);
+    this.replayView.setCameraLaneYaw(cameraYaw);
+    this.replayOrthographicOverlay.setLaneYaw(cameraYaw);
+    this.mainOrthographic?.setLaneYaw(cameraYaw);
+    this.replayView.setHudLaneYaw(laneYaw(laneMotion?.hudAngle(0) ?? 0));
+    const { gameFrame } = this.pipeline;
+    if (gameFrame === null) return;
+    const hasLane = this.environment?.data.spawnRotation !== undefined;
+    gameFrame.uniforms._GameLaneYaw.value = hasLane ? laneYaw(laneMotion?.angle ?? 0) : 0;
   }
 
   private setEffectsReplay(replay: Replay | null) {
@@ -813,6 +857,7 @@ export class MapView implements RenderView {
     if (this.players === null) this.setFocusedColors(colors);
     else this.showAllPlayers(false);
     this.mapObjects.setMap(data, colors);
+    this.rebuildLane();
     this.mirror.updateMaterials(this.scene);
     this.cover = cover;
     this.updateVideoScreen();
@@ -840,6 +885,7 @@ export class MapView implements RenderView {
   private clearMap() {
     this.mapObjects.clear();
     this.data = null;
+    this.rebuildLane();
     this.replayView.setMapHasNotes(false);
     this.replayView.setNoodleTrailLocalSpace(false);
     for (const view of this.renderOnlyViews) view.setNoodleTrailLocalSpace(false);
@@ -906,6 +952,7 @@ export class MapView implements RenderView {
     if (data === null) return;
     if (!shouldShowMapObjects(this.lightshowMode, this.gameplayObjectsVisible)) return;
     const replayTime = songBpmTimeToSeconds(now, data.songBpm);
+    if (this.cameraMotion !== null) this.updateLane(replayTime);
     this.playerCameraRoot.position.set(0, 0, 0);
     this.playerCameraRoot.quaternion.identity();
     this.playerCameraRoot.scale.set(1, 1, 1);

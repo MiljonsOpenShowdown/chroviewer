@@ -64,6 +64,8 @@
       "forwardBack": "Forward / back",
       "forceUpright": "Force upright",
       "headMovement": "Head movement",
+      "laneCamera": "Turn with the lane",
+      "laneCameraDescription": "The static, follow and ortho cameras turn with a 90 or 360 degree map",
       "leftView": "Left",
       "leftRight": "Left / right",
       "mode": "Mode",
@@ -367,6 +369,7 @@
     "environmentLoading": "Loading environment...",
     "clickToUnmute": "Enable audio",
     "errors": {
+      "aiPlayRotationMap": "AI Play does not support 90 and 360 degree maps",
       "audioDecode": "Audio could not be decoded; using silent playback",
       "brMapOverrideMismatch": "The replays are not on the requested map",
       "brMismatchCharacteristic": "{player} plays {actual} but {reference} plays {expected}",

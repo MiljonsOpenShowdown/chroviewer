@@ -122,6 +122,7 @@ export function useViewerSettingsSync({
     settings.orthoCameraEnabled,
     settings.orthoCameraView,
     settings.replayCamera,
+    settings.laneCamera,
     settings.replayCameraSmoothing,
     settings.replayCameraSmoothingSpeed,
     settings.replayCameraFov,

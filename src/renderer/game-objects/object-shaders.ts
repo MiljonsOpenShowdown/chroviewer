@@ -41,6 +41,7 @@ export const GAME_NOTE_VERT = /* glsl */ `
 ${INSTANCE_VERT_CHUNK}
 ${GAME_COMMON_CHUNK}
 ${WORLD_NORMAL_CHUNK}
+uniform float _GameLaneYaw;
 varying vec3 vReflection;
 varying float vDistance;
 #ifndef GAME_BOMB
@@ -57,8 +58,15 @@ void main() {
   vec4 worldPos = model * vec4(position, 1.0);
   vec3 worldNormal = normalize(gameWorldNormal(mat3(model), normal));
   vec3 view = normalize(gameToCamera(worldPos.xyz));
-  // The cube map is in Unity's space
-  vReflection = reflect(-view, worldNormal) * vec3(1.0, 1.0, -1.0);
+  // The cube map is in Unity's space and turns with the lane
+  vec3 reflected = reflect(-view, worldNormal) * vec3(1.0, 1.0, -1.0);
+  float laneCos = cos(_GameLaneYaw);
+  float laneSin = sin(_GameLaneYaw);
+  vReflection = vec3(
+    reflected.x * laneCos + reflected.z * laneSin,
+    reflected.y,
+    reflected.z * laneCos - reflected.x * laneSin
+  );
   vDistance = length(worldPos.xyz - gameCameraPosition());
   #ifndef GAME_BOMB
   vRim = clamp(

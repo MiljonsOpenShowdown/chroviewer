@@ -97,6 +97,7 @@ export interface ViewerSettings {
   orthoCameraEnabled: boolean;
   orthoCameraView: 'back' | 'left' | 'right';
   replayCamera: 'static' | 'follow' | 'first-person';
+  laneCamera: boolean;
   replayCameraSmoothing: boolean;
   replayCameraSmoothingSpeed: number;
   replayCameraFov: number;
@@ -145,6 +146,7 @@ export type ReplayCameraSettings = Pick<
   | 'orthoCameraEnabled'
   | 'orthoCameraView'
   | 'replayCamera'
+  | 'laneCamera'
   | 'replayCameraSmoothing'
   | 'replayCameraSmoothingSpeed'
   | 'replayCameraFov'
@@ -218,6 +220,7 @@ export const DEFAULT_REPLAY_CAMERA_SETTINGS: ReplayCameraSettings = {
   orthoCameraEnabled: false,
   orthoCameraView: 'back',
   replayCamera: 'first-person',
+  laneCamera: true,
   replayCameraSmoothing: true,
   replayCameraSmoothingSpeed: 4,
   replayCameraFov: 70,
@@ -475,6 +478,7 @@ const viewerSettingsObjectSchema = z.object({
   orthoCameraEnabled: z.catch(z.boolean(), DEFAULT_VIEWER_SETTINGS.orthoCameraEnabled),
   orthoCameraView: z.catch(z.enum(['back', 'left', 'right']), DEFAULT_VIEWER_SETTINGS.orthoCameraView),
   replayCamera: z.catch(z.enum(['static', 'follow', 'first-person']), DEFAULT_VIEWER_SETTINGS.replayCamera),
+  laneCamera: z.catch(z.boolean(), DEFAULT_VIEWER_SETTINGS.laneCamera),
   replayCameraSmoothing: z.catch(z.boolean(), DEFAULT_VIEWER_SETTINGS.replayCameraSmoothing),
   replayCameraSmoothingSpeed: numberSetting(DEFAULT_VIEWER_SETTINGS.replayCameraSmoothingSpeed, 1, 20),
   replayCameraFov: numberSetting(DEFAULT_VIEWER_SETTINGS.replayCameraFov, 60, 120),

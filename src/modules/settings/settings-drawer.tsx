@@ -19,6 +19,8 @@ interface SettingsDrawerProps {
   environments: readonly { id: string; title: string }[];
   hasReplay: boolean;
   isMapPreview: boolean;
+  /** A 90 or 360 degree map. */
+  isRotationMap: boolean;
   onChange: (settings: ViewerSettings) => void;
   onClose: () => void;
   /** Content of an extra "BR" tab, shown only when given (Battle Royale pages). */
@@ -31,6 +33,7 @@ export function SettingsDrawer({
   environments,
   hasReplay,
   isMapPreview,
+  isRotationMap,
   onChange,
   onClose,
   brTab,
@@ -79,7 +82,7 @@ export function SettingsDrawer({
             onChange={onChange}
           />
           <GraphicsSettings settings={settings} onChange={onChange} />
-          <CameraSettings settings={settings} hasReplay={hasReplay} onChange={onChange} />
+          <CameraSettings settings={settings} hasReplay={hasReplay} isRotationMap={isRotationMap} onChange={onChange} />
           <CosmeticsSettings settings={settings} environments={environments} onChange={onChange} />
           {brTab !== undefined && (
             <TabsContent value="br" className="min-h-0 overflow-y-auto data-hidden:hidden">

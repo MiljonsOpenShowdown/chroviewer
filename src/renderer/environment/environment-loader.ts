@@ -1,4 +1,5 @@
 import type { ChromaEnvironmentData } from '../../core/chroma-environment';
+import { BeatLineObjects } from '../game-stage/beat-lines';
 import { collectFireEffects } from '../game-stage/fire-effects';
 import { collectGameMotion } from '../game-stage/game-motion';
 import { collectMotionPresets } from '../game-stage/motion-presets';
@@ -70,6 +71,14 @@ export function buildEnvironment(
     node.matrixAutoUpdate = false;
   });
   scene.root.updateMatrixWorld(true);
+  const beatLineData = variant.data.spawnRotation?.beatLines;
+  const beatLines =
+    beatLineData &&
+    new BeatLineObjects(variant.data, beatLineData, materialContext, {
+      root: scene.root,
+      lightSegments: lighting.lightSegments,
+      materialLights: lighting.materialLights,
+    });
 
   return {
     root: scene.root,
@@ -90,6 +99,7 @@ export function buildEnvironment(
     directionalLights: lighting.directionalLights,
     fires: collectFireEffects(variant.data, scene),
     colorArrays: materialContext.gameStage === undefined ? undefined : collectColorArrays(variant.data, scene),
+    beatLines,
     gameMotion,
     motionPresets: collectMotionPresets(variant.data.motionPresets, scene),
     spectrum:
@@ -156,6 +166,7 @@ export function buildEnvironment(
           },
     dispose() {
       reflections.dispose();
+      beatLines?.dispose();
       scene.disposeInstancedMeshes();
       for (const [name, geometry] of scene.geometries) {
         if (variant.data.meshes[name]?.shared !== true) geometry.dispose();

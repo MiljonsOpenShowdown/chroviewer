@@ -91,6 +91,7 @@ export function settingsForShareCategories(
       orthoCameraEnabled: settings.orthoCameraEnabled,
       orthoCameraView: settings.orthoCameraView,
       replayCamera: settings.replayCamera,
+      laneCamera: settings.laneCamera,
       replayCameraSmoothing: settings.replayCameraSmoothing,
       replayCameraSmoothingSpeed: settings.replayCameraSmoothingSpeed,
       replayCameraFov: settings.replayCameraFov,

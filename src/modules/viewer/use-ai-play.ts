@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState } from 'react';
 
 import { fromBinary } from '@bufbuild/protobuf';
+import { useTranslations } from 'use-intl';
 
-import { effectiveNoteJumpSpeed } from '../../core/beatmap/info';
+import { effectiveNoteJumpSpeed, isRotationCharacteristic } from '../../core/beatmap/info';
 import type { Replay } from '../../core/replay/types';
 import { DEFAULT_PLAYER_HEIGHT } from '../ai/ai-generate';
 import { AI_DIFFICULTY_RANKS, aiMapData } from '../ai/ai-map';
@@ -121,6 +122,7 @@ export function useAiPreview(options: {
   /** The embedding page plays, pauses and seeks (control); it never starts on its own. */
   parentControl?: boolean;
 }) {
+  const t = useTranslations('viewer.errors');
   const optionsRef = useRef(options);
   optionsRef.current = options;
   const runRef = useRef<AiPreviewRun | null>(null);
@@ -191,6 +193,10 @@ export function useAiPreview(options: {
     const { sources, session, transport } = optionsRef.current;
     const row = sources.rows.find((candidate) => candidate.key === session.selectedKey);
     if (runRef.current !== null || row?.difficulty === undefined || row.infoDifficulty === undefined) return;
+    if (isRotationCharacteristic(row.infoDifficulty.characteristic)) {
+      optionsRef.current.setError(t('aiPlayRotationMap'));
+      return;
+    }
     transport.pause();
     const hash = await sources.aiMapHash();
     if (hash === null || runRef.current !== null) return;

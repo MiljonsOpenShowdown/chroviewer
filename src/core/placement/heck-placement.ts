@@ -9,12 +9,16 @@ import {
 import { parseNoodleObject, type NoodleObjectData } from '../noodle-data';
 import { noodleTrackControlsInteractability } from '../noodle-runtime';
 import { gridPosition, LANE_SIZE, type ObstacleBounds } from './grid';
+import { laneRotationOf } from './lane-rotation';
 
 type HeckObject = Note | Obstacle | Arc | Chain;
 
 export interface StaticHeckObject {
   noodle?: NoodleObjectData;
   coordinates?: NoodleCoordinates;
+  /** The angle of the lane in degrees, positive turns right. */
+  laneRotation: number;
+  /** The rotation of the object about the player: the one of Noodle, or else the lane. */
   worldRotation?: NoodleWorldRotation;
 }
 
@@ -30,11 +34,17 @@ export class HeckPlacement {
   private readonly coordinates = new WeakMap<HeckObject, ObjectCoordinates>();
   private readonly noodle: Difficulty['noodle'];
   private readonly leftHanded: boolean;
+  private readonly laneRotation: ReturnType<typeof laneRotationOf>;
 
-  constructor(difficulty: Pick<Difficulty, 'version' | 'noodle'>, leftHanded = false) {
+  constructor(
+    difficulty: Pick<Difficulty, 'version' | 'noodle' | 'rotationEvents'>,
+    leftHanded = false,
+    rotationMode = false,
+  ) {
     this.majorVersion = Number.parseInt(difficulty.version, 10);
     this.noodle = difficulty.noodle;
     this.leftHanded = leftHanded;
+    this.laneRotation = laneRotationOf(difficulty, rotationMode);
   }
 
   resolve(object: HeckObject) {
@@ -45,10 +55,14 @@ export class HeckPlacement {
     if (this.leftHanded && worldRotation !== undefined) {
       worldRotation = [worldRotation[0], -worldRotation[1], -worldRotation[2]];
     }
+    const angle = this.laneRotation(object);
+    const laneRotation = this.leftHanded && angle !== 0 ? -angle : angle;
+    if (worldRotation === undefined && laneRotation !== 0) worldRotation = [0, laneRotation, 0];
     const coordinates = this.objectCoordinates(object);
     const data: StaticHeckObject = {
       noodle: parseNoodleObject(object.customData, this.majorVersion, this.noodle.pointDefinitions),
       coordinates: coordinates.head,
+      laneRotation,
       worldRotation,
     };
     this.objects.set(object, data);

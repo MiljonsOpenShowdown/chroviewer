@@ -59,6 +59,14 @@ test('the note spawn light is on everywhere but on /overlay, and the URL wins', 
   expect(dynamicSettingsPatch({ qualityPreset: '' })).not.toHaveProperty('noteSpawnLight');
 });
 
+test('the lane camera is on everywhere, and the URL turns it off', () => {
+  const setting = (values: Record<string, unknown>) =>
+    initialViewerSettings(z.parse(viewerSearchSchema, values), DEFAULT_VIEWER_SETTINGS).laneCamera;
+  expect(setting({})).toBe(true);
+  expect(setting({ ...OVERLAY_SETTINGS, ...parseUrlSearch('?qualityPreset=broadcast') })).toBe(true);
+  expect(setting({ ...OVERLAY_SETTINGS, ...parseUrlSearch('?lanecamera=false') })).toBe(false);
+});
+
 test('look=game selects the game look and its mirror size', () => {
   expect(z.parse(viewerSearchSchema, { look: 'other' }).look).toBeUndefined();
   const search = z.parse(viewerSearchSchema, { look: 'Game', mirrorQuality: 'high' });

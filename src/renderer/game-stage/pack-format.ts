@@ -297,6 +297,8 @@ export interface PackExtras extends PackLight {
   prefabRoot?: boolean;
   /** The prefab that shows the direction the next objects come from. */
   chevron?: { id: number };
+  /** Turns with the lane of a 90 or 360 degree map. */
+  hudRotation?: { smooth: number };
   gameHud?: boolean;
   inactive?: boolean;
   ringTemplate?: number | number[];
@@ -541,6 +543,27 @@ export interface PackLighting {
   reflectionProbe: { position: Vec3; offset?: Vec3; size: Vec3 } | null;
   registration: { cls: string; ids: number[]; reg: number }[];
   rings: PackRing[];
+  /** The stage of the 90 and 360 degree maps. */
+  spawnRotation?: {
+    chevrons: {
+      fadeInTime: number;
+      fadeOutTime: number;
+      jumpStartOffsetTime: number;
+      cutOffsetTime: number;
+      fadeInCurve: PackCurve;
+      fadeOutCurve: PackCurve;
+    };
+    env: { aheadTime: number; smooth: number };
+    beatLines?: {
+      id: number;
+      linesYPosition: number;
+      alphaMul: number;
+      maxAlpha: number;
+      arriveFadeCurve: PackCurve;
+      jumpFadeCurve: PackCurve;
+      tube: PackLight;
+    };
+  } | null;
   startupLights: { alpha?: number; color: PackSwitchColor; lightsId: number }[];
   switches: {
     colors?: Partial<PackSwitchColors>;

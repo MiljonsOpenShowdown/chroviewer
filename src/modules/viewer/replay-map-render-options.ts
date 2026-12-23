@@ -1,4 +1,4 @@
-import { effectiveNoteJumpSpeed, type InfoDifficulty } from '../../core/beatmap/info';
+import { effectiveNoteJumpSpeed, isRotationCharacteristic, type InfoDifficulty } from '../../core/beatmap/info';
 import type { MapRenderOptions } from '../../core/placement/map-render-data';
 import type { Replay } from '../../core/replay/types';
 
@@ -21,5 +21,6 @@ export function replayMapRenderOptions(
     replayHeights: replay?.heights,
     environmentRemoval: infoDifficulty.environmentRemoval,
     modifiers: replay?.metadata.modifiers,
+    rotationMode: isRotationCharacteristic(infoDifficulty.characteristic),
   };
 }

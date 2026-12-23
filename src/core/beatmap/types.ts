@@ -44,6 +44,7 @@ export interface RotationEvent {
   songBpmTime: number;
   executionTime: number;
   rotation: number;
+  mappingExtensions?: boolean;
   customData?: BeatmapCustomData;
 }
 
@@ -149,7 +150,7 @@ export interface Note {
   type: number;
   cutDirection: number;
   angleOffset: number;
-  rotation: number;
+  rotation?: number;
   customFake: boolean;
   customData?: BeatmapCustomData;
 }
@@ -157,7 +158,7 @@ export interface Note {
 export interface Obstacle {
   jsonTime: number;
   songBpmTime: number;
-  rotation: number;
+  rotation?: number;
   posX: number;
   posY: number;
   type: number;
@@ -177,7 +178,7 @@ export interface Arc {
   posY: number;
   cutDirection: number;
   angleOffset: number;
-  rotation: number;
+  rotation?: number;
   headControlPointLengthMultiplier: number;
   tailJsonTime: number;
   tailSongBpmTime: number;
@@ -198,7 +199,7 @@ export interface Chain {
   posY: number;
   cutDirection: number;
   angleOffset: number;
-  rotation: number;
+  rotation?: number;
   tailJsonTime: number;
   tailSongBpmTime: number;
   tailPosX: number;

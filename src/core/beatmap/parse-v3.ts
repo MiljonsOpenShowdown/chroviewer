@@ -211,7 +211,6 @@ function parseColorNote(node: V3ColorNote, customFake: boolean): Note {
     type: node.c,
     cutDirection: node.d,
     angleOffset: node.a,
-    rotation: 0,
     customFake,
     customData: node.customData,
   };
@@ -226,7 +225,6 @@ function parseBombNote(node: V3BombNote, customFake: boolean): Note {
     type: NoteType.Bomb,
     cutDirection: 0,
     angleOffset: 0,
-    rotation: 0,
     customFake,
     customData: node.customData,
   };
@@ -277,7 +275,6 @@ function parseObstacle(node: V3Obstacle, customFake: boolean): Obstacle {
   return {
     jsonTime: node.b,
     songBpmTime: 0,
-    rotation: 0,
     posX: node.x,
     posY,
     type: posY >= 2 ? 1 : 0,
@@ -299,7 +296,6 @@ function parseArc(node: V3Arc): Arc {
     posY: node.y,
     cutDirection: node.d,
     angleOffset: 0,
-    rotation: 0,
     headControlPointLengthMultiplier: node.mu,
     tailJsonTime: node.tb,
     tailSongBpmTime: 0,
@@ -322,7 +318,6 @@ function parseChain(node: V3Chain, customFake: boolean): Chain {
     posY: node.y,
     cutDirection: node.d,
     angleOffset: 0,
-    rotation: 0,
     tailJsonTime: node.tb,
     tailSongBpmTime: 0,
     tailPosX: node.tx,

@@ -23,6 +23,7 @@ import {
 } from 'lucide-react';
 import { useTranslations } from 'use-intl';
 
+import { isRotationCharacteristic } from '../../core/beatmap/info';
 import { isForcedLightshowMode, type LightshowMode } from '../../core/lighting/basic-light';
 import { closestCut, cutAngleTolerance, cutSlice } from '../../core/replay/cut-slice';
 import { defaultViewerSettings, loadViewerSettings, sanitizeViewerSettings } from '../../core/viewer-settings';
@@ -669,6 +670,8 @@ export function ViewerShell({ multiview }: ViewerShellProps = {}) {
         ? { difficulty: search.aiDiff, characteristic: search.aiChar ?? 'Standard' }
         : undefined,
   });
+  const isRotationMap =
+    selectedInfoDifficulty !== undefined && isRotationCharacteristic(selectedInfoDifficulty.characteristic);
   const aiPlayTarget: AiPlayTarget | null =
     selectedInfoDifficulty !== undefined && selectedInfoDifficulty.difficulty in AI_DIFFICULTY_RANKS
       ? {
@@ -1239,17 +1242,19 @@ export function ViewerShell({ multiview }: ViewerShellProps = {}) {
                 }
               : {
                   active: false,
-                  disabled: replay !== null || aiPlayTarget === null || aiModel !== 'available',
+                  disabled: replay !== null || isRotationMap || aiPlayTarget === null || aiModel !== 'available',
                   busy: aiModel === 'checking',
                   label: 'AI Play',
                   title:
                     replay !== null
                       ? 'AI Play is unavailable while viewing a replay'
-                      : aiModel === 'missing'
-                        ? 'No AI model installed (public/ai)'
-                        : aiPlayTarget === null
-                          ? 'Load a map to let the AI play it'
-                          : `Let ${aiPlayer === undefined ? 'the AI' : `${aiPlayer.name}'s fork`} play ${aiPlayTarget.characteristic} ${aiPlayTarget.difficulty} (starts once a few seconds are generated)`,
+                      : isRotationMap
+                        ? t('errors.aiPlayRotationMap')
+                        : aiModel === 'missing'
+                          ? 'No AI model installed (public/ai)'
+                          : aiPlayTarget === null
+                            ? 'Load a map to let the AI play it'
+                            : `Let ${aiPlayer === undefined ? 'the AI' : `${aiPlayer.name}'s fork`} play ${aiPlayTarget.characteristic} ${aiPlayTarget.difficulty} (starts once a few seconds are generated)`,
                   onClick() {
                     if (aiPlayTarget !== null) void aiPreview.start(aiPlayTarget, aiPlayer);
                   },
@@ -1333,6 +1338,7 @@ export function ViewerShell({ multiview }: ViewerShellProps = {}) {
           environments={environmentsForLook(look)}
           hasReplay={sources.replayRef.current !== null}
           isMapPreview={session.selectedKey !== '' && sources.replayRef.current === null}
+          isRotationMap={isRotationMap}
           onChange={(nextSettings) => {
             setSettings((current) =>
               partyActive && !partyIsHost ? preserveLocalWatchPartyViewerSettings(current, nextSettings) : nextSettings,

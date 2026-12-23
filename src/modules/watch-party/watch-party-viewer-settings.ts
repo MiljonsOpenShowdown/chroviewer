@@ -32,6 +32,7 @@ const watchPartyViewerSettingsSchema = z.object({
   environmentWhiteBoostColor: colorSchema,
   replayCameraFov: z.number(),
   previewCameraDistance: z.number(),
+  laneCamera: z.optional(z.boolean()),
 });
 
 export type WatchPartyViewerSettingsValue = z.infer<typeof watchPartyViewerSettingsSchema>;
@@ -63,6 +64,7 @@ export function encodeWatchPartyViewerSettings(settings: ViewerSettings, lightsh
     environmentWhiteBoostColor: settings.environmentWhiteBoostColor,
     replayCameraFov: settings.replayCameraFov,
     previewCameraDistance: settings.previewCameraDistance,
+    laneCamera: settings.laneCamera,
   });
 }
 
@@ -99,6 +101,7 @@ export function preserveLocalWatchPartyViewerSettings(local: ViewerSettings, nex
     environmentWhiteBoostColor: local.environmentWhiteBoostColor,
     replayCameraFov: local.replayCameraFov,
     previewCameraDistance: local.previewCameraDistance,
+    laneCamera: local.laneCamera,
   };
 }
 
@@ -109,6 +112,7 @@ export function applyWatchPartyViewerSettings(settings: ViewerSettings, partySet
     preferReplayEnvironmentColors: partySettings.preferReplayEnvironmentColors ?? partySettings.preferReplayColors,
     customEnvironmentColors: partySettings.customEnvironmentColors ?? partySettings.customColors,
     useMapEnvironment: partySettings.useMapEnvironment ?? false,
+    laneCamera: partySettings.laneCamera ?? settings.laneCamera,
     staticLights: partySettings.lightshowMode === 'static',
   });
 }

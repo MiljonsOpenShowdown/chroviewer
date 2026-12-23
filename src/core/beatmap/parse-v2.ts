@@ -129,15 +129,14 @@ function parseRotationEvent(node: V2Event): RotationEvent {
     jsonTime: node._time,
     songBpmTime: 0,
     executionTime: node._type === 15 ? ExecutionTime.Late : ExecutionTime.Early,
-    rotation: rotationFromValue(node._value),
+    ...rotationFromValue(node._value),
     customData: node._customData,
   };
 }
 
-function rotationFromValue(value: number): number {
-  if (value >= 1000 && value <= 1720) return value - 1360;
-  const index = Math.min(Math.max(value, 0), lightValueToRotationDegrees.length - 1);
-  return lightValueToRotationDegrees[index] ?? 0;
+function rotationFromValue(value: number): Pick<RotationEvent, 'rotation' | 'mappingExtensions'> {
+  if (value >= 1000 && value <= 1720) return { rotation: value - 1360, mappingExtensions: true };
+  return { rotation: lightValueToRotationDegrees[value] ?? 0 };
 }
 
 function parseEvent(node: V2Event): BasicEvent {
@@ -160,7 +159,6 @@ function parseNote(node: V2Note): Note {
     type: node._type,
     cutDirection: node._cutDirection,
     angleOffset: 0,
-    rotation: 0,
     customFake: booleanSchema.parse(node._customData?._fake),
     customData: node._customData,
   };
@@ -171,7 +169,6 @@ function parseObstacle(node: V2Obstacle): Obstacle {
   return {
     jsonTime: node._time,
     songBpmTime: 0,
-    rotation: 0,
     posX: node._lineIndex,
     posY: type === 1 ? 2 : 0,
     type,

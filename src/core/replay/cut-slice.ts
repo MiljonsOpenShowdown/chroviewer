@@ -61,7 +61,7 @@ function segment(center: ReplayVector3, rotation: ReplayQuaternion, angleDeg: nu
   ];
 }
 
-function rotate({ x, y, z, w }: ReplayQuaternion, vector: ReplayVector3): ReplayVector3 {
+export function rotate({ x, y, z, w }: ReplayQuaternion, vector: ReplayVector3): ReplayVector3 {
   const tx = 2 * (y * vector.z - z * vector.y);
   const ty = 2 * (z * vector.x - x * vector.z);
   const tz = 2 * (x * vector.y - y * vector.x);

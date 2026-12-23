@@ -6,11 +6,17 @@ import { loadV4Gls } from './parse-gls';
 import { createDifficulty, NoteType, sortByJsonTime, type Difficulty } from './types';
 import {
   beatSaberIntegerSchema as integerSchema,
+  beatSaberJsonValueSchema,
   type BeatSaberJsonValue,
   beatSaberJsonObjectSchema as customDataSchema,
+  beatSaberNumber,
   beatSaberNumberSchema as numberSchema,
   beatSaberStringSchema,
 } from './value-schema';
+// A missing rotation is not 0: the rotation events then turn the object
+const rotationSchema = beatSaberJsonValueSchema
+  .optional()
+  .transform((value) => (value === undefined ? undefined : Math.trunc(beatSaberNumber(value))));
 const noteDataSchema = z.object({
   x: integerSchema,
   y: integerSchema,
@@ -42,9 +48,9 @@ const v4DifficultySchema = z
     njsEventData: z.array(njsEventDataSchema).catch([]),
     spawnRotationsData: z.array(rotationDataSchema).catch([]),
     customData: customDataSchema.optional().catch(undefined),
-    colorNotes: z.array(beatAndIndexSchema.extend({ r: integerSchema })).catch([]),
-    bombNotes: z.array(beatAndIndexSchema.extend({ r: integerSchema })).catch([]),
-    obstacles: z.array(beatAndIndexSchema.extend({ r: numberSchema })).catch([]),
+    colorNotes: z.array(beatAndIndexSchema.extend({ r: rotationSchema })).catch([]),
+    bombNotes: z.array(beatAndIndexSchema.extend({ r: rotationSchema })).catch([]),
+    obstacles: z.array(beatAndIndexSchema.extend({ r: rotationSchema })).catch([]),
     arcs: z
       .array(
         z.object({
@@ -52,7 +58,7 @@ const v4DifficultySchema = z
           hi: integerSchema,
           ti: integerSchema,
           ai: integerSchema,
-          hr: integerSchema,
+          hr: rotationSchema,
           tb: numberSchema,
           tr: integerSchema,
         }),
@@ -64,7 +70,7 @@ const v4DifficultySchema = z
           hb: numberSchema,
           i: integerSchema,
           ci: integerSchema,
-          hr: integerSchema,
+          hr: rotationSchema,
           tb: numberSchema,
           tr: integerSchema,
         }),

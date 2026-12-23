@@ -4,6 +4,7 @@ import type { ChromaEnvironmentData } from '../../core/chroma-environment';
 import type { Rgb } from '../../core/colors';
 import type { RingPositionConfig, RingRotationConfig } from '../../core/lighting/ring-motion';
 import type { LightSegment } from '../bloomfog/light-quads';
+import type { BeatLineObjects } from '../game-stage/beat-lines';
 import type { EnvironmentFire } from '../game-stage/fire-effects';
 import type { GameMotion } from '../game-stage/game-motion';
 import type { MotionPresets } from '../game-stage/motion-presets';
@@ -38,6 +39,8 @@ export interface LoadedEnvironment {
   fires?: EnvironmentFire[];
   /** Game look only. */
   colorArrays?: EnvironmentColorArray[];
+  /** Game look only. */
+  beatLines?: BeatLineObjects;
   /** Game look only. */
   gameMotion?: GameMotion;
   /** Game look only. */

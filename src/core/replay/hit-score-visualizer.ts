@@ -1,5 +1,6 @@
 import { Result } from 'better-result';
 
+import { rotate } from './cut-slice';
 import type { CutScore } from './scoring';
 import type { ReplayNoteEvent } from './types';
 
@@ -277,6 +278,10 @@ function segmentText(segments: Segment[], score: number) {
 }
 
 function directionArrow(note: ReplayNoteEvent) {
+  // The arrow is in the lane of the note, but a replay has the cut in the world
+  const { worldRotation: { x, y, z, w } = { x: 0, y: 0, z: 0, w: 1 }, cutPoint, notePosition } = note;
+  const toLane = { x: -x, y: -y, z: -z, w };
+  const cutNormal = rotate(toLane, note.cutNormal);
   const diagonal = Math.SQRT1_2;
   const bases: readonly (readonly [number, number])[] = [
     [0, -1],
@@ -290,18 +295,22 @@ function directionArrow(note: ReplayNoteEvent) {
   for (let index = 0; index < bases.length; index++) {
     const base = bases[index];
     if (base === undefined) continue;
-    const dot = note.cutNormal.x * base[0] + note.cutNormal.y * base[1];
+    const dot = cutNormal.x * base[0] + cutNormal.y * base[1];
     if (Math.abs(dot) <= closestDot) continue;
     closest = index + 4;
     closestDot = Math.abs(dot);
     closestSignedDot = dot;
   }
   const base = bases[closest - 4];
-  const notePosition = note.notePosition;
-  const towardNote =
-    base !== undefined && notePosition !== undefined
-      ? base[0] * (notePosition.x - note.cutPoint.x) + base[1] * (notePosition.y - note.cutPoint.y)
-      : closestSignedDot;
+  let towardNote = closestSignedDot;
+  if (base !== undefined && notePosition !== undefined) {
+    const offset = rotate(toLane, {
+      x: notePosition.x - cutPoint.x,
+      y: notePosition.y - cutPoint.y,
+      z: notePosition.z - cutPoint.z,
+    });
+    towardNote = base[0] * offset.x + base[1] * offset.y;
+  }
   if (towardNote <= 0) closest -= 4;
   return ['↑', '↗', '→', '↘', '↓', '↙', '←', '↖'][closest] ?? '';
 }

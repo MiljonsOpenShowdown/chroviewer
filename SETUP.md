@@ -43,6 +43,8 @@ git submodule update --init
 
 The Docker image does not include `public/ai`. In production the reverse proxy serves `/ai/` from a checkout of MOSes_Models (see `public/ai/README.md`).
 
+The viewer needs the stage files for its default look, but they are not in this repository or in the Docker image. `node scripts/game-assets/download.ts` fetches them into `public/game-assets`. Without them the viewer shows the old stages, and the stages without an old version do not load. In production the reverse proxy serves `/game-assets/` from a folder with these files.
+
 Install dependencies:
 
 ```sh

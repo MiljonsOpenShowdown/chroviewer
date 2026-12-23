@@ -159,6 +159,10 @@ their own models and colors. If the compositor builds a viewer URL per player, a
 CAMERA
 camera=static|follow|first-person
 fov=60..120                   Replay camera field of view in degrees.
+laneCamera=true|false         On 90 and 360 degree maps, the static, follow and ortho cameras
+                              turn with the lane of the notes. Default true everywhere. The
+                              first person camera never turns with it. Also works in multiview
+                              tile settings and viewer-settings messages.
 
 PLAYBACK AND SOURCES
 autoplay=true|false           Attempt playback without waiting for the play button.
