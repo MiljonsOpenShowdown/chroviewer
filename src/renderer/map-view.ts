@@ -13,7 +13,7 @@ import {
 } from 'three';
 
 import { HeckBaseProviderRuntime } from '../core/animation/base-provider';
-import { songBpmTimeToSeconds } from '../core/beatmap/bpm';
+import { secondsToSongBpmTime, songBpmTimeToSeconds } from '../core/beatmap/bpm';
 import type { InfoColorScheme } from '../core/beatmap/info';
 import type { ChromaEnvironmentData } from '../core/chroma-environment';
 import type { SongAudio } from '../core/clock/song-clock';
@@ -852,7 +852,12 @@ export class MapView implements RenderView {
     this.colors = colors;
     this.baseProviders.reset();
     this.environmentLights.setMap(data, colors);
-    this.noteDebris.setJumpSpeed(data.noteJumpSpeed ?? 16);
+    const { movementStateAt } = data;
+    this.noteDebris.setJumpSpeed(
+      data.variableNjs === true && movementStateAt !== undefined
+        ? (songTime) => movementStateAt(secondsToSongBpmTime(songTime, data.songBpm)).noteJumpSpeed
+        : (data.noteJumpSpeed ?? 16),
+    );
     if (this.players === null) this.setFocusedColors(colors);
     else this.showAllPlayers(false);
     this.mapObjects.setMap(data, colors);

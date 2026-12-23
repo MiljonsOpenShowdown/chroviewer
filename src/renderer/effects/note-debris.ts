@@ -38,6 +38,8 @@ import {
 
 const MAX_CUTS = 64;
 const DEFAULT_JUMP_SPEED = 16;
+// A missed note keeps its speed from here
+const MISSED_TIME = 0.15;
 const CUT_EDGE_WIDTH = 0.02;
 
 const DEBRIS_VERT = /* glsl */ `
@@ -90,6 +92,9 @@ function createDebrisMaterial(fog: FogUniforms) {
   note.dispose();
   return writeScoreOccluderStencil(material);
 }
+
+/** In m/s: one for the map, or one for each song time in seconds. */
+type JumpSpeed = number | ((songTime: number) => number);
 
 class DebrisGroup {
   readonly group: InstancedGroup;
@@ -152,7 +157,7 @@ export class NoteDebris {
   private readonly matrix = new Matrix4();
   private replay: Replay | null = null;
   private entries: DebrisEntry[] = [];
-  private jumpSpeed = DEFAULT_JUMP_SPEED;
+  private jumpSpeed: JumpSpeed = DEFAULT_JUMP_SPEED;
   private stale = false;
   private colors: ColorScheme = DEFAULT_COLORS;
 
@@ -196,8 +201,8 @@ export class NoteDebris {
     if (this.root.visible) this.rebuild();
   }
 
-  /** The map's note jump speed in m/s, which the halves inherit. */
-  setJumpSpeed(speed: number) {
+  /** The map's note jump speed, which the halves inherit. */
+  setJumpSpeed(speed: JumpSpeed) {
     if (speed === this.jumpSpeed) return;
     this.jumpSpeed = speed;
     this.clearCuts();
@@ -249,7 +254,12 @@ export class NoteDebris {
       const target = isChainLink(entry.note) ? this.links : body;
       // entries are new objects after a refresh, the cut itself only changes with its note or lifetime
       if (slot.entry?.note !== entry.note || slot.entry.life !== entry.life) {
-        computeDebrisCut(slot.cut, entry, this.jumpSpeed, target.vertices);
+        const { jumpSpeed } = this;
+        const speed =
+          typeof jumpSpeed === 'number'
+            ? jumpSpeed
+            : jumpSpeed(Math.min(entry.time, entry.note.noteId.time + MISSED_TIME));
+        computeDebrisCut(slot.cut, entry, speed, target.vertices);
         slot.entry = entry;
       }
       const color = entry.note.noteId.colorType === 1 ? this.colors.rightNote : this.colors.leftNote;

@@ -1,3 +1,4 @@
+import type { SpawnState } from '../spawn/variable-njs';
 import { Z_OFFSET } from './grid';
 
 const leadInSeconds = 0.5;
@@ -12,6 +13,21 @@ export interface ObjectMotion {
   despawnBeat: number;
   hjdBeats: number;
   unitsPerBeat: number;
+  /** Until this beat the jump follows the note jump speed events. Absent when the object keeps its own jump. */
+  followsNjsUntil?: number;
+  /** The first beat of the jump of an object that follows the events. */
+  jumpStartBeat?: number;
+}
+
+type Jump = Pick<ObjectMotion, 'spawnBeat' | 'despawnBeat' | 'hjdBeats' | 'unitsPerBeat'>;
+
+/** Writes the jump of an object at the note jump speed of `state` to `target`. */
+export function jumpAtState(object: Jump, state: SpawnState, target: Jump) {
+  const hjdBeats = state.halfJumpDurationInBeats;
+  target.hjdBeats = hjdBeats;
+  target.unitsPerBeat = state.halfJumpDistance / hjdBeats;
+  target.spawnBeat = object.spawnBeat + object.hjdBeats - hjdBeats;
+  target.despawnBeat = object.despawnBeat - object.hjdBeats + hjdBeats;
 }
 
 export function preJumpTravelBeats(songBpm: number) {

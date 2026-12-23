@@ -25,13 +25,16 @@ import { NOTE_Y_OFFSET, Y_OFFSET, Z_OFFSET } from '../../core/placement/grid';
 import {
   aheadDistance,
   isVisibleBeforeHit,
+  jumpAtState,
   noteJumpAheadDistance,
+  preJumpTravelBeats,
   spawnFlipProgress,
   spawnFlipYOffset,
   spawnProgress,
   spawnRotationProgress,
   wallAheadDistance,
   wallSpawnScale,
+  type ObjectMotion,
 } from '../../core/placement/jump-path';
 import type {
   ArcInstance,
@@ -42,6 +45,7 @@ import type {
   WallInstance,
 } from '../../core/placement/map-render-data';
 import type { ReplayPose } from '../../core/replay/types';
+import { createSpawnState, type SpawnState } from '../../core/spawn/variable-njs';
 import type { FogUniforms } from '../bloomfog/pipeline';
 import { arcAttracted, arcIntensity, findArcHeads } from '../game-objects/arc-effects';
 import {
@@ -115,6 +119,17 @@ interface ArcEntry {
   // Only looked up for the game look
   head: NoteInstance | null;
 }
+
+type MovingObject = ObjectMotion & Pick<NoteInstance, 'noodle' | 'worldRotation'>;
+
+const createMovingObject = (): MovingObject => ({
+  beat: 0,
+  enterBeat: 0,
+  spawnBeat: 0,
+  despawnBeat: 0,
+  hjdBeats: 0,
+  unitsPerBeat: 0,
+});
 
 interface NoteLookState {
   rotation: Quaternion;
@@ -235,6 +250,20 @@ export class MapObjectRenderer {
   private wallWindows: ActiveWindowIndex | null = null;
   private arcWindows: ActiveWindowIndex | null = null;
   private objectBeat = Number.NaN;
+  // Only for a map with note jump speed events: the movement of this frame, and that of any other time
+  private movement: SpawnState | null = null;
+  private leadInBeats = 0;
+  private readonly frameState = createSpawnState();
+  private readonly sampleState = createSpawnState();
+  private readonly frameMotion = createMovingObject();
+  private readonly sampleMotion = createMovingObject();
+  private readonly arcMotion: Pick<ArcInstance, 'noodle' | 'spawnBeat' | 'despawnBeat' | 'hjdBeats' | 'unitsPerBeat'> =
+    {
+      spawnBeat: 0,
+      despawnBeat: 0,
+      hjdBeats: 0,
+      unitsPerBeat: 0,
+    };
   private ownedMaterials: Material[] = [];
   private noteColorMaterials: ShaderMaterial[] = [];
   private obstacleColorMaterials: ShaderMaterial[] = [];
@@ -464,6 +493,7 @@ export class MapObjectRenderer {
   setMap(data: MapRenderData, colors: ColorScheme) {
     this.data = data;
     this.colors = colors;
+    this.leadInBeats = preJumpTravelBeats(data.songBpm);
     const { pack } = this;
     const arcColors: Rgb[] = [colors.leftNote, colors.rightNote];
     if (pack === null) this.createClassicGroups(data, colors);
@@ -652,6 +682,7 @@ export class MapObjectRenderer {
     this.root.position.z = data.tracksPlayerZ && replayView.hasPoses ? replayView.trackedHeadZ : 0;
     if (now === this.objectBeat) return;
     this.objectBeat = now;
+    this.movement = data.variableNjs === true ? (data.movementStateAt?.(now, this.frameState) ?? null) : null;
     this.root.updateWorldMatrix(true, false);
     this.camera.getWorldPosition(this.cameraPosition);
     const replayTime = songBpmTimeToSeconds(now, data.songBpm);
@@ -690,20 +721,21 @@ export class MapObjectRenderer {
         const note = data.notes[index];
         if (note?.colorIndex !== colorIndex) continue;
         if (!this.gameplayNotesVisible) continue;
-        const duration = note.hjdBeats * 2;
-        const noodle = sampleNoodleRenderObject(note, data.noodle, now, duration, context, data.leftHanded);
-        const movementBeat = noodleMovementBeat(note, now, noodle, duration);
-        const jump = spawnProgress(note, movementBeat);
-        const x = note.startX + (note.x - note.startX) * spawnFlipProgress(note, movementBeat);
+        const motion = this.motionAt(note, now, this.movement, this.frameMotion);
+        const duration = motion.hjdBeats * 2;
+        const noodle = sampleNoodleRenderObject(motion, data.noodle, now, duration, context, data.leftHanded);
+        const movementBeat = noodleMovementBeat(motion, now, noodle, duration);
+        const jump = spawnProgress(motion, movementBeat);
+        const x = note.startX + (note.x - note.startX) * spawnFlipProgress(motion, movementBeat);
         const y = note.noodle?.disableGravity
           ? note.y
-          : note.startY + (note.y - note.startY) * jump + spawnFlipYOffset(note, movementBeat, note.flipYSide);
+          : note.startY + (note.y - note.startY) * jump + spawnFlipYOffset(motion, movementBeat, note.flipYSide);
         const rotation =
-          note.rotationDeg * (note.noodle?.disableLook === true ? 1 : spawnRotationProgress(note, movementBeat));
+          note.rotationDeg * (note.noodle?.disableLook === true ? 1 : spawnRotationProgress(motion, movementBeat));
         const interactable = noodle.interactable === undefined ? note.interactable : noodle.interactable >= 1;
         const visible =
-          noodleObjectVisible(note, now, movementBeat, noodle) &&
-          (!hitPreviewNotes || !interactable || isVisibleBeforeHit(note, movementBeat));
+          noodleObjectVisible(motion, now, movementBeat, noodle) &&
+          (!hitPreviewNotes || !interactable || isVisibleBeforeHit(motion, movementBeat));
         if (!visible || (note.replayEndTime !== undefined && replayTime >= note.replayEndTime)) continue;
         const bodyDissolve = noodle.dissolve ?? 1;
         const arrowDissolve = noodle.dissolveArrow ?? 1;
@@ -711,6 +743,7 @@ export class MapObjectRenderer {
         if (note.lookAtPlayer && !note.noodle?.disableLook && (replayLoaded || this.previewNotesLookAtPlayer)) {
           this.composeLookNoteAt(
             note,
+            motion,
             movementBeat,
             x,
             y,
@@ -725,10 +758,10 @@ export class MapObjectRenderer {
             context,
           );
         } else {
-          this.composeAt(note, movementBeat, x, y, rotation, true);
+          this.composeAt(motion, movementBeat, x, y, rotation, true);
           const preJumpPosition =
-            now < note.spawnBeat && noodle.definitePosition !== undefined
-              ? this.spawnPosition.set(note.startX, note.startY, -aheadDistance(note, note.spawnBeat))
+            now < motion.spawnBeat && noodle.definitePosition !== undefined
+              ? this.spawnPosition.set(note.startX, note.startY, -aheadDistance(motion, motion.spawnBeat))
               : undefined;
           this.noodleObjectTransform.apply(
             this.pose,
@@ -750,7 +783,7 @@ export class MapObjectRenderer {
         const bodies = this.chainHeads !== null && !note.lookAtPlayer ? this.chainHeads : this.noteBodies[colorIndex];
         if (bodyDissolve > 0) bodies?.push(this.matrix, color, bodyDissolve, index + 1);
         if (this.showHitboxes && interactable) this.hitboxes.pushNote(this.matrix, note.dot);
-        const faceVisible = noodle.dissolveArrow !== undefined || movementBeat < note.spawnBeat + duration * 0.75;
+        const faceVisible = noodle.dissolveArrow !== undefined || movementBeat < motion.spawnBeat + duration * 0.75;
         if (arrowDissolve > 0 && faceVisible) {
           if (note.dot) {
             this.circleGlows[colorIndex]?.push(this.matrix, color, arrowDissolve, -index - 1);
@@ -771,23 +804,24 @@ export class MapObjectRenderer {
       const bomb = data.bombs[index];
       if (bomb === undefined) continue;
       if (!this.gameplayNotesVisible) continue;
-      const duration = bomb.hjdBeats * 2;
-      const noodle = sampleNoodleRenderObject(bomb, data.noodle, now, duration, context, data.leftHanded);
-      const movementBeat = noodleMovementBeat(bomb, now, noodle, duration);
+      const motion = this.motionAt(bomb, now, this.movement, this.frameMotion);
+      const duration = motion.hjdBeats * 2;
+      const noodle = sampleNoodleRenderObject(motion, data.noodle, now, duration, context, data.leftHanded);
+      const movementBeat = noodleMovementBeat(motion, now, noodle, duration);
       if (
-        !noodleObjectVisible(bomb, now, movementBeat, noodle) ||
+        !noodleObjectVisible(motion, now, movementBeat, noodle) ||
         (bomb.replayEndTime !== undefined && replayTime >= bomb.replayEndTime)
       ) {
         continue;
       }
       const y = bomb.noodle?.disableGravity
         ? bomb.y
-        : bomb.startY + (bomb.y - bomb.startY) * spawnProgress(bomb, movementBeat);
+        : bomb.startY + (bomb.y - bomb.startY) * spawnProgress(motion, movementBeat);
       if ((noodle.dissolve ?? 1) <= 0) continue;
-      this.composeAt(bomb, movementBeat, bomb.x, y, 0, true);
+      this.composeAt(motion, movementBeat, bomb.x, y, 0, true);
       const preJumpPosition =
-        now < bomb.spawnBeat && noodle.definitePosition !== undefined
-          ? this.spawnPosition.set(bomb.x, bomb.startY, -aheadDistance(bomb, bomb.spawnBeat))
+        now < motion.spawnBeat && noodle.definitePosition !== undefined
+          ? this.spawnPosition.set(bomb.x, bomb.startY, -aheadDistance(motion, motion.spawnBeat))
           : undefined;
       this.noodleObjectTransform.apply(
         this.pose,
@@ -825,22 +859,23 @@ export class MapObjectRenderer {
         const link = data.chainLinks[index];
         if (link?.colorIndex !== colorIndex) continue;
         if (!this.gameplayNotesVisible) continue;
-        const duration = link.hjdBeats * 2;
-        const noodle = sampleNoodleRenderObject(link, data.noodle, now, duration, context, data.leftHanded);
-        const movementBeat = noodleMovementBeat(link, now, noodle, duration);
-        const jump = spawnProgress(link, movementBeat);
+        const motion = this.motionAt(link, now, this.movement, this.frameMotion);
+        const duration = motion.hjdBeats * 2;
+        const noodle = sampleNoodleRenderObject(motion, data.noodle, now, duration, context, data.leftHanded);
+        const movementBeat = noodleMovementBeat(motion, now, noodle, duration);
+        const jump = spawnProgress(motion, movementBeat);
         const y = link.noodle?.disableGravity ? link.y : Y_OFFSET + (link.y - Y_OFFSET) * jump;
-        const rotation = link.rotationDeg * spawnRotationProgress(link, movementBeat);
+        const rotation = link.rotationDeg * spawnRotationProgress(motion, movementBeat);
         const interactable = noodle.interactable === undefined ? link.interactable : noodle.interactable >= 1;
         const visible =
-          noodleObjectVisible(link, now, movementBeat, noodle) &&
-          (!hitPreviewNotes || !interactable || isVisibleBeforeHit(link, movementBeat));
+          noodleObjectVisible(motion, now, movementBeat, noodle) &&
+          (!hitPreviewNotes || !interactable || isVisibleBeforeHit(motion, movementBeat));
         if (!visible || (link.replayEndTime !== undefined && replayTime >= link.replayEndTime)) continue;
         if ((noodle.dissolve ?? 1) <= 0) continue;
-        this.composeAt(link, movementBeat, link.x, y, rotation);
+        this.composeAt(motion, movementBeat, link.x, y, rotation);
         const preJumpPosition =
-          now < link.spawnBeat && noodle.definitePosition !== undefined
-            ? this.spawnPosition.set(link.x, Y_OFFSET, -aheadDistance(link, link.spawnBeat))
+          now < motion.spawnBeat && noodle.definitePosition !== undefined
+            ? this.spawnPosition.set(link.x, Y_OFFSET, -aheadDistance(motion, motion.spawnBeat))
             : undefined;
         this.noodleObjectTransform.apply(
           this.pose,
@@ -863,7 +898,7 @@ export class MapObjectRenderer {
           this.circleGlows[colorIndex]?.push(this.linkDotMatrix, color, noodle.dissolveArrow ?? 1);
         }
         if (this.showHitboxes && interactable) {
-          this.hitboxes.pushChainLink(this.matrix, link.unitsPerBeat * link.timeToPrevColorNoteBeats);
+          this.hitboxes.pushChainLink(this.matrix, motion.unitsPerBeat * link.timeToPrevColorNoteBeats);
         }
       }
     }
@@ -875,27 +910,42 @@ export class MapObjectRenderer {
       const wall = data.walls[index];
       if (wall === undefined) continue;
       if (!this.gameplayNotesVisible && wall.interactable) continue;
-      const duration = wall.hjdBeats * 2 + (wall.durationBeats ?? wall.pullBeat - wall.beat);
-      const noodle = sampleNoodleRenderObject(wall, data.noodle, now, duration, context, data.leftHanded);
-      const movementBeat = noodleMovementBeat(wall, now, noodle, duration);
-      if (!noodleObjectVisible(wall, now, movementBeat, noodle)) continue;
+      const motion = this.motionAt(wall, now, this.movement, this.frameMotion);
+      const duration = motion.hjdBeats * 2 + (wall.durationBeats ?? wall.pullBeat - wall.beat);
+      const noodle = sampleNoodleRenderObject(motion, data.noodle, now, duration, context, data.leftHanded);
+      const movementBeat = noodleMovementBeat(motion, now, noodle, duration);
+      if (!noodleObjectVisible(motion, now, movementBeat, noodle)) continue;
       const reveal =
         wall.durationBeats !== undefined && wall.durationBeats < 0
           ? 1
-          : wallSpawnScale(wall, movementBeat, data.movementStateAt?.(now).halfJumpDurationInBeats);
+          : wallSpawnScale(
+              motion,
+              movementBeat,
+              (this.movement ?? data.movementStateAt?.(now))?.halfJumpDurationInBeats,
+            );
       if (reveal === 0) continue;
       if ((noodle.dissolve ?? 1) <= 0) continue;
-      const transform = wallTransform(wall, wallAheadDistance(wall, wall.pullBeat, movementBeat), reveal);
-      this.setWallRootPosition(wall, transform.position, reveal, this.position);
+      const lengthUnits =
+        motion === wall || wall.noodle?.obstacleSize?.[2] !== undefined
+          ? wall.lengthUnits
+          : (wall.durationBeats ?? 0) * motion.unitsPerBeat;
+      const transform = wallTransform(
+        wall,
+        wallAheadDistance(motion, wall.pullBeat, movementBeat),
+        reveal,
+        lengthUnits,
+      );
+      this.setWallRootPosition(wall, transform.position, reveal, lengthUnits, this.position);
       this.quaternion.identity();
       this.noodleObjectTransform.applyWorldRotation(this.pose, wall.worldRotation);
       this.scale.set(1, 1, 1);
       const preJumpPosition =
-        now < wall.spawnBeat && noodle.definitePosition !== undefined
+        now < motion.spawnBeat && noodle.definitePosition !== undefined
           ? this.setWallRootPosition(
               wall,
-              wallTransform(wall, wallAheadDistance(wall, wall.pullBeat, wall.spawnBeat), 1).position,
+              wallTransform(wall, wallAheadDistance(motion, wall.pullBeat, motion.spawnBeat), 1, lengthUnits).position,
               1,
+              lengthUnits,
               this.spawnPosition,
             )
           : undefined;
@@ -917,7 +967,7 @@ export class MapObjectRenderer {
         obstacleEdgeScale = this.wallEdgeScale;
       }
       this.wallRootMatrix.copy(this.matrix);
-      this.wallOffset.set(0, (wall.height * reveal) / 2, -Math.abs(wall.lengthUnits) / 2);
+      this.wallOffset.set(0, (wall.height * reveal) / 2, -Math.abs(lengthUnits) / 2);
       this.quaternion.identity();
       this.scale.fromArray(transform.outlineScale);
       this.wallGeometryMatrix.compose(this.wallOffset, this.quaternion, this.scale);
@@ -978,20 +1028,33 @@ export class MapObjectRenderer {
       if (entry === undefined) continue;
       const arc = entry.arc;
       if (!this.gameplayNotesVisible) continue;
-      const duration = arc.hjdBeats * 1.5 + arc.tailBeat - arc.headBeat;
-      const noodle = sampleNoodleRenderObject(arc, data.noodle, now, duration, context, data.leftHanded, arc.spawnBeat);
-      const movementBeat = noodleMovementBeat(arc, now, noodle, duration);
-      entry.mesh.visible = noodleObjectVisible(arc, now, movementBeat, noodle) && (noodle.dissolve ?? 1) > 0;
+      const motion = this.arcMotionNow(arc);
+      const duration = motion.hjdBeats * 1.5 + arc.tailBeat - arc.headBeat;
+      const noodle = sampleNoodleRenderObject(
+        motion,
+        data.noodle,
+        now,
+        duration,
+        context,
+        data.leftHanded,
+        motion.spawnBeat,
+      );
+      const movementBeat = noodleMovementBeat(motion, now, noodle, duration);
+      entry.mesh.visible = noodleObjectVisible(motion, now, movementBeat, noodle) && (noodle.dissolve ?? 1) > 0;
       if (!entry.mesh.visible) continue;
-      const headAhead = Z_OFFSET + (arc.headBeat - movementBeat) * arc.unitsPerBeat;
+      const headAhead = Z_OFFSET + (arc.headBeat - movementBeat) * motion.unitsPerBeat;
       this.position.set(0, NOTE_Y_OFFSET, -headAhead);
       this.quaternion.identity();
       this.noodleObjectTransform.applyWorldRotation(this.pose, arc.worldRotation);
       this.scale.set(1, 1, 1);
       entry.mesh.scale.copy(this.scale);
       const preJumpPosition =
-        now < arc.spawnBeat && noodle.definitePosition !== undefined
-          ? this.spawnPosition.set(0, NOTE_Y_OFFSET, -(Z_OFFSET + (arc.headBeat - arc.spawnBeat) * arc.unitsPerBeat))
+        now < motion.spawnBeat && noodle.definitePosition !== undefined
+          ? this.spawnPosition.set(
+              0,
+              NOTE_Y_OFFSET,
+              -(Z_OFFSET + (arc.headBeat - motion.spawnBeat) * motion.unitsPerBeat),
+            )
           : undefined;
       this.noodleObjectTransform.apply(
         this.pose,
@@ -1015,7 +1078,13 @@ export class MapObjectRenderer {
       const intensity =
         this.pack === null
           ? 1
-          : arcIntensity(arc, entry.head, songBpmTimeToSeconds(movementBeat, data.songBpm), 60 / data.songBpm);
+          : arcIntensity(
+              arc,
+              entry.head,
+              songBpmTimeToSeconds(movementBeat, data.songBpm),
+              60 / data.songBpm,
+              motion.hjdBeats,
+            );
       this.arcColor.setRGB(color[0] * intensity, color[1] * intensity, color[2] * intensity).convertSRGBToLinear();
       shaderUniformValue(entry.mesh.material, '_ArcColor')?.set(
         this.arcColor.r,
@@ -1026,6 +1095,11 @@ export class MapObjectRenderer {
       const nowBeat = entry.mesh.material.uniforms._PlaybackBeat;
       const timeSeconds = entry.mesh.material.uniforms._ClockSeconds;
       if (nowBeat !== undefined) nowBeat.value = movementBeat;
+      if (motion !== arc) {
+        const { _JumpBeats: jumpBeats, _TravelPerBeat: travelPerBeat } = entry.mesh.material.uniforms;
+        if (jumpBeats !== undefined) jumpBeats.value = motion.hjdBeats;
+        if (travelPerBeat !== undefined) travelPerBeat.value = motion.unitsPerBeat;
+      }
       if (timeSeconds !== undefined) timeSeconds.value = (now * 60) / data.songBpm;
     }
   }
@@ -1068,21 +1142,27 @@ export class MapObjectRenderer {
       item.customColor ?? (item.colorIndex === 1 ? colors.rightNote : colors.leftNote);
     for (const index of this.noteReplayWindows?.current ?? []) {
       const note = data.notes[index];
-      if (note === undefined || now < note.spawnBeat || now >= note.spawnBeat + duration) continue;
+      if (note === undefined) continue;
+      const start = note.jumpStartBeat ?? note.spawnBeat;
+      if (now < start || now >= start + duration) continue;
       this.composeSpawnPose(note, note.startX, note.startY, note.x, note.y, data, context);
-      this.pushSpawnFlash(flashes, (now - note.spawnBeat) / duration, noteColor(note));
+      this.pushSpawnFlash(flashes, (now - start) / duration, noteColor(note));
     }
     for (const index of this.linkReplayWindows?.current ?? []) {
       const link = data.chainLinks[index];
-      if (link === undefined || now < link.spawnBeat || now >= link.spawnBeat + duration) continue;
+      if (link === undefined) continue;
+      const start = link.jumpStartBeat ?? link.spawnBeat;
+      if (now < start || now >= start + duration) continue;
       this.composeSpawnPose(link, link.x, Y_OFFSET, link.x, link.y, data, context);
-      this.pushSpawnFlash(flashes, (now - link.spawnBeat) / duration, noteColor(link));
+      this.pushSpawnFlash(flashes, (now - start) / duration, noteColor(link));
     }
     for (const index of this.bombWindows?.current ?? []) {
       const bomb = data.bombs[index];
-      if (bomb === undefined || now < bomb.spawnBeat || now >= bomb.spawnBeat + duration) continue;
+      if (bomb === undefined) continue;
+      const start = bomb.jumpStartBeat ?? bomb.spawnBeat;
+      if (now < start || now >= start + duration) continue;
       this.composeSpawnPose(bomb, bomb.x, bomb.startY, bomb.x, bomb.y, data, context);
-      this.pushSpawnFlash(flashes, (now - bomb.spawnBeat) / duration, bomb.customColor ?? GAME_BOMB_FLASH_COLOR);
+      this.pushSpawnFlash(flashes, (now - start) / duration, bomb.customColor ?? GAME_BOMB_FLASH_COLOR);
     }
   }
 
@@ -1096,13 +1176,14 @@ export class MapObjectRenderer {
     data: MapRenderData,
     context?: PointSampleContext,
   ) {
-    this.composeAt(item, item.spawnBeat, startX, startY, 0);
+    const motion = this.motionAtBeat(item, item.jumpStartBeat ?? item.spawnBeat, data);
+    this.composeAt(motion, motion.spawnBeat, startX, startY, 0);
     if (item.noodle === undefined) return;
     const noodle = sampleNoodleRenderObject(
-      item,
+      motion,
       data.noodle,
-      item.spawnBeat,
-      item.hjdBeats * 2,
+      motion.spawnBeat,
+      motion.hjdBeats * 2,
       context,
       data.leftHanded,
     );
@@ -1169,8 +1250,31 @@ export class MapObjectRenderer {
     this.obstacleDisplacementNoise.dispose();
   }
 
+  /** The motion of an object at the movement `state` of a beat: the object itself while it keeps its own jump. */
+  private motionAt(object: MovingObject, beat: number, state: SpawnState | null, target: MovingObject) {
+    if (state === null || object.followsNjsUntil === undefined || beat >= object.followsNjsUntil) return object;
+    jumpAtState(object, state, target);
+    target.beat = object.beat;
+    target.enterBeat = target.spawnBeat - this.leadInBeats;
+    target.noodle = object.noodle;
+    target.worldRotation = object.worldRotation;
+    return target;
+  }
+
+  private motionAtBeat(object: MovingObject, beat: number, data: MapRenderData) {
+    if (object.followsNjsUntil === undefined) return object;
+    return this.motionAt(object, beat, data.movementStateAt?.(beat, this.sampleState) ?? null, this.sampleMotion);
+  }
+
+  private arcMotionNow(arc: ArcInstance) {
+    if (this.movement === null || arc.followsNjsUntil === undefined) return arc;
+    jumpAtState(arc, this.movement, this.arcMotion);
+    this.arcMotion.noodle = arc.noodle;
+    return this.arcMotion;
+  }
+
   private composeAt(
-    motion: NoteInstance | BombInstance | ChainLinkInstance,
+    motion: MovingObject,
     now: number,
     x: number,
     y: number,
@@ -1187,6 +1291,7 @@ export class MapObjectRenderer {
 
   private composeLookNoteAt(
     note: NoteInstance,
+    motion: MovingObject,
     now: number,
     x: number,
     y: number,
@@ -1209,10 +1314,10 @@ export class MapObjectRenderer {
       this.advancePreviewNoteLook(state, note, noteTime, now, data, context);
     }
 
-    this.composeAt(note, now, x, y, 0, true);
+    this.composeAt(motion, now, x, y, 0, true);
     const preJumpPosition =
-      now < note.spawnBeat && noodle.definitePosition !== undefined
-        ? this.spawnPosition.set(note.startX, note.startY, -aheadDistance(note, note.spawnBeat))
+      now < motion.spawnBeat && noodle.definitePosition !== undefined
+        ? this.spawnPosition.set(note.startX, note.startY, -aheadDistance(motion, motion.spawnBeat))
         : undefined;
     this.noodleObjectTransform.apply(
       this.pose,
@@ -1246,7 +1351,7 @@ export class MapObjectRenderer {
             )
           : mapPlayerCenter,
         this.noodleObjectTransform.worldCorrection,
-        (now - note.spawnBeat) / (note.hjdBeats * 2),
+        (now - motion.spawnBeat) / (motion.hjdBeats * 2),
       );
       if (timeControlled) {
         state.rotation.copy(this.quaternion);
@@ -1265,7 +1370,7 @@ export class MapObjectRenderer {
     }
     state = {
       rotation: new Quaternion(),
-      nextPreviewBeat: note.spawnBeat,
+      nextPreviewBeat: note.jumpStartBeat ?? note.spawnBeat,
       lastSampleTime: Number.NEGATIVE_INFINITY,
       finished: false,
       usesReplayPoses,
@@ -1287,7 +1392,7 @@ export class MapObjectRenderer {
     if (replayTime < state.lastSampleTime) this.resetNoteLookState(state, note, true);
     let poseIndex =
       state.lastSampleTime === Number.NEGATIVE_INFINITY
-        ? findPoseIndex(poseFrames, songBpmTimeToSeconds(note.spawnBeat, data.songBpm), false)
+        ? findPoseIndex(poseFrames, songBpmTimeToSeconds(note.jumpStartBeat ?? note.spawnBeat, data.songBpm), false)
         : findPoseIndex(poseFrames, state.lastSampleTime, true);
     while (!state.finished) {
       const frame = poseFrames[poseIndex];
@@ -1297,7 +1402,8 @@ export class MapObjectRenderer {
         return;
       }
       const beat = secondsToSongBpmTime(frame.time, data.songBpm);
-      this.composeLookNoteBaseAt(note, beat, data, context);
+      const motion = this.motionAtBeat(note, beat, data);
+      this.composeLookNoteBaseAt(note, motion, beat, data, context);
       replayView.headPositionForPose(
         frame.head,
         this.poseHeadPosition,
@@ -1319,7 +1425,7 @@ export class MapObjectRenderer {
         note.y,
         this.poseHeadPosition,
         this.noodleObjectTransform.worldCorrection,
-        (beat - note.spawnBeat) / (note.hjdBeats * 2),
+        (beat - motion.spawnBeat) / (motion.hjdBeats * 2),
       );
       state.lastSampleTime = frame.time;
       poseIndex += 1;
@@ -1328,7 +1434,7 @@ export class MapObjectRenderer {
 
   private resetNoteLookState(state: NoteLookState, note: NoteInstance, usesReplayPoses: boolean) {
     state.rotation.identity();
-    state.nextPreviewBeat = note.spawnBeat;
+    state.nextPreviewBeat = note.jumpStartBeat ?? note.spawnBeat;
     state.lastSampleTime = Number.NEGATIVE_INFINITY;
     state.finished = false;
     state.usesReplayPoses = usesReplayPoses;
@@ -1348,7 +1454,8 @@ export class MapObjectRenderer {
         state.finished = true;
         return;
       }
-      this.composeLookNoteBaseAt(note, state.nextPreviewBeat, data, context);
+      const motion = this.motionAtBeat(note, state.nextPreviewBeat, data);
+      this.composeLookNoteBaseAt(note, motion, state.nextPreviewBeat, data, context);
       this.noteLookRotation.apply(
         state.rotation,
         state.rotation,
@@ -1360,26 +1467,32 @@ export class MapObjectRenderer {
         note.y,
         mapPlayerCenter,
         this.noodleObjectTransform.worldCorrection,
-        (state.nextPreviewBeat - note.spawnBeat) / (note.hjdBeats * 2),
+        (state.nextPreviewBeat - motion.spawnBeat) / (motion.hjdBeats * 2),
       );
       state.lastSampleTime = songBpmTimeToSeconds(state.nextPreviewBeat, data.songBpm);
       state.nextPreviewBeat += step;
     }
   }
 
-  private composeLookNoteBaseAt(note: NoteInstance, now: number, data: MapRenderData, context?: PointSampleContext) {
-    const duration = note.hjdBeats * 2;
-    const noodle = sampleNoodleRenderObject(note, data.noodle, now, duration, context, data.leftHanded);
-    const movementBeat = noodleMovementBeat(note, now, noodle, duration);
-    const jump = spawnProgress(note, movementBeat);
-    const x = note.startX + (note.x - note.startX) * spawnFlipProgress(note, movementBeat);
+  private composeLookNoteBaseAt(
+    note: NoteInstance,
+    motion: MovingObject,
+    now: number,
+    data: MapRenderData,
+    context?: PointSampleContext,
+  ) {
+    const duration = motion.hjdBeats * 2;
+    const noodle = sampleNoodleRenderObject(motion, data.noodle, now, duration, context, data.leftHanded);
+    const movementBeat = noodleMovementBeat(motion, now, noodle, duration);
+    const jump = spawnProgress(motion, movementBeat);
+    const x = note.startX + (note.x - note.startX) * spawnFlipProgress(motion, movementBeat);
     const y = note.noodle?.disableGravity
       ? note.y
-      : note.startY + (note.y - note.startY) * jump + spawnFlipYOffset(note, movementBeat, note.flipYSide);
-    this.composeAt(note, movementBeat, x, y, 0, true);
+      : note.startY + (note.y - note.startY) * jump + spawnFlipYOffset(motion, movementBeat, note.flipYSide);
+    this.composeAt(motion, movementBeat, x, y, 0, true);
     const preJumpPosition =
-      now < note.spawnBeat && noodle.definitePosition !== undefined
-        ? this.spawnPosition.set(note.startX, note.startY, -aheadDistance(note, note.spawnBeat))
+      now < motion.spawnBeat && noodle.definitePosition !== undefined
+        ? this.spawnPosition.set(note.startX, note.startY, -aheadDistance(motion, motion.spawnBeat))
         : undefined;
     this.noodleObjectTransform.apply(
       this.pose,
@@ -1398,9 +1511,10 @@ export class MapObjectRenderer {
     wall: WallInstance,
     center: readonly [number, number, number],
     reveal: number,
+    lengthUnits: number,
     target: Vector3,
   ) {
-    this.wallOffset.set(0, (wall.height * reveal) / 2, -Math.abs(wall.lengthUnits) / 2);
+    this.wallOffset.set(0, (wall.height * reveal) / 2, -Math.abs(lengthUnits) / 2);
     return target.fromArray(center).sub(this.wallOffset);
   }
 }

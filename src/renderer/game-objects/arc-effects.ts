@@ -26,10 +26,16 @@ export function findArcHeads(arcs: readonly ArcInstance[], notes: readonly NoteI
 }
 
 /** SliderIntensityEffect: brighter to the tail; a missed head switches the arc off for a moment. Times in seconds. */
-export function arcIntensity(arc: ArcInstance, head: NoteInstance | null, time: number, secondsPerBeat: number) {
+export function arcIntensity(
+  arc: ArcInstance,
+  head: NoteInstance | null,
+  time: number,
+  secondsPerBeat: number,
+  hjdBeats = arc.hjdBeats,
+) {
   const headTime = arc.headBeat * secondsPerBeat;
   const duration = Math.max((arc.tailBeat - arc.headBeat) * secondsPerBeat, 1e-4);
-  const start = duration < arc.hjdBeats * secondsPerBeat ? SHORT_HEAD_INTENSITY : LONG_HEAD_INTENSITY;
+  const start = duration < hjdBeats * secondsPerBeat ? SHORT_HEAD_INTENSITY : LONG_HEAD_INTENSITY;
   const core = start + (TAIL_INTENSITY - start) * clamp01((time - headTime) / duration);
   const ramp = Math.max(duration - FADE_OUT_DURATION - STAY_OFF_DURATION, 0.1);
   if (head === null) return core * clamp01((time - headTime) / ramp);

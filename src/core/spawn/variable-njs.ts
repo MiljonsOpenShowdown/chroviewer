@@ -12,8 +12,10 @@ export interface SpawnState {
 
 export interface SpawnProvider {
   baseHalfJumpDurationInBeats: number;
+  /** The half jump duration at the slowest note jump speed of the map. */
   maxHalfJumpDurationInBeats: number;
-  stateAt(songBpmTime: number): SpawnState;
+  /** Writes to `target` when there is one. */
+  stateAt(songBpmTime: number, target?: SpawnState): SpawnState;
 }
 
 interface Segment {
@@ -23,6 +25,15 @@ interface Segment {
   nextRelativeNjs: number;
   easing: EasingFunction;
 }
+
+export const createSpawnState = (): SpawnState => ({
+  noteJumpSpeed: 0,
+  halfJumpDuration: 0,
+  halfJumpDurationInBeats: 0,
+  jumpDuration: 0,
+  jumpDistance: 0,
+  halfJumpDistance: 0,
+});
 
 export function createSpawnProvider(
   njsEvents: NjsEvent[],
@@ -43,12 +54,8 @@ export function createSpawnProvider(
     ...[...njsEvents].sort((a, b) => a.songBpmTime - b.songBpmTime),
   ];
 
-  let maxHalfJumpDurationInBeats = 0;
   const resolved: number[] = [];
   for (const event of events) {
-    const insertRelativeNjs = event.usePrevious === 1 ? 0 : event.relativeNjs;
-    const factor = Math.min((baseNoteJumpSpeed + insertRelativeNjs) / baseNoteJumpSpeed, 1);
-    maxHalfJumpDurationInBeats = Math.max(maxHalfJumpDurationInBeats, Math.ceil(baseHalfJumpDurationInBeats / factor));
     const previous = resolved[resolved.length - 1] ?? 0;
     resolved.push(event.usePrevious === 1 ? previous : event.relativeNjs);
   }
@@ -61,40 +68,42 @@ export function createSpawnProvider(
       end: next?.songBpmTime ?? Infinity,
       relativeNjs,
       nextRelativeNjs: next === undefined ? relativeNjs : (resolved[i + 1] ?? 0),
-      easing: easingFromId(next === undefined ? 0 : next.easing >= 4 && next.easing <= 18 ? 0 : next.easing),
+      // The game keeps the speed of the map up to the first event
+      easing: easingFromId(i === 0 ? -1 : (next?.easing ?? 0)),
     };
   });
 
-  function stateFor(noteJumpSpeed: number): SpawnState {
+  function stateFor(relativeNjs: number, state = createSpawnState()): SpawnState {
+    const noteJumpSpeed = Math.max(baseNoteJumpSpeed + relativeNjs, 0.01);
     const factor = Math.min(noteJumpSpeed / baseNoteJumpSpeed, 1);
     const halfJumpDuration = (oneBeatDuration * baseHalfJumpDurationInBeats) / factor;
     const jumpDuration = halfJumpDuration * 2;
     const jumpDistance = noteJumpSpeed * jumpDuration;
-    return {
-      noteJumpSpeed,
-      halfJumpDuration,
-      halfJumpDurationInBeats: baseHalfJumpDurationInBeats / factor,
-      jumpDuration,
-      jumpDistance,
-      halfJumpDistance: jumpDistance / 2,
-    };
+    state.noteJumpSpeed = noteJumpSpeed;
+    state.halfJumpDuration = halfJumpDuration;
+    state.halfJumpDurationInBeats = baseHalfJumpDurationInBeats / factor;
+    state.jumpDuration = jumpDuration;
+    state.jumpDistance = jumpDistance;
+    state.halfJumpDistance = jumpDistance / 2;
+    return state;
   }
 
-  function stateAt(songBpmTime: number): SpawnState {
+  function stateAt(songBpmTime: number, target?: SpawnState): SpawnState {
     let active: Segment | undefined;
     for (const segment of segments) {
       if (segment.start > songBpmTime) break;
       active = segment;
     }
-    if (active === undefined) return stateFor(baseNoteJumpSpeed);
+    if (active === undefined) return stateFor(0, target);
     const span = active.end - active.start;
     const normalized = Number.isFinite(span) && span > 0 ? (songBpmTime - active.start) / span : 0;
     const eased = active.easing(normalized);
     const relativeNjs = active.relativeNjs + (active.nextRelativeNjs - active.relativeNjs) * eased;
-    return stateFor(Math.max(baseNoteJumpSpeed + relativeNjs, 0.01));
+    return stateFor(relativeNjs, target);
   }
 
-  return { baseHalfJumpDurationInBeats, maxHalfJumpDurationInBeats, stateAt };
+  const { halfJumpDurationInBeats } = stateFor(Math.min(...resolved));
+  return { baseHalfJumpDurationInBeats, maxHalfJumpDurationInBeats: halfJumpDurationInBeats, stateAt };
 }
 
 function calculateHalfJumpDuration(

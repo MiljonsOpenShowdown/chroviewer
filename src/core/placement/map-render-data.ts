@@ -10,7 +10,7 @@ import { noodleTrackControlsTime, sampleNoodleObject } from '../noodle-runtime';
 import { replayCutScore } from '../replay/scoring';
 import type { ReplayHeightEvent, ReplayNoteEvent, ReplayNoteEventType } from '../replay/types';
 import { legacyNoodleTimingObjects } from '../spawn/legacy-noodle-jump';
-import { createSpawnProvider, type SpawnState } from '../spawn/variable-njs';
+import { createSpawnProvider, createSpawnState, type SpawnState } from '../spawn/variable-njs';
 import { arcPath, type ArcPathPoint } from './arc-spline';
 import { chainLinks } from './chain-links';
 import { gridPosition, NOTE_Y_OFFSET, obstacleBounds, obstaclePlacement, Y_OFFSET } from './grid';
@@ -109,6 +109,7 @@ export interface ArcInstance {
   despawnBeat: number;
   hjdBeats: number;
   unitsPerBeat: number;
+  followsNjsUntil?: number;
   zDistance: number;
   pathLength: number;
   headFadeLength: number;
@@ -159,7 +160,9 @@ export interface MapRenderData {
   legacyNoodleV2Semantics?: boolean;
   noteJumpSpeed?: number;
   noteStartBeatOffset?: number;
-  movementStateAt?: (beat: number) => SpawnState;
+  /** The map has note jump speed events. */
+  variableNjs?: boolean;
+  movementStateAt?: (beat: number, target?: SpawnState) => SpawnState;
 }
 
 export interface MapRenderOptions {
@@ -199,6 +202,7 @@ export interface MultiReplayMapRenderData {
 const anyCutDirection = 8;
 const chainLinkScoringTypes = new Set([5, 8]);
 const defaultPlayerHeight = 1.8;
+const jumpStartStepSeconds = 1 / 90;
 
 export function buildMapRenderData(difficulty: Difficulty, options: MapRenderOptions): MapRenderData {
   return buildMapRenderDataForPlayers(difficulty, options, [options.replayNotes ?? []]).data;
@@ -265,6 +269,38 @@ function buildMapRenderDataForPlayers(
     }
     return objectProvider.stateAt(beat);
   }
+  const variableNjs = difficulty.njsEvents.length > 0;
+  const followsNjs = (noodle: NoodleObjectData | undefined) =>
+    variableNjs && noodle?.noteJumpSpeed === undefined && noodle?.noteSpawnOffset === undefined;
+  const scanState = createSpawnState();
+  const jumpStarts = new Map<number, number>();
+  // The first frame at which the object has come to the start of its jump
+  function jumpStartOf(beat: number) {
+    let start = jumpStarts.get(beat);
+    if (start !== undefined) return start;
+    start = beat - provider.maxHalfJumpDurationInBeats;
+    const step = secondsToSongBpmTime(jumpStartStepSeconds, options.songBpm);
+    while (start < beat - provider.stateAt(start, scanState).halfJumpDurationInBeats) start += step;
+    jumpStarts.set(beat, start);
+    return start;
+  }
+  // An object that follows the events has its last jump here, and enters as early as the slowest speed needs
+  function motionOf(
+    beat: number,
+    endBeat: number,
+    noodle: NoodleObjectData | undefined,
+    legacyJumpDuration = false,
+    lastBeat = endBeat,
+  ): ObjectMotion {
+    if (!followsNjs(noodle)) return motionFor(stateAt(beat, noodle, legacyJumpDuration), beat, leadInBeats, endBeat);
+    const followsNjsUntil = lastBeat + wallTailGraceBeats(options.songBpm);
+    return {
+      ...motionFor(provider.stateAt(followsNjsUntil), beat, leadInBeats, endBeat),
+      enterBeat: beat - provider.maxHalfJumpDurationInBeats - leadInBeats,
+      followsNjsUntil,
+      jumpStartBeat: jumpStartOf(beat),
+    };
+  }
   // Takes the matching event from every player and returns the earliest cut. A miss only wins when nobody cut the
   // object, and the lower player index wins a tie. With one player this is the first matching event.
   function takeReplayEvent(
@@ -312,8 +348,7 @@ function buildMapRenderDataForPlayers(
     });
     const interactable = !note.customFake && noodle?.uninteractable !== true;
     const replayable = !note.customFake && heck.canBecomeInteractable(note);
-    const state = stateAt(note.songBpmTime, noodle, legacyTiming.notes.has(note));
-    const motion = motionFor(state, note.songBpmTime, leadInBeats);
+    const motion = motionOf(note.songBpmTime, note.songBpmTime, noodle, legacyTiming.notes.has(note));
     const grid = heck.position(note);
     const x = options.leftHanded === true ? -grid.x : grid.x;
     const startGrid = gridPosition(formation.startLineIndex, formation.startLineLayer);
@@ -418,13 +453,11 @@ function buildMapRenderDataForPlayers(
       rotation: laneRotation,
       isNote: false,
     });
-    const state = stateAt(obstacle.songBpmTime, noodle, legacyTiming.obstacles.has(obstacle));
-    const unitsPerBeat = state.halfJumpDistance / state.halfJumpDurationInBeats;
-    const motion = motionFor(
-      state,
+    const motion = motionOf(
       obstacle.songBpmTime,
-      leadInBeats,
-      obstacle.songBpmTime + obstacle.durationSongBpmTime + state.halfJumpDurationInBeats,
+      obstacle.songBpmTime + obstacle.durationSongBpmTime,
+      noodle,
+      legacyTiming.obstacles.has(obstacle),
     );
     const bounds = heck.obstacleBounds(obstacle, obstacleBounds(obstacle, majorVersion));
     const placement = obstaclePlacement(bounds);
@@ -438,7 +471,7 @@ function buildMapRenderDataForPlayers(
       height: placement.height,
       lengthUnits:
         noodle?.obstacleSize?.[2] === undefined
-          ? obstacle.durationSongBpmTime * unitsPerBeat
+          ? obstacle.durationSongBpmTime * motion.unitsPerBeat
           : noodle.obstacleSize[2] * 0.6,
       durationBeats: obstacle.durationSongBpmTime,
       pullBeat: obstacle.songBpmTime + obstacle.durationSongBpmTime + wallTailGraceBeats(options.songBpm),
@@ -457,9 +490,6 @@ function buildMapRenderDataForPlayers(
     laneObjects.push({ beat: chain.songBpmTime, durationBeats: 0, rotation: laneRotation, isNote: false });
     const interactable = !chain.customFake && noodle?.uninteractable !== true;
     const replayable = !chain.customFake && heck.canBecomeInteractable(chain);
-    const state = stateAt(chain.songBpmTime, noodle);
-    const hjdBeats = state.halfJumpDurationInBeats;
-    const unitsPerBeat = state.halfJumpDistance / hjdBeats;
     const head = heck.position(chain);
     const tail = heck.tailPosition(chain);
     const colorIndex = chain.color === 1 ? 1 : 0;
@@ -481,12 +511,8 @@ function buildMapRenderDataForPlayers(
               event.noteId.colorType === replayColorType,
           );
       links.push({
+        ...motionOf(chain.songBpmTime, chain.tailSongBpmTime, noodle, false, beat),
         beat,
-        enterBeat: chain.songBpmTime - hjdBeats - leadInBeats,
-        spawnBeat: chain.songBpmTime - hjdBeats,
-        despawnBeat: chain.tailSongBpmTime + hjdBeats,
-        hjdBeats,
-        unitsPerBeat,
         x: (head.x + link.x) * (options.leftHanded === true ? -1 : 1),
         y: head.y + NOTE_Y_OFFSET + link.y,
         rotationDeg: link.rotationDeg * (options.leftHanded === true ? -1 : 1),
@@ -508,7 +534,13 @@ function buildMapRenderDataForPlayers(
     const extension = heck.resolve(arc);
     const { noodle, laneRotation, worldRotation } = extension;
     laneObjects.push({ beat: arc.songBpmTime, durationBeats: 0, rotation: laneRotation, isNote: false });
-    const state = stateAt(arc.songBpmTime, noodle);
+    const variable = followsNjs(noodle);
+    const spawnHjdBeats = provider.maxHalfJumpDurationInBeats;
+    // The game makes the curve at the speed of the moment when the arc spawns
+    const state = variable
+      ? provider.stateAt(arc.songBpmTime - spawnHjdBeats - leadInBeats)
+      : stateAt(arc.songBpmTime, noodle);
+    const hjdBeats = variable ? spawnHjdBeats : state.halfJumpDurationInBeats;
     const unitsPerBeat = state.halfJumpDistance / state.halfJumpDurationInBeats;
     const zDistance = (arc.tailSongBpmTime - arc.songBpmTime) * unitsPerBeat;
     const head = heck.position(arc);
@@ -539,10 +571,11 @@ function buildMapRenderDataForPlayers(
     arcs.push({
       headBeat: arc.songBpmTime,
       tailBeat: arc.tailSongBpmTime,
-      spawnBeat: arc.songBpmTime - state.halfJumpDurationInBeats,
-      despawnBeat: arc.tailSongBpmTime + state.halfJumpDurationInBeats,
-      hjdBeats: state.halfJumpDurationInBeats,
+      spawnBeat: arc.songBpmTime - hjdBeats,
+      despawnBeat: arc.tailSongBpmTime + hjdBeats,
+      hjdBeats,
       unitsPerBeat,
+      ...(variable ? { followsNjsUntil: Infinity } : undefined),
       zDistance,
       pathLength: path.length,
       headFadeLength: hasHeadNote ? 0.4 : 1,
@@ -604,7 +637,8 @@ function buildMapRenderDataForPlayers(
     legacyNoodleV2Semantics: options.legacyNoodleV2Semantics === true,
     noteJumpSpeed: options.noteJumpSpeed,
     noteStartBeatOffset: options.noteStartBeatOffset,
-    movementStateAt: (beat) => provider.stateAt(beat),
+    variableNjs,
+    movementStateAt: (beat, target) => provider.stateAt(beat, target),
   };
   for (const results of playerResults) results.sort((left, right) => left.event.time - right.event.time);
   return { data, playerResults };
@@ -776,13 +810,13 @@ function propagateLinkedCut(
   }
 }
 
-function motionFor(state: SpawnState, beat: number, leadInBeats: number, despawnBeat?: number): ObjectMotion {
+function motionFor(state: SpawnState, beat: number, leadInBeats: number, endBeat: number): ObjectMotion {
   const spawnBeat = beat - state.halfJumpDurationInBeats;
   return {
     beat,
     enterBeat: spawnBeat - leadInBeats,
     spawnBeat,
-    despawnBeat: despawnBeat ?? beat + state.halfJumpDurationInBeats,
+    despawnBeat: endBeat + state.halfJumpDurationInBeats,
     hjdBeats: state.halfJumpDurationInBeats,
     unitsPerBeat: state.halfJumpDistance / state.halfJumpDurationInBeats,
   };
