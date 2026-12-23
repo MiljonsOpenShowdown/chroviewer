@@ -15,6 +15,7 @@ import type { MultiviewRendererHost } from '../../renderer/multiview-renderer-ho
 import type { RenderPerformanceOptions } from '../../renderer/render-performance';
 import type { MultiviewTimeline } from '../multiview/multiview-timeline';
 import { replayMapRenderOptions } from './replay-map-render-options';
+import { useRendererLook } from './use-renderer-look';
 import type { useSongTransport } from './use-song-transport';
 import type { PendingSharedView } from './use-viewer-file-source';
 import { useViewerRenderer } from './use-viewer-renderer';
@@ -47,6 +48,7 @@ interface ViewerSessionOptions {
   sources: Pick<
     ViewerSources,
     | 'audioDataRef'
+    | 'coverRef'
     | 'pendingSharedViewRef'
     | 'replayRef'
     | 'rows'
@@ -57,7 +59,15 @@ interface ViewerSessionOptions {
   >;
   transport: Pick<
     SongTransport,
-    'clear' | 'clockRef' | 'load' | 'play' | 'seek' | 'setHitsoundEvents' | 'setPlaybackRate' | 'startLoop'
+    | 'clear'
+    | 'clockRef'
+    | 'load'
+    | 'play'
+    | 'seek'
+    | 'setHitsoundEvents'
+    | 'setPlaybackRate'
+    | 'songAudio'
+    | 'startLoop'
   >;
   performance: RenderPerformanceOptions;
   persistSettings?: boolean;
@@ -90,6 +100,7 @@ export function useViewerSession({
   sharedTimeline,
 }: ViewerSessionOptions) {
   const t = useTranslations('viewer');
+  const look = useRendererLook();
   const activeSelectionRef = useRef<ActiveSelection | null>(null);
   const selectionRequestRef = useRef(0);
   const selectionGenerationRef = useRef(0);
@@ -104,6 +115,7 @@ export function useViewerSession({
     settingsRef,
     performance,
     skipInitialMenuEnvironment,
+    songAudio: transport.songAudio,
     setError,
     sharedRenderer,
     sharedTimeline,
@@ -163,6 +175,7 @@ export function useViewerSession({
         row.replayEnvironmentId,
         row.infoDifficulty.usesChromaOrNoodle,
       ),
+      look,
     );
     setError('');
     if (sources.replayRef.current !== null && row.replayMatch !== true) {
@@ -225,12 +238,17 @@ export function useViewerSession({
       replayEnvironmentId: row.replayEnvironmentId,
       usesChromaOrNoodle: row.infoDifficulty.usesChromaOrNoodle,
       mapColorScheme: row.colorScheme,
+      cover: sources.coverRef.current,
     };
 
     const currentReplayHeights = sources.replayRef.current?.heights ?? [];
     applyReplayHeightEvents(data, currentReplayHeights.slice(data.replayHeights.length));
     viewer.view.setBeatSource(() => initialBeat);
-    viewer.view.setMap(data, colorOverride(settings, row.colorScheme, sources.replayRef.current?.metadata));
+    viewer.view.setMap(
+      data,
+      colorOverride(settings, row.colorScheme, sources.replayRef.current?.metadata),
+      sources.coverRef.current,
+    );
     viewer.view.setReplay(
       sources.replayRef.current,
       hitScoreVisualizerForSettings(settings, sources.replayRef.current),

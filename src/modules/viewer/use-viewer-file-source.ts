@@ -7,6 +7,7 @@ import { BeatmapParser } from '../../core/beatmap/worker/client';
 import { isBeatLeaderReplay } from '../../core/replay/parse-beatleader';
 import { applyLegacyScoreSaberMetadata, isScoreSaberReplay } from '../../core/replay/parse-scoresaber';
 import { replayMapHash, type Replay } from '../../core/replay/types';
+import type { MapCover } from '../../renderer/game-stage/video-screen';
 import { extractMapArchive } from '../../sources/archive';
 import { SourceError, sourceError } from '../../sources/source-error';
 import type {
@@ -54,6 +55,7 @@ export function useViewerFileSource({
   const t = useTranslations('viewer');
   const parserRef = useRef<BeatmapParser | null>(null);
   const coverUrlRef = useRef<string | null>(null);
+  const coverRef = useRef<MapCover | null>(null);
   const replayRef = useRef<Replay | null>(null);
   const audioDataRef = useRef<ArrayBuffer | null>(null);
   // Files of the loaded map, kept so AI Play can replay a map without a BeatSaver hash.
@@ -73,6 +75,7 @@ export function useViewerFileSource({
   function clearCover() {
     if (coverUrlRef.current !== null) URL.revokeObjectURL(coverUrlRef.current);
     coverUrlRef.current = null;
+    coverRef.current = null;
     setCoverUrl(null);
   }
 
@@ -166,6 +169,7 @@ export function useViewerFileSource({
     }
     setMapMeta(mapPackage.value.mapMeta);
     setSongBpm(mapPackage.value.songBpm);
+    coverRef.current = mapPackage.value.cover;
     if (mapPackage.value.cover !== null) {
       const url = URL.createObjectURL(new Blob([mapPackage.value.cover.data], { type: mapPackage.value.cover.type }));
       coverUrlRef.current = url;
@@ -289,6 +293,7 @@ export function useViewerFileSource({
     audioDataRef,
     beginSourceRequest,
     clearSource,
+    coverRef,
     coverUrl,
     loadFiles,
     isSourceRequestCurrent,

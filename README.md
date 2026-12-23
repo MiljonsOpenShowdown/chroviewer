@@ -6,16 +6,18 @@
 
 > [!CAUTION]
 > While this ChroViewer fork have the option for utilizing AI models for presenting gameplay, **no AI models are included** within this fork.
-  
+
 > [!WARNING]
 > Neither MOS, the org, nor staff-team, will provide any support/guidance in how to use this fork.  
 > This fork is made and maintained solely for MOS use-cases, nothing else.
 
 "MOSViewer", refering to this fork, is modified version of the [ChroViewer-project](https://github.com/Umbranoxio/chroviewer) by Umbranox, based on this [chroviewer](https://github.com/ServerBP/chroviewer)-fork.
 
+A lot of inspiration was also taken from [BeatLeader's Replayer](https://github.com/BeatLeader/BeatLeader-Replayer), to adapt the viewer to be closer to the in-game experience with world smoke, particles etc.
+
 Outside of utilizing the Replay-streaming components from Luna's ChroViewer, we've additionally added multiple "Clean" environments, changed sabers etc.
 
-"MOSViewer" also contains a version of ChroViewer, completely stripped down to what's needed for tournaments: *Just* the gameplay, none of the clutter.
+"MOSViewer" also contains a version of ChroViewer, completely stripped down to what's needed for tournaments: _Just_ the gameplay, none of the clutter.
 
 To use that version, use the `/overlay`-path. It accepts the same parameters as the default path.
 Due to this being a "stripped" variant of the viewer, no UI exists.

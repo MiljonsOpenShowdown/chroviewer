@@ -203,7 +203,7 @@ export function rebuildEnvironmentLightEventCache(
       }
     }
     for (const light of environment.directionalLights) {
-      for (const input of light.inputs) registerBinding(input.binding);
+      for (const { binding } of light.inputs) if (binding !== undefined) registerBinding(binding);
     }
   }
 

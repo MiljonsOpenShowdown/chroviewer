@@ -1,3 +1,6 @@
+import { gameStagePack } from '../game-stage/stage-packs';
+import type { RendererLook } from '../look';
+
 export interface EnvironmentCatalogEntry {
   id: string;
   title: string;
@@ -45,6 +48,8 @@ export const environmentCatalog: readonly EnvironmentCatalogEntry[] = [
 
 const environmentIds = new Set(environmentCatalog.map(({ id }) => id));
 
-export function resolveEnvironmentId(id: string) {
-  return environmentIds.has(id) ? id : 'DefaultEnvironment';
+/** The game look has a stage of its own for more environments (stage-packs.ts). */
+export function resolveEnvironmentId(id: string, look: RendererLook = 'classic') {
+  if (environmentIds.has(id) || (look === 'game' && gameStagePack(id) !== undefined)) return id;
+  return 'DefaultEnvironment';
 }

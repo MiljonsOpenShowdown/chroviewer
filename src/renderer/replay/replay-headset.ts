@@ -5,6 +5,8 @@ import { z } from 'zod';
 
 import type { Rgb } from '../../core/colors';
 import type { FogUniforms } from '../bloomfog/pipeline';
+import { createGameHeadsetMaterial } from '../game-objects/object-materials';
+import type { RendererLook } from '../look';
 import { createEnvironmentLitMaterial } from '../materials/environment-surface-materials';
 import { shaderUniformValue, type MaterialTexture } from '../materials/shared';
 
@@ -72,6 +74,8 @@ const HEADSET_SURFACES = new Map<string, ReplaySurface>(
     },
   }),
 );
+
+const GAME_HEADSET_COLOR: Rgb = [0.85, 0.85, 0.85];
 
 // How much of a player's tint each headset material takes (see ReplayHeadset.setTint)
 const tintScales = new Map(Object.entries({ Gray_Plastic: 1, Headset_M: 0.75, L: 1 }));
@@ -194,6 +198,7 @@ export class ReplayHeadset {
     private readonly fog: FogUniforms,
     private readonly directionalLights: ReplayDirectionalLights,
     private readonly refreshMirrorMaterials: () => void,
+    private readonly look: RendererLook = 'classic',
   ) {}
 
   async load() {
@@ -211,12 +216,16 @@ export class ReplayHeadset {
     const materials = new Map<string, ShaderMaterial>();
     const fog = this.fog;
     const directionalLights = this.directionalLights;
+    const { look } = this;
     function materialFor(source: Material) {
       sourceMaterials.add(source);
       const existing = materials.get(source.name);
       if (existing !== undefined) return existing;
       const surface = HEADSET_SURFACES.get(source.name) ?? DEFAULT_HEADSET_SURFACE;
-      const material = createReplaySurfaceMaterial(fog, directionalLights, surface);
+      const material =
+        look === 'game'
+          ? createGameHeadsetMaterial(GAME_HEADSET_COLOR)
+          : createReplaySurfaceMaterial(fog, directionalLights, surface);
       material.name = source.name;
       materials.set(source.name, material);
       return material;
@@ -256,8 +265,9 @@ export class ReplayHeadset {
       const surface = HEADSET_SURFACES.get(material.name) ?? DEFAULT_HEADSET_SURFACE;
       // Gray_Plastic is most of the visible body; foam, lens and strap stay dark
       const scale = tint === null ? undefined : tintScales.get(material.name);
-      const color: Rgb =
+      const classicColor: Rgb =
         tint === null || scale === undefined ? surface.color : [tint[0] * scale, tint[1] * scale, tint[2] * scale];
+      const color = this.look === 'game' ? (tint ?? GAME_HEADSET_COLOR) : classicColor;
       shaderUniformValue(material, '_Color')
         ?.setRGB(...color)
         .convertSRGBToLinear();

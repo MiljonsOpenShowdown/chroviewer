@@ -1,6 +1,6 @@
 import { describe, expect, test, vi } from 'vite-plus/test';
 
-import { createAudioClock, createClock, oggVorbisDuration } from './song-clock';
+import { createAudioClock, createClock, createSilentClock, oggVorbisDuration } from './song-clock';
 
 /** An Ogg page with one segment of `body`, at `granule`. */
 function oggPage(granule: bigint, body: number[]) {
@@ -186,6 +186,25 @@ function fakeAudioContext() {
   };
   return { context, edges, gains, filters, sources };
 }
+
+test('gives one song audio object per clock, read on demand, and none when silent', async () => {
+  const { context } = fakeAudioContext();
+  const getChannelData = vi.fn(() => new Float32Array(4));
+  const result = await createAudioClock({
+    audioData: new ArrayBuffer(8),
+    songBpm: 120,
+    context: {
+      ...context,
+      decodeAudioData: async () => ({ duration: 120, sampleRate: 44_100, getChannelData }),
+    } as unknown as AudioContext,
+  });
+  const clock = result.unwrap();
+  expect(getChannelData).not.toHaveBeenCalled();
+  const audio = clock.songAudio();
+  expect(audio?.rate).toBe(44_100);
+  expect(clock.songAudio()).toBe(audio);
+  expect(createSilentClock(120, 120).songAudio()).toBeNull();
+});
 
 describe('song effects', () => {
   test('route the song through the effects gain and low-pass and ramp both without jumps', async () => {

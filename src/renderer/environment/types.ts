@@ -1,5 +1,18 @@
 import type { EnvironmentColorScheme } from '../../core/colors';
 import type { FogParams } from '../fog-math';
+import type { GameMotionData } from '../game-stage/game-motion';
+import type { GameMaterialData } from '../game-stage/material-entry';
+import type { MotionPresetsData } from '../game-stage/motion-presets';
+import type { GameParticleSystemData } from '../game-stage/particles-data';
+import type { SdfPointData } from '../game-stage/sdf-points';
+import type { StageLightData, StageLightsData } from '../game-stage/stage-lights';
+import type {
+  ColorArrayLightsData,
+  MaterialSwitchFxData,
+  MaterialVectorFxData,
+  RendererSwitchData,
+  TextureSwitchData,
+} from '../game-stage/stage-switches';
 import type { AnimationCurveData } from './animation-curve';
 
 export type MaterialFamily =
@@ -26,6 +39,8 @@ export interface EnvironmentMaterialData {
   floats: Record<string, number>;
   textures?: Record<string, EnvironmentTextureData>;
   keywords: string[];
+  /** Game look: the material as its game stage pack stores it. tubeBox marks the box of a light tube. */
+  game?: GameMaterialData & { tubeBox: boolean };
 }
 
 export interface EnvironmentTextureData {
@@ -42,6 +57,8 @@ export interface EnvironmentMeshData {
   colors?: number[];
   indices: number[];
   groups?: { start: number; count: number; materialIndex: number }[];
+  /** Game look: the geometry comes ready made with the game stage and is shared between views. */
+  shared?: boolean;
 }
 
 export const particleEmitterTypeProperty = 'shapeType';
@@ -117,6 +134,8 @@ export interface GameObjectIntSwitchData {
     GameObjects: ObjectReference[];
   }[];
   DefaultValue: number;
+  /** Game look: an event value of -1 changes nothing. */
+  IgnoreOnFail?: boolean;
   enabled: boolean;
 }
 
@@ -162,6 +181,10 @@ export interface BloomFogControllerData {
   BoxLight: ObjectReference | null;
   SpriteLight: ObjectReference | null;
   BlendMode?: 'add' | 'max';
+  /** Game look: gamma rgb and alpha of a light that no event drives. */
+  StaticColor?: [number, number, number, number];
+  /** Game look only. */
+  StageLight?: StageLightData;
   enabled: boolean;
 }
 
@@ -249,6 +272,9 @@ export interface LightRotationData {
 export interface TrackLaneRingData {
   PositionOffset: [number, number, number];
   PositionZ: number;
+  /** What Chroma's environment enhancements changed. */
+  MovedByChroma?: boolean;
+  TurnedByChroma?: boolean;
   enabled: boolean;
 }
 
@@ -256,6 +282,8 @@ export interface TrackLaneRingsManagerData {
   Rings: ObjectReference[];
   RingPositionStep: number;
   SpawnAsChildren: number;
+  /** Game look: the seed of the random turns. */
+  RandomId?: number;
   enabled: boolean;
 }
 
@@ -301,6 +329,10 @@ export interface GroupEffectManagerData {
 }
 
 export interface LightColorGroupEffectData {
+  /** Game look: WhiteColorOrAlphaGroupEffect, takes the place of the scheme's two light colors. */
+  Color?: [number, number, number];
+  /** Game look: the elements that a basic event drives while the map has no events for their group. */
+  SwitchedIDs?: number[];
   ID: number;
   Count: number;
   lightEntries: ObjectReference[];
@@ -362,6 +394,12 @@ export interface BackgroundGradientControllerData {
   MaxIntensity: number;
   MultiplyColorByAlpha: number;
   MixType: number;
+  /** Game look: all the lights that mix the tint, in place of ID and LightIntensity. */
+  LightIntensityData?: ObjectReference[];
+  /** Game look only. */
+  StageLight?: StageLightData;
+  /** Game look: how far the tint goes to the grey of its highest channel. */
+  Grayscale?: number;
   TintColor: [number, number, number, number];
   Elements: {
     color: [number, number, number, number];
@@ -385,13 +423,33 @@ export interface BackgroundGradientData {
 export interface GroupLightControllerData {
   ID: number;
   Intensity?: number;
+  /** Game look only. */
+  StageLight?: StageLightData;
   enabled: boolean;
 }
+
+/** A light of a light group event box: the group and the element in it. */
+export interface GroupLightReference {
+  Group: number;
+  ID: number;
+}
+
+export interface LightIntensityControllerData extends GroupLightControllerData {
+  GroupLight?: GroupLightReference;
+}
+
+/** What switches an object of a game look stage on and off: an event value or the color boost. */
+export type StageGateData =
+  | { EventType: number; Values: number[]; DefaultValue: number; IgnoreOnFail: boolean }
+  | { ActivateOnBoost: boolean };
 
 export interface DirectionalLightData {
   Color: [number, number, number, number];
   Intensity: number;
   Radius: number;
+  /** Game look: what switches the light, and its place among the lights of the stage. */
+  Gates?: StageGateData[];
+  Order?: number;
   enabled: boolean;
 }
 
@@ -404,6 +462,8 @@ export interface DirectionalLightsControllerData {
   Light: ObjectReference;
   SetIntensityOnly: number;
   DefaultColor: [number, number, number, number];
+  /** Game look only. */
+  StageLight?: StageLightData;
   enabled: boolean;
 }
 
@@ -414,6 +474,10 @@ export interface MaterialLightsControllerData {
   MultiplyColorByAlpha: number;
   MixType: number;
   MeshRenderer: ObjectReference | null;
+  /** Game look only. */
+  StageLight?: StageLightData;
+  /** Game look: scales the mixed color, after MaxIntensity. */
+  LightMultiplier?: number;
   SetAlphaOnly: number;
   AlphaIntoColor: number;
   SetColorOnly: number;
@@ -442,6 +506,8 @@ export interface InstancedMaterialLightControllerData extends GroupLightControll
   SetColorOnly: number;
   MultiplyColorByAlpha: number;
   SaturateIntensity: number;
+  InverseAlpha?: number;
+  HideOnZeroAlpha?: number;
 }
 
 export interface SpriteLightControllerData extends GroupLightControllerData {
@@ -460,6 +526,8 @@ export interface MaterialPropertyBlockColorSetterData {
   Controller: ObjectReference;
   Property: string;
   MultiplyWithAlpha: number;
+  /** Game look: a second property that takes the alpha. */
+  AlphaProperty?: string;
   enabled: boolean;
 }
 
@@ -470,7 +538,7 @@ export interface MaterialPropertyBlockControllerData {
 
 export interface MaterialPropertyBlockFloatSetterData {
   Controller: ObjectReference;
-  Values: Record<string, number>;
+  Values: Record<string, number | number[]>;
   enabled: boolean;
 }
 
@@ -494,6 +562,8 @@ export interface MpbFxData {
   PropertyName: string;
   ValueBounds: [number, number];
   GranularityMultiplier: number;
+  /** Game look: steps of the value, and how far each one moves the property. */
+  Step?: [number, number];
   enabled: boolean;
 }
 
@@ -503,6 +573,8 @@ export interface MpbArrayFxData extends Omit<MpbFxData, 'MpbController'> {
 
 export interface LocalScaleFxData {
   TargetTransforms: ObjectReference[];
+  /** Game look: the scale at 1, where it is not the scale at rest. */
+  Base?: [number, number, number];
   ValueBounds: [number, number];
   enabled: boolean;
 }
@@ -549,6 +621,8 @@ export interface EnvironmentObjectData {
   parent: number;
   active: boolean;
   customEnvironmentOnly?: boolean;
+  /** Game look: only shown with a map that Chroma runs on. */
+  chromaOnly?: boolean;
   chromaGenerated?: boolean;
   layer?: number;
   position: [number, number, number];
@@ -557,6 +631,18 @@ export interface EnvironmentObjectData {
   mesh?: string;
   materials?: (string | null)[];
   rendererEnabled?: boolean;
+  /** Game look: also (or, without keep, only) drawn into the bloom fog. */
+  fogPass?: {
+    execution: 'beforeBlur' | 'afterBlur';
+    material?: string;
+    keep: boolean;
+    /** Drawn instanced: only these per renderer values reach the fog, the others are the material's. */
+    properties?: string[];
+    /** Of these, the numbers that the renderer never sets: the game hands over 0, not the material's value. */
+    zeros?: string[];
+    /** Its place among all fog passes: nothing tests the depth there, so the last one covers the others. */
+    order: number;
+  };
   components?: {
     ChromaIDMarker?: { ChromaID: string; enabled: boolean }[];
     ParametricBloomFogLightController?: BloomFogControllerData[];
@@ -570,6 +656,7 @@ export interface EnvironmentObjectData {
     LightRotationEffect?: LightRotationEffectData[];
     LightRotation?: LightRotationData[];
     LightPairRotation?: LightPairRotationData[];
+    GameMotion?: GameMotionData[];
     TrackLaneRing?: TrackLaneRingData[];
     TrackLaneRingsManager?: TrackLaneRingsManagerData[];
     TrackLaneRingsRotation?: TrackLaneRingsRotationData[];
@@ -587,7 +674,7 @@ export interface EnvironmentObjectData {
     MaterialLightController?: MaterialLightControllerData[];
     InstancedMaterialLightController?: InstancedMaterialLightControllerData[];
     SpriteLightController?: SpriteLightControllerData[];
-    LightIntensityController?: GroupLightControllerData[];
+    LightIntensityController?: LightIntensityControllerData[];
     DirectionalLight?: DirectionalLightData[];
     DirectionalLightsController?: DirectionalLightsControllerData[];
     MaterialLightsController?: MaterialLightsControllerData[];
@@ -615,7 +702,161 @@ export interface EnvironmentObjectData {
     MeshCollider?: MeshColliderData[];
     LightReflection?: LightReflectionData[];
     PlanarReflection?: object[];
+    FireEffect?: FireEffectData[];
+    ParticleSystem?: GameParticleSystemData[];
+    RendererSwitch?: RendererSwitchData[];
+    TextureSwitch?: TextureSwitchData[];
+    ColorArrayLights?: ColorArrayLightsData[];
+    MaterialSwitchFx?: MaterialSwitchFxData[];
+    MaterialVectorFx?: MaterialVectorFxData[];
+    SdfPoint?: SdfPointData[];
+    SpectrumRow?: SpectrumRowData[];
+    SpectrumTransform?: SpectrumTransformData[];
+    SpectrumMultiplierFx?: SpectrumMultiplierFxData[];
+    StageCollider?: StageColliderData[];
+    TubeCollision?: TubeCollisionData[];
   };
+}
+
+/** Game look: what the colliding tube lights of a stage can hit. */
+export interface StageColliderData {
+  Shape: 'box' | 'sphere' | 'capsule' | 'mesh';
+  Layer: number;
+  Center: [number, number, number];
+  Size: [number, number, number];
+  Radius: number;
+  Height: number;
+  /** The axis of a capsule. */
+  Direction: number;
+  /** A key of colliderMeshes. */
+  Mesh?: string;
+  /** Above 0 the lights that reflect go on from here. */
+  Gate?: number;
+}
+
+export interface StageColliderMeshData {
+  verts: number[];
+  tris: number[];
+}
+
+export interface TubeCollisionLightData {
+  Light: ObjectReference;
+  HitPoint?: {
+    Object: ObjectReference;
+    Transform: ObjectReference;
+    Light?: ObjectReference;
+    /** The intensity of the light at the hit point, by the part of the length that is left. */
+    Curve: AnimationCurveData;
+  };
+}
+
+/** Game look: a tube light that ends at the first collider above its object, and its reflections. */
+export interface TubeCollisionData {
+  LayerMask: number;
+  /** Its height scales the length of the light. */
+  ScaleTransform?: ObjectReference;
+  /** The light, then its reflections. */
+  Lights: TubeCollisionLightData[];
+}
+
+/** Game look: a flame that the events of one light of a light group start and stop. */
+export interface FireEffectData {
+  GroupLight: GroupLightReference;
+  /** The light id that takes the color of the fire. */
+  LightId?: number;
+  Burst: boolean;
+  FadeInDuration: number;
+  FadeOutDuration: number;
+  SustainDuration: number;
+  FlipbookCurve: AnimationCurveData;
+  BloomCurve: AnimationCurveData;
+  BloomIntensityMultiplier: number;
+  Color: [number, number, number, number];
+  PointLightColor: [number, number, number, number];
+  UseEmissionColor: boolean;
+  Flipbooks: { obj: number }[];
+  Blooms: { obj: number }[];
+  Fixtures: { obj: number }[];
+}
+
+/** Game look: a material float that follows one band of the song's spectrum. */
+export interface SpectrumRowData {
+  MpbController: ObjectReference;
+  Band: number;
+  Property: string;
+  /** Without a curve the property is the band itself. */
+  Curve?: AnimationCurveData;
+  Multiplier: { value: number };
+}
+
+/** Game look: an object that one band of the song's spectrum moves. */
+export interface SpectrumTransformData {
+  Band: number;
+  Axis: 'x' | 'y' | 'z';
+  Min: number;
+  Max: number;
+}
+
+/** Game look: an effect that sets the multiplier of the spectrum rows of its object. */
+export interface SpectrumMultiplierFxData {
+  Rows: SpectrumRowData[];
+}
+
+/** Ambient systems from world-particles.json, see scripts/environments/extract-world-particles.py. */
+export interface EnvironmentWorldParticleData {
+  name: string;
+  chromaId: string;
+  position: [number, number, number];
+  rotation: [number, number, number, number];
+  scale: [number, number, number];
+  render: 'billboard' | 'cube';
+  count: number;
+  /** Seconds between two births of the same particle, 0 for a particle that never dies. */
+  cycle: number;
+  lifetime: [number, number];
+  speed: [number, number];
+  size: [number, number];
+  startRotation: [number, number];
+  angularVelocity: [number, number];
+  shape: {
+    type: 'sphere' | 'hemisphere' | 'box' | 'circle';
+    position: [number, number, number];
+    /** Euler degrees in YXZ order. */
+    rotation: [number, number, number];
+    scale: [number, number, number];
+    radius: number;
+    radiusThickness: number;
+    arc: number;
+  };
+  randomDirection: boolean;
+  acceleration: [number, number, number];
+  /** [life fraction, x, y, z] displacement over life. */
+  offsetKeys?: [number, number, number, number][];
+  color: [[number, number, number, number], [number, number, number, number]];
+  alphaKeys: [number, number][];
+  tiles: [number, number];
+  /** First texture sheet frame, random in this range. */
+  frame?: [number, number];
+  fps: number;
+  texture: string;
+  alphaChannelRed: boolean;
+  squareAlpha: boolean;
+  whiteBoost: boolean;
+  alphaMultiplier: number;
+  brightness: number;
+  /** Colour is multiplied by the bloom fog behind the pixel. */
+  fogColor: boolean;
+  alphaBlend: boolean;
+  bloomAlpha: boolean;
+  fogEnabled: boolean;
+  heightFogEnabled: boolean;
+  fogStartOffset: number;
+  fogScale: number;
+  /** Largest billboard as a fraction of the viewport, 0 for no limit. */
+  maxParticleSize: number;
+  sortingOrder: number;
+  /** The game keeps the emitter on the player camera. */
+  followCamera: boolean;
 }
 
 export interface EnvironmentData {
@@ -636,13 +877,28 @@ export interface EnvironmentData {
       intensity: number;
       probeIntensity: number;
       mixType: number;
+      /** Lights of one group share a total brightness limit. */
+      normalized?: { group: number; weight: number; maxTotalIntensity: number };
       inputs: {
         lightId: number;
+        groupLight?: GroupLightReference;
+        /** Game look: the id in the stage, `lightId` is an event type. */
+        stageLightId?: number;
+        /** Its place among the lights of that id. */
+        stageLightSlot?: number;
+        invertColorScheme?: boolean;
         intensity: number;
         probeHighlightsIntensityMultiplier: number;
       }[];
     }[];
   };
   particleSystems?: EnvironmentParticleSystemData[];
+  worldParticles?: EnvironmentWorldParticleData[];
+  /** Game look only. */
+  stageLights?: StageLightsData;
+  /** Game look only. */
+  colliderMeshes?: Record<string, StageColliderMeshData>;
+  /** Game look only. */
+  motionPresets?: MotionPresetsData;
   objects: EnvironmentObjectData[];
 }

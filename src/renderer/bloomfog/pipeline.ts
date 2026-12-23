@@ -23,15 +23,18 @@ import {
   Vector2,
   Vector4,
   ZeroFactor,
-  type PerspectiveCamera,
+  PerspectiveCamera,
   type Texture,
   type WebGLRenderer,
   WebGLRenderTarget,
   type IUniform,
 } from 'three';
 
+import { useGameBloomFormat } from '../bloom-format';
 import type { EnvironmentBackgroundGradient } from '../environment/environment-runtime';
 import { GAME_FOG_PARAMS, type FogParams } from '../fog-math';
+import type { RendererLook } from '../look';
+import { FOG_AFTER_BLUR_LAYER, FOG_BEFORE_BLUR_LAYER } from '../mirror/planar-mirror';
 import {
   BLOOMFOG_DOWNSAMPLE_FRAG,
   BLOOMFOG_FINAL_UPSAMPLE_FRAG,
@@ -49,10 +52,21 @@ import {
   bloomfogPyramidLayout,
   bloomfogUpsampleWeights,
 } from './blur-math';
+import { GameFrame, type GameFrameUniforms } from './game-frame';
+import { GAME_FOG_FOV, GAME_LINE_WIDTH, gameFogUpsampleWeights, gameLineMask } from './game-math';
+import {
+  GAME_CAPTURE_FRAG,
+  GAME_CAPTURE_VERT,
+  GAME_FOG_DOWNSAMPLE_FRAG,
+  GAME_FOG_FINAL_UPSAMPLE_FRAG,
+  GAME_FOG_UPSAMPLE_FRAG,
+  GAME_SKY_GRADIENT_FRAG,
+} from './game-shaders';
 import { createLightQuadScratch, writeLightQuad, type LightSegment, type Mat16 } from './light-quads';
 import { uint32PrefixEqual } from './output-cache';
 
-export interface FogUniforms {
+/** The game look adds its per view values, so every material that spreads these gets them. */
+export interface FogUniforms extends Partial<GameFrameUniforms> {
   _BloomPrePassTexture: { value: Texture };
   _CustomFogTextureToScreenRatio: { value: Vector2 };
   _CustomFogOffset: { value: number };
@@ -176,7 +190,10 @@ function uploadQuadAttribute(attribute: BufferAttribute, array: Float32Array, qu
 
 export class BloomfogPipeline {
   readonly fogUniforms: FogUniforms;
+  /** Per view values of the game look; null in the classic look. */
+  readonly gameFrame: GameFrame | null;
 
+  private hasGameFormat = false;
   private readonly raw: WebGLRenderTarget;
   private readonly downs: WebGLRenderTarget[];
   private readonly ups: WebGLRenderTarget[];
@@ -188,11 +205,11 @@ export class BloomfogPipeline {
   private readonly fsMesh: Mesh;
   private readonly captureMesh: Mesh;
   private readonly quadGeometry = new BufferGeometry();
-  private alphaMask: Texture = buildAlphaMask();
-  private readonly captureUniforms = {
-    _BloomfogAlphaMask: { value: this.alphaMask },
-    _CaptureFalloff: { value: GAME_FOG_PARAMS.attenuation },
-    _CaptureOffset: { value: GAME_FOG_PARAMS.offset },
+  private alphaMask: Texture;
+  private readonly captureUniforms: {
+    _BloomfogAlphaMask: IUniform<Texture>;
+    _CaptureFalloff: IUniform<number>;
+    _CaptureOffset: IUniform<number>;
   };
 
   private quadCapacity = INITIAL_QUAD_CAPACITY;
@@ -206,6 +223,7 @@ export class BloomfogPipeline {
   private readonly upsampleMaterial: ShaderMaterial;
   private readonly finalUpsampleMaterial: ShaderMaterial;
   private readonly gradientMaterial: ShaderMaterial;
+  private gradient: EnvironmentBackgroundGradient | null = null;
   private gradientTexture: DataTexture | null = null;
   private readonly gradientUniforms = {
     _GradientTex: { value: this.gradientTexture },
@@ -223,6 +241,7 @@ export class BloomfogPipeline {
   private readonly finalUpsampleUniforms: BloomfogSampleUniforms & {
     _GlobalIntensityTex: IUniform<Texture>;
     _AutoExposureLimit: IUniform<number>;
+    _LegacyAutoExposure: IUniform<number>;
   };
 
   private readonly clearColorTmp = new Color();
@@ -235,9 +254,32 @@ export class BloomfogPipeline {
   private cachedAutoExposureLimit = Number.NaN;
   private disposed = false;
   private captureSize: number;
+  // Game look: the reflection has its own, smaller fog at half the size
+  private reflection: BloomfogPipeline | null = null;
+  private fogScene: Scene | null = null;
+  private readonly fogObjectCamera: PerspectiveCamera | null;
+  private readonly black: DataTexture | null;
 
-  constructor(captureSize = BLOOMFOG_CAPTURE_SIZE) {
+  constructor(
+    captureSize = BLOOMFOG_CAPTURE_SIZE,
+    private readonly look: RendererLook = 'classic',
+    private readonly main?: BloomfogPipeline,
+  ) {
+    const game = look === 'game';
     this.captureSize = captureSize;
+    this.alphaMask = game ? gameLineMask() : buildAlphaMask();
+    this.captureUniforms = {
+      _BloomfogAlphaMask: { value: this.alphaMask },
+      _CaptureFalloff: { value: GAME_FOG_PARAMS.attenuation },
+      _CaptureOffset: { value: GAME_FOG_PARAMS.offset },
+    };
+    this.fogObjectCamera = game ? new PerspectiveCamera() : null;
+    if (this.fogObjectCamera !== null) {
+      this.fogObjectCamera.matrixAutoUpdate = false;
+      this.fogObjectCamera.matrixWorldAutoUpdate = false;
+    }
+    this.black = game ? new DataTexture(new Uint8Array(4), 1, 1, RGBAFormat) : null;
+    if (this.black !== null) this.black.needsUpdate = true;
     const layout = bloomfogPyramidLayout(captureSize);
     this.raw = renderTarget(captureSize, captureSize);
     this.downs = layout.levels.map(({ width, height }) => renderTarget(width, height));
@@ -264,34 +306,25 @@ export class BloomfogPipeline {
       _CombineDst: { value: 1 },
       _GlobalIntensityTex: { value: this.downs.at(-1)?.texture ?? this.raw.texture },
       _AutoExposureLimit: { value: GAME_FOG_PARAMS.autoExposureLimit },
+      _LegacyAutoExposure: { value: 0 },
     };
-    new TextureLoader().load(`${import.meta.env.BASE_URL}environments/textures/bloomfog-alpha-mask.png`, (texture) => {
-      if (this.disposed) {
-        texture.dispose();
-        return;
-      }
-      texture.minFilter = LinearFilter;
-      texture.magFilter = LinearFilter;
-      const previous = this.alphaMask;
-      this.alphaMask = texture;
-      this.captureUniforms._BloomfogAlphaMask.value = texture;
-      previous.dispose();
-      this.invalidate();
-    });
+    if (!game) this.loadAlphaMask();
 
-    this.fogUniforms = {
+    this.gameFrame = main?.gameFrame ?? (game ? new GameFrame() : null);
+    this.fogUniforms = main?.fogUniforms ?? {
       _BloomPrePassTexture: { value: this.prepass.texture },
       _CustomFogTextureToScreenRatio: { value: new Vector2(1, 1) },
       _CustomFogOffset: { value: GAME_FOG_PARAMS.offset },
       _CustomFogAttenuation: { value: GAME_FOG_PARAMS.attenuation },
       _CustomFogHeightFogStartY: { value: GAME_FOG_PARAMS.startY },
       _CustomFogHeightFogHeight: { value: GAME_FOG_PARAMS.height },
+      ...this.gameFrame?.uniforms,
     };
 
     const captureMaterial = (blendEquation: typeof AddEquation | typeof MaxEquation) =>
       new ShaderMaterial({
-        vertexShader: CAPTURE_VERT,
-        fragmentShader: CAPTURE_FRAG,
+        vertexShader: game ? GAME_CAPTURE_VERT : CAPTURE_VERT,
+        fragmentShader: game ? GAME_CAPTURE_FRAG : CAPTURE_FRAG,
         uniforms: this.captureUniforms,
         side: DoubleSide,
         depthTest: false,
@@ -307,12 +340,19 @@ export class BloomfogPipeline {
       });
     this.addCaptureMaterial = captureMaterial(AddEquation);
     this.maxCaptureMaterial = captureMaterial(MaxEquation);
-    this.downsampleMaterial = passMaterial(BLOOMFOG_DOWNSAMPLE_FRAG, this.downsampleUniforms);
-    this.upsampleMaterial = passMaterial(BLOOMFOG_UPSAMPLE_FRAG, this.upsampleUniforms);
-    this.finalUpsampleMaterial = passMaterial(BLOOMFOG_FINAL_UPSAMPLE_FRAG, this.finalUpsampleUniforms);
+    this.downsampleMaterial = passMaterial(
+      game ? GAME_FOG_DOWNSAMPLE_FRAG : BLOOMFOG_DOWNSAMPLE_FRAG,
+      this.downsampleUniforms,
+    );
+    this.upsampleMaterial = passMaterial(game ? GAME_FOG_UPSAMPLE_FRAG : BLOOMFOG_UPSAMPLE_FRAG, this.upsampleUniforms);
+    if (main !== undefined) this.upsampleMaterial.defines.BOX_UPSAMPLE = 1;
+    this.finalUpsampleMaterial = passMaterial(
+      game ? GAME_FOG_FINAL_UPSAMPLE_FRAG : BLOOMFOG_FINAL_UPSAMPLE_FRAG,
+      this.finalUpsampleUniforms,
+    );
     this.gradientMaterial = new ShaderMaterial({
       vertexShader: SKY_GRADIENT_VERT,
-      fragmentShader: SKY_GRADIENT_FRAG,
+      fragmentShader: game ? GAME_SKY_GRADIENT_FRAG : SKY_GRADIENT_FRAG,
       uniforms: this.gradientUniforms,
       depthTest: false,
       depthWrite: false,
@@ -335,6 +375,22 @@ export class BloomfogPipeline {
     this.passScene.add(this.fsMesh);
   }
 
+  private loadAlphaMask() {
+    new TextureLoader().load(`${import.meta.env.BASE_URL}environments/textures/bloomfog-alpha-mask.png`, (texture) => {
+      if (this.disposed) {
+        texture.dispose();
+        return;
+      }
+      texture.minFilter = LinearFilter;
+      texture.magFilter = LinearFilter;
+      const previous = this.alphaMask;
+      this.alphaMask = texture;
+      this.captureUniforms._BloomfogAlphaMask.value = texture;
+      previous.dispose();
+      this.invalidate();
+    });
+  }
+
   setCaptureSize(captureSize: number) {
     if (captureSize === this.captureSize) return;
     this.captureSize = captureSize;
@@ -345,6 +401,7 @@ export class BloomfogPipeline {
     while (this.ups.length > layout.levels.length) this.ups.pop()?.dispose();
     while (this.downs.length < layout.levels.length) this.downs.push(renderTarget(1, 1));
     while (this.ups.length < layout.levels.length) this.ups.push(renderTarget(1, 1));
+    this.hasGameFormat = false;
     layout.levels.forEach((level, index) => {
       this.downs[index]?.setSize(level.width, level.height);
       this.ups[index]?.setSize(level.width, level.height);
@@ -353,6 +410,7 @@ export class BloomfogPipeline {
     this.finalUpsampleUniforms._SampleScale.value = layout.sampleScale;
     this.finalUpsampleUniforms._GlobalIntensityTex.value = this.downs.at(-1)?.texture ?? this.raw.texture;
     this.invalidate();
+    this.reflection?.setCaptureSize(captureSize / 2);
   }
 
   private ensureCapacity(count: number) {
@@ -379,13 +437,14 @@ export class BloomfogPipeline {
           light,
           view,
           projection,
-          BLOOMFOG_LINE_WIDTH,
+          this.look === 'game' ? GAME_LINE_WIDTH : BLOOMFOG_LINE_WIDTH,
           pending.positions,
           pending.viewPositions,
           pending.colors,
           pending.uvs,
           quadCount,
           this.lightQuadScratch,
+          this.look,
         );
         if (written) quadCount++;
       }
@@ -461,6 +520,8 @@ export class BloomfogPipeline {
   }
 
   setBackgroundGradient(gradient: EnvironmentBackgroundGradient | null) {
+    this.gradient = gradient;
+    this.reflection?.setBackgroundGradient(gradient);
     this.gradientTexture?.dispose();
     this.gradientTexture = null;
     this.gradientUniforms._GradientTex.value = null;
@@ -480,11 +541,23 @@ export class BloomfogPipeline {
     this.invalidate();
   }
 
+  /** Game look: the gradient's live tint (linear). */
+  setGradientTint(tint: Color) {
+    const color = this.gradientUniforms._Color.value;
+    if (color.x !== tint.r || color.y !== tint.g || color.z !== tint.b) {
+      color.set(tint.r, tint.g, tint.b, color.w);
+      this.invalidate();
+    }
+    this.reflection?.setGradientTint(tint);
+  }
+
   setFogParams(params: FogParams) {
+    const legacyAutoExposure = params.legacyAutoExposure === true ? 1 : 0;
     const captureChanged =
       this.captureUniforms._CaptureOffset.value !== params.offset ||
       this.captureUniforms._CaptureFalloff.value !== params.attenuation ||
-      this.finalUpsampleUniforms._AutoExposureLimit.value !== params.autoExposureLimit;
+      this.finalUpsampleUniforms._AutoExposureLimit.value !== params.autoExposureLimit ||
+      this.finalUpsampleUniforms._LegacyAutoExposure.value !== legacyAutoExposure;
     this.fogUniforms._CustomFogOffset.value = params.offset;
     this.fogUniforms._CustomFogAttenuation.value = params.attenuation;
     this.fogUniforms._CustomFogHeightFogStartY.value = params.startY;
@@ -492,17 +565,79 @@ export class BloomfogPipeline {
     this.captureUniforms._CaptureOffset.value = params.offset;
     this.captureUniforms._CaptureFalloff.value = params.attenuation;
     this.finalUpsampleUniforms._AutoExposureLimit.value = params.autoExposureLimit;
+    this.finalUpsampleUniforms._LegacyAutoExposure.value = legacyAutoExposure;
     if (captureChanged) this.invalidate();
+    this.reflection?.setFogParams(params);
   }
 
   invalidate() {
     this.cachedRenderer = null;
+    this.reflection?.invalidate();
+  }
+
+  /**
+   * Game look: the scene whose objects on the two fog layers are also drawn into the fog, or null without any. Such
+   * objects can move freely, so the fog is then drawn every frame.
+   */
+  setFogScene(scene: Scene | null) {
+    this.fogScene = scene;
+    this.reflection?.setFogScene(scene);
+    this.invalidate();
+  }
+
+  /** The fog of the mirrored view. The game look has a smaller fog for it, so both stay cached. */
+  renderReflection(renderer: WebGLRenderer, camera: PerspectiveCamera, lights: readonly LightSegment[]) {
+    if (this.look === 'classic') {
+      this.render(renderer, camera, lights);
+      return;
+    }
+    if (this.reflection === null) {
+      this.reflection = new BloomfogPipeline(this.captureSize / 2, this.look, this);
+      this.reflection.setFogParams({
+        autoExposureLimit: this.finalUpsampleUniforms._AutoExposureLimit.value,
+        legacyAutoExposure: this.finalUpsampleUniforms._LegacyAutoExposure.value === 1,
+        offset: this.fogUniforms._CustomFogOffset.value,
+        attenuation: this.fogUniforms._CustomFogAttenuation.value,
+        startY: this.fogUniforms._CustomFogHeightFogStartY.value,
+        height: this.fogUniforms._CustomFogHeightFogHeight.value,
+      });
+      this.reflection.setBackgroundGradient(this.gradient);
+      this.reflection.setFogScene(this.fogScene);
+    }
+    this.reflection.render(renderer, camera, lights);
+  }
+
+  private renderFogObjects(
+    renderer: WebGLRenderer,
+    camera: PerspectiveCamera,
+    layer: number,
+    target: WebGLRenderTarget,
+  ) {
+    const fogCamera = this.fogObjectCamera;
+    if (this.fogScene === null || fogCamera === null || this.black === null) return;
+    const previousTarget = renderer.getRenderTarget();
+    const previousAutoClear = renderer.autoClear;
+    fogCamera.projectionMatrix.copy(this.captureProjection);
+    fogCamera.projectionMatrixInverse.copy(this.captureProjection).invert();
+    fogCamera.matrixWorld.copy(camera.matrixWorld);
+    fogCamera.matrixWorldInverse.copy(camera.matrixWorldInverse);
+    fogCamera.layers.set(layer);
+    // The fog texture may be the one that is drawn to, so its readers get black here, as in the game
+    this.fogUniforms._BloomPrePassTexture.value = this.black;
+    this.gameFrame?.beginPrepass(this.captureSize);
+    renderer.autoClear = false;
+    renderer.setRenderTarget(target);
+    renderer.render(this.fogScene, fogCamera);
+    renderer.autoClear = previousAutoClear;
+    renderer.setRenderTarget(previousTarget);
+    this.gameFrame?.endPrepass();
+    this.fogUniforms._BloomPrePassTexture.value = this.prepass.texture;
   }
 
   render(renderer: WebGLRenderer, camera: PerspectiveCamera, lights: readonly LightSegment[]) {
     const projection = this.captureProjection.copy(camera.projectionMatrix);
     const elements = projection.elements;
-    const tanHalf = Math.tan(BLOOMFOG_CAPTURE_FOV * 0.5 * (Math.PI / 180));
+    const tanHalf = Math.tan((this.look === 'game' ? GAME_FOG_FOV : BLOOMFOG_CAPTURE_FOV) * 0.5 * (Math.PI / 180));
     const ratioX = clamp01(1 / (tanHalf * elements[0]));
     const ratioY = clamp01(1 / (tanHalf * elements[5]));
     elements[0] *= ratioX;
@@ -510,6 +645,7 @@ export class BloomfogPipeline {
     elements[5] *= ratioY;
     elements[9] *= ratioY;
     this.fogUniforms._CustomFogTextureToScreenRatio.value.set(ratioX, ratioY);
+    this.fogUniforms._BloomPrePassTexture.value = this.prepass.texture;
     if (this.gradientTexture !== null) {
       this.gradientUniforms._InverseProjectionMatrix.value.copy(projection).invert();
       this.gradientUniforms._CameraToWorldMatrix.value.copy(camera.matrixWorld);
@@ -518,8 +654,12 @@ export class BloomfogPipeline {
     }
     const { quadCount, additiveQuadCount } = this.writeQuads(lights, camera.matrixWorldInverse.elements, elements);
 
-    if (this.outputMatches(renderer, quadCount, additiveQuadCount)) return;
-    if (quadCount === 0) {
+    if (this.fogScene === null && this.outputMatches(renderer, quadCount, additiveQuadCount)) return;
+    if (this.look === 'game' && !this.hasGameFormat) {
+      useGameBloomFormat(renderer, [this.raw, this.prepass], this.downs, this.ups);
+      this.hasGameFormat = true;
+    }
+    if (quadCount === 0 && this.fogScene === null) {
       this.clearPrepass(renderer);
       if (this.gradientTexture !== null) this.renderGradientPass(renderer);
       this.commitOutput(renderer, quadCount, additiveQuadCount);
@@ -540,6 +680,7 @@ export class BloomfogPipeline {
     renderer.clear(true, false, false);
     renderer.render(this.captureScene, this.passCamera);
     renderer.autoClear = previousAutoClear;
+    this.renderFogObjects(renderer, camera, FOG_BEFORE_BLUR_LAYER, this.raw);
 
     this.fsMesh.material = this.downsampleMaterial;
     let source = this.raw;
@@ -560,7 +701,10 @@ export class BloomfogPipeline {
       if (down === undefined) continue;
       const target = index === 0 ? this.prepass : this.ups[index];
       if (target === undefined) continue;
-      const weights = bloomfogUpsampleWeights(index, this.downs.length);
+      const weights =
+        this.look === 'game'
+          ? gameFogUpsampleWeights(index, this.downs.length)
+          : bloomfogUpsampleWeights(index, this.downs.length);
       const uniforms = index === 0 ? this.finalUpsampleUniforms : this.upsampleUniforms;
       uniforms._SourceTex.value = source.texture;
       uniforms._BloomTex.value = down.texture;
@@ -574,6 +718,7 @@ export class BloomfogPipeline {
     }
 
     if (this.gradientTexture !== null) this.renderGradientPass(renderer);
+    this.renderFogObjects(renderer, camera, FOG_AFTER_BLUR_LAYER, this.prepass);
 
     renderer.setRenderTarget(previousTarget);
     renderer.setClearColor(this.clearColorTmp, previousClearAlpha);
@@ -582,6 +727,9 @@ export class BloomfogPipeline {
 
   dispose() {
     this.disposed = true;
+    this.reflection?.dispose();
+    if (this.main === undefined) this.gameFrame?.dispose();
+    this.black?.dispose();
     this.raw.dispose();
     for (const target of [...this.downs, ...this.ups]) target.dispose();
     this.prepass.dispose();

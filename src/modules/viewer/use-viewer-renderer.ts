@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type RefObject } from 'react';
 
 import { useTranslations } from 'use-intl';
 
-import type { SongClock } from '../../core/clock/song-clock';
+import type { SongAudio, SongClock } from '../../core/clock/song-clock';
 import type { LightshowMode } from '../../core/lighting/basic-light';
 import { hitScoreVisualizerForSettings } from '../../core/replay/replay-display';
 import type { Replay } from '../../core/replay/types';
@@ -14,6 +14,7 @@ import type { MultiviewRendererHost, SharedViewerLifecycle } from '../../rendere
 import type { RenderPerformanceOptions } from '../../renderer/render-performance';
 import type { RendererLifecycle } from '../../renderer/renderer-lifecycle';
 import type { MultiviewTimeline } from '../multiview/multiview-timeline';
+import { useRendererLook } from './use-renderer-look';
 import type { ActiveSelection } from './viewer-types';
 
 export interface ViewerHandle {
@@ -30,6 +31,7 @@ interface ViewerRendererOptions {
   settingsRef: RefObject<ViewerSettings>;
   performance: RenderPerformanceOptions;
   skipInitialMenuEnvironment: boolean;
+  songAudio: (wanted: boolean) => SongAudio | null;
   setError: (message: string) => void;
   sharedRenderer?: { host: MultiviewRendererHost; id: string };
   sharedTimeline?: { timeline: MultiviewTimeline; id: string };
@@ -44,6 +46,7 @@ export function useViewerRenderer({
   settingsRef,
   performance,
   skipInitialMenuEnvironment,
+  songAudio,
   setError,
   sharedRenderer,
   sharedTimeline,
@@ -52,6 +55,7 @@ export function useViewerRenderer({
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const orthoOverlayRef = useRef<HTMLButtonElement>(null);
   const viewerRef = useRef<ViewerHandle | null>(null);
+  const look = useRendererLook();
   const performanceRef = useRef(performance);
   performanceRef.current = performance;
   const initialEnvironmentLoadedRef = useRef(false);
@@ -86,6 +90,7 @@ export function useViewerRenderer({
         finishInitialEnvironmentLoad,
         initialPerformance,
         () => orthoOverlayRef.current,
+        look,
       );
       const lifecycleControls =
         lifecycle ?? sharedRenderer?.host.register(sharedRenderer.id, view, initialPerformance, settings.renderScale);
@@ -99,10 +104,22 @@ export function useViewerRenderer({
       view.setReplayCameraSettings(settings);
       view.setReplaySaberSettings(settingsRef.current);
       view.setScreenDisplacementEffects(settingsRef.current.screenDisplacementEffects);
+      view.setShockwaves(settingsRef.current.shockwaves);
+      view.setCutEffects(settingsRef.current.cutEffects);
+      view.setNoteSpawnLight(settingsRef.current.noteSpawnLight);
+      view.setNoteDebris(settingsRef.current.noteDebris);
+      view.setWorldSmoke(settingsRef.current.worldSmoke);
+      view.setWorldParticles(settingsRef.current.worldParticles);
       view.setPreviewHitNotes(settingsRef.current.previewHitNotes);
       view.setPreviewHitLine(settingsRef.current.previewHitLine);
       view.setShowHitboxes(settingsRef.current.showHitboxes);
       view.setPreviewNotesLookAtPlayer(settingsRef.current.previewNotesLookAtPlayer);
+      if (look === 'game') {
+        view.setSongAudioSource(songAudio);
+        view.setGameStageErrorListener((message) => {
+          setError(`${t('errors.failedEnvironment')}: ${message}`);
+        });
+      }
       viewerRef.current = { view, lifecycle: lifecycleControls };
       setViewerReady(true);
       cleanup = () => {
@@ -125,6 +142,7 @@ export function useViewerRenderer({
             settingsRef.current.overrideEnvironment
               ? settingsRef.current.environmentOverrideId
               : 'BigMirrorEnvironment',
+            look,
           ),
         active?.data.chromaEnvironment,
       );
@@ -137,7 +155,11 @@ export function useViewerRenderer({
 
       const clock = clockRef.current;
       if (active === null || clock === null) return;
-      view.setMap(active.data, colorOverride(settingsRef.current, active.mapColorScheme, replayRef.current?.metadata));
+      view.setMap(
+        active.data,
+        colorOverride(settingsRef.current, active.mapColorScheme, replayRef.current?.metadata),
+        active.cover,
+      );
       view.setReplay(replayRef.current, hitScoreVisualizerForSettings(settingsRef.current, replayRef.current));
       view.setBeatSource(
         // Prefer the local high-resolution clock. Shared timeline samples are

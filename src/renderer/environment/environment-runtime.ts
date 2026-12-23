@@ -4,7 +4,14 @@ import type { ChromaEnvironmentData } from '../../core/chroma-environment';
 import type { Rgb } from '../../core/colors';
 import type { RingPositionConfig, RingRotationConfig } from '../../core/lighting/ring-motion';
 import type { LightSegment } from '../bloomfog/light-quads';
-import type { BloomFogControllerData, EnvironmentData } from './types';
+import type { EnvironmentFire } from '../game-stage/fire-effects';
+import type { GameMotion } from '../game-stage/game-motion';
+import type { MotionPresets } from '../game-stage/motion-presets';
+import type { GameParticles } from '../game-stage/particles-scene';
+import type { EnvironmentSpectrum } from '../game-stage/spectrum-effects';
+import type { StageLight } from '../game-stage/stage-lights';
+import type { EnvironmentColorArray } from '../game-stage/stage-switches';
+import type { BloomFogControllerData, EnvironmentData, GroupLightReference, StageGateData } from './types';
 
 export interface EnvironmentBackgroundGradient {
   ramp: Uint8Array;
@@ -12,6 +19,8 @@ export interface EnvironmentBackgroundGradient {
 }
 
 export interface LoadedEnvironment {
+  /** Game look: why the classic stage stands in for the game's own. */
+  gameStageError?: string;
   root: Group;
   lightSegments: EnvironmentLightSegment[];
   materialLights: EnvironmentMaterialLight[];
@@ -25,15 +34,31 @@ export interface LoadedEnvironment {
   eventSwitches: EnvironmentEventSwitch[];
   boostSwitches: EnvironmentBoostSwitch[];
   directionalLights: EnvironmentDirectionalLight[];
+  /** Game look only. */
+  fires?: EnvironmentFire[];
+  /** Game look only. */
+  colorArrays?: EnvironmentColorArray[];
+  /** Game look only. */
+  gameMotion?: GameMotion;
+  /** Game look only. */
+  motionPresets?: MotionPresets;
+  /** Game look only. */
+  spectrum?: EnvironmentSpectrum;
+  /** Game look only. */
+  particles?: GameParticles;
   bakedReflectionProbe?: EnvironmentBakedReflectionProbe;
   data: EnvironmentData;
   chromaEnvironment?: ChromaEnvironmentData;
+  /** Game look: the objects that are only there with Chroma. */
+  chromaOnlyNodes?: Object3D[];
   chromaTracks?: Map<string, Object3D[]>;
   chromaMaterialTracks?: Map<string, ShaderMaterial[]>;
   chromaFogTracks?: Set<string>;
   chromaTubeTracks?: Map<string, EnvironmentChromaTubeTarget[]>;
   applyChromaRemoval: (ids: readonly string[]) => void;
   enforceChromaRemoval: () => void;
+  setWorldSmokeVisible: (visible: boolean) => void;
+  setWorldParticlesVisible: (visible: boolean) => void;
   applyConstraints: () => boolean;
   syncInstancedMeshes: () => void;
   applyReflections: (segments: EnvironmentLightSegment[]) => void;
@@ -46,6 +71,8 @@ export interface EnvironmentBakedReflectionProbe {
   boxMin: Vector3;
   boxMax: Vector3;
   lightColors: Vector4[];
+  /** Game look: the colors of the light maps, driven by the same lights. */
+  lightmapColors?: Vector4[];
   lights: NonNullable<EnvironmentData['bakedReflectionProbe']>['lights'];
 }
 
@@ -63,7 +90,11 @@ export interface EnvironmentDirectionalLight {
   maxIntensity: number;
   multiplyColorByAlpha: boolean;
   mixType: number;
-  inputs: { binding: EnvironmentLightBinding; intensity: number }[];
+  /** Game look only. */
+  stage?: StageLight;
+  /** Game look: what switches the light. */
+  gates?: StageGateData[];
+  inputs: { binding?: EnvironmentLightBinding; groupLight?: GroupLightReference; intensity: number }[];
 }
 
 export interface EnvironmentGlsColorTarget {
@@ -77,6 +108,8 @@ export interface EnvironmentGlsColorTarget {
 }
 
 export interface EnvironmentGlsColorGroup {
+  color?: Rgb;
+  switchedIds?: number[];
   groupId: number;
   count: number;
   targets: EnvironmentGlsColorTarget[];
@@ -115,6 +148,8 @@ export interface EnvironmentGlsFxTarget {
 export interface EnvironmentEventSwitch {
   eventType: number;
   defaultValue: number;
+  /** Game look: the event values that switch it, the others change nothing. */
+  accepts?: (value: number) => boolean;
   apply: (value: number) => void;
 }
 
@@ -133,6 +168,8 @@ export interface EnvironmentLightBinding {
 
 export interface EnvironmentLightSegment extends LightSegment {
   bindings: EnvironmentLightBinding[];
+  /** Game look only. */
+  stage?: StageLight;
   node: Object3D;
   localStart: [number, number, number];
   localEnd: [number, number, number];
@@ -145,18 +182,22 @@ export interface EnvironmentLightSegment extends LightSegment {
 
 export interface EnvironmentMaterialLight {
   materials: ShaderMaterial[];
+  /** Game look only. */
+  stage?: StageLight;
   bindings: EnvironmentLightBinding[];
   intensityMultiplier: number;
   initialVisible?: boolean;
   combined?: {
-    inputs: { bindings: EnvironmentLightBinding[]; intensity: number }[];
+    inputs: { bindings: EnvironmentLightBinding[]; groupLight?: GroupLightReference; intensity: number }[];
     intensity: number;
     maxIntensity: number;
+    lightMultiplier?: number;
     multiplyColorByAlpha: boolean;
     mixType: number;
     setAlphaOnly: boolean;
     alphaIntoColor: boolean;
     setColorOnly: boolean;
+    grayscale?: number;
   };
   minimumAlpha?: number;
   applyAlpha?: (alpha: number) => void;
@@ -176,11 +217,19 @@ export interface EnvironmentRotation {
 }
 
 export interface EnvironmentRingGroup {
-  rings: { target: Object3D; positionOffset: [number, number, number] }[];
+  rings: {
+    target: Object3D;
+    positionOffset: [number, number, number];
+    initialPosition: number;
+    movedByChroma?: boolean;
+    turnedByChroma?: boolean;
+  }[];
   rotationEventType?: number;
   rotationConfig?: RingRotationConfig;
   initialRotations: number[];
   positionEventType?: number;
   positionConfig?: RingPositionConfig;
   seed: number;
+  /** Game look only. */
+  randomId?: number;
 }

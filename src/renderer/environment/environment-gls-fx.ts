@@ -1,5 +1,7 @@
 import { MathUtils, Vector3, type Group, type ShaderMaterial } from 'three';
 
+import type { SdfPointData } from '../game-stage/sdf-points';
+import { materialVectorTarget, type MaterialSwitchFxData } from '../game-stage/stage-switches';
 import { shaderNumberUniform, shaderUniformValue } from '../materials/shared';
 import { evaluateAnimationCurve } from './animation-curve';
 import {
@@ -15,6 +17,8 @@ export function buildEnvironmentGlsFxGroups(
   data: EnvironmentData,
   objectMaterials: ShaderMaterial[][],
   nodes: Group[],
+  materialSwitch?: (fx: MaterialSwitchFxData) => EnvironmentGlsFxTarget,
+  sdfRadius?: (fx: SdfPointData) => EnvironmentGlsFxTarget,
 ): EnvironmentGlsFxGroup[] {
   function materialFloatTarget(
     controllers: ObjectReference[],
@@ -60,7 +64,10 @@ export function buildEnvironmentGlsFxGroups(
         if (fx?.enabled !== true) return [];
         return [
           materialFloatTarget([fx.MpbController], fx.PropertyName, (value) =>
-            MathUtils.clamp(value * fx.GranularityMultiplier, fx.ValueBounds[0], fx.ValueBounds[1]),
+            fx.Step === undefined
+              ? MathUtils.clamp(value * fx.GranularityMultiplier, fx.ValueBounds[0], fx.ValueBounds[1])
+              : // Single precision like the game: 0.9 / 0.1 is 9 there
+                Math.floor(Math.fround(Math.fround(value) / Math.fround(fx.Step[0]))) * fx.Step[1],
           ),
         ];
       }
@@ -78,14 +85,16 @@ export function buildEnvironmentGlsFxGroups(
         if (fx?.enabled !== true) return [];
         const targets = fx.TargetTransforms.flatMap((entry) => {
           const target = nodes[entry.obj];
-          return target === undefined ? [] : [{ target, initialScale: target.scale.clone() }];
+          if (target === undefined) return [];
+          const base = fx.Base === undefined ? target.scale.clone() : new Vector3(...fx.Base);
+          return [{ target, initialScale: target.scale.clone(), base }];
         });
         return [
           {
             apply: (value) => {
               const clamped = MathUtils.clamp(value, fx.ValueBounds[0], fx.ValueBounds[1]);
-              for (const { target, initialScale } of targets) {
-                target.scale.copy(initialScale).multiplyScalar(clamped);
+              for (const { target, base } of targets) {
+                target.scale.copy(base).multiplyScalar(clamped);
                 target.updateMatrix();
               }
             },
@@ -169,6 +178,33 @@ export function buildEnvironmentGlsFxGroups(
             },
           },
         ];
+      }
+      case 'SpectrumMultiplierFx': {
+        const rows = (componentAt(data, reference.obj, 'SpectrumMultiplierFx', componentIndex)?.Rows ?? []).map(
+          ({ Multiplier }) => ({ multiplier: Multiplier, initial: Multiplier.value }),
+        );
+        return [
+          {
+            apply: (value) => {
+              for (const { multiplier } of rows) multiplier.value = value;
+            },
+            reset: () => {
+              for (const { multiplier, initial } of rows) multiplier.value = initial;
+            },
+          },
+        ];
+      }
+      case 'MaterialVectorFx': {
+        const fx = componentAt(data, reference.obj, 'MaterialVectorFx', componentIndex);
+        return fx === undefined ? [] : [materialVectorTarget(data, objectMaterials, fx)];
+      }
+      case 'MaterialSwitchFx': {
+        const fx = componentAt(data, reference.obj, 'MaterialSwitchFx', componentIndex);
+        return fx === undefined || materialSwitch === undefined ? [] : [materialSwitch(fx)];
+      }
+      case 'SdfPoint': {
+        const fx = componentAt(data, reference.obj, 'SdfPoint', componentIndex);
+        return fx === undefined || sdfRadius === undefined ? [] : [sdfRadius(fx)];
       }
       case 'CollectionFx': {
         const fx = componentAt(data, reference.obj, 'CollectionFx', componentIndex);

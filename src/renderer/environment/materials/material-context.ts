@@ -1,8 +1,10 @@
-import type { CubeTexture, Texture } from 'three';
+import type { CubeTexture, Texture, Vector4 } from 'three';
 
 import type { Rgb } from '../../../core/colors';
 import type { FogUniforms } from '../../bloomfog/pipeline';
+import type { GameStageResources } from '../../game-stage/material-entry';
 import type { DirectionalLightUniforms, MaterialFogSettings } from '../../materials/shared';
+import type { SceneDepth } from '../../post-bloom/scene-depth';
 import type { EnvironmentBakedReflectionProbe } from '../environment-runtime';
 import type { EnvironmentMaterialData } from '../types';
 
@@ -13,7 +15,10 @@ export interface EnvironmentMaterialContext {
   reflectionProbe?: CubeTexture;
   bakedReflectionProbe?: EnvironmentBakedReflectionProbe;
   songTime?: { value: number };
+  sceneDepth?: SceneDepth;
   textures?: ReadonlyMap<string, Texture>;
+  /** Game look: what the materials of its stage share. */
+  gameStage?: GameStageResources & { lightmapColors: Vector4[] };
 }
 
 export function materialColor(data: EnvironmentMaterialData): Rgb {

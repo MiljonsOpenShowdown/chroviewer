@@ -11,6 +11,7 @@ import {
   RGBAFormat,
   type Material,
   type Scene,
+  SRGBColorSpace,
   type Texture,
   Vector3,
   Vector4,
@@ -19,6 +20,7 @@ import {
 } from 'three';
 import { z } from 'zod';
 
+import { gameMirrorSize, type RendererLook } from '../look';
 import { MULTISAMPLE_DEPTH_STENCIL_RESOLVE_OPTIONS } from '../platform';
 import { mirrorTextureSize, type QualitySettings } from '../quality';
 import {
@@ -33,7 +35,11 @@ import { MirrorPassMaterial } from './mirror-pass-material';
 export const MAIN_ONLY_LAYER = 1;
 export const SCREEN_DISPLACEMENT_LAYER = 2;
 export const AFTER_SCREEN_DISPLACEMENT_LAYER = 3;
+// Game look: objects the environment also draws into the bloom fog, before or after its blur
+export const FOG_BEFORE_BLUR_LAYER = 4;
+export const FOG_AFTER_BLUR_LAYER = 5;
 
+const FOG_LAYERS = (1 << FOG_BEFORE_BLUR_LAYER) | (1 << FOG_AFTER_BLUR_LAYER);
 const MEDIUM_REFLECTION_LAYERS = 536885504;
 const HIGH_REFLECTION_LAYERS = 537952032;
 const meshSchema = z.custom<Mesh>((value) => value instanceof Mesh);
@@ -81,8 +87,9 @@ export class PlanarMirror {
     width: number,
     length: number,
     options: { resolution?: number; msaaSamples?: number } = {},
+    private readonly look: RendererLook = 'classic',
   ) {
-    const size = options.resolution ?? mirrorTextureSize(quality.mirrorQuality);
+    const size = options.resolution ?? (look === 'game' ? gameMirrorSize : mirrorTextureSize)(quality.mirrorQuality);
     const disabled = options.resolution === undefined ? quality.mirrorQuality === 'none' : size === 0;
     this.reflectionTexture = { value: this.black };
     this.setPerformance(disabled ? 0 : size, options.msaaSamples ?? (quality.mirrorQuality === 'high' ? 2 : 0));
@@ -109,10 +116,16 @@ export class PlanarMirror {
             depthBuffer: true,
             stencilBuffer: true,
             samples: nextSamples,
+            // 8 bit sRGB like the game look's scene target
+            ...(this.look === 'game' ? { colorSpace: SRGBColorSpace } : {}),
             ...MULTISAMPLE_DEPTH_STENCIL_RESOLVE_OPTIONS,
           });
     this.reflectionTexture.value = this.target?.texture ?? this.black;
     return true;
+  }
+
+  get resolution() {
+    return this.targetResolution;
   }
 
   updateMaterials(scene: Scene) {
@@ -127,7 +140,10 @@ export class PlanarMirror {
       if (metadata.success && metadata.data.mirrorExcluded === true) this.excludedObjects.add(mesh);
       const environmentLayer = metadata.success ? metadata.data.environmentLayer : undefined;
       if (environmentLayer !== undefined && (this.reflectionLayers & (1 << environmentLayer)) === 0) {
-        mesh.layers.set(MAIN_ONLY_LAYER);
+        const fogLayers = mesh.layers.mask & FOG_LAYERS;
+        // An object that only the fog draws stays out of the main view too
+        if (mesh.layers.mask !== fogLayers) mesh.layers.set(MAIN_ONLY_LAYER);
+        mesh.layers.mask |= fogLayers;
       }
       const materials = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
       for (const entry of materials) {
@@ -175,6 +191,9 @@ export class PlanarMirror {
     mirror.layers.disable(MAIN_ONLY_LAYER);
     mirror.layers.disable(SCREEN_DISPLACEMENT_LAYER);
 
+    // The game does not turn the culling around for the fog of the mirrored view
+    prepareReflection?.(renderer, mirror);
+
     for (const material of this.flippedMaterials) {
       material.side = material.side === FrontSide ? BackSide : FrontSide;
     }
@@ -188,7 +207,6 @@ export class PlanarMirror {
     try {
       renderer.setClearColor(0x000000, 0);
       renderer.setRenderTarget(this.target);
-      prepareReflection?.(renderer, mirror);
       obliqueProjection(
         camera.projectionMatrix,
         clipPlane,

@@ -231,6 +231,11 @@ describe('built-in AI matches the Python reference', () => {
     expect(chunks.reduce((sum, c) => sum + (c.events?.poseFrames.length ?? 0), 0)).toBe(frames.length);
     const noteEvents = chunks.reduce((sum, c) => sum + (c.events?.noteEvents.length ?? 0), 0);
     expect(noteEvents).toBe(golden.sim.results.filter((r) => r.eventType !== 4).length);
+    const cuts = chunks
+      .flatMap((c) => c.events?.noteEvents ?? [])
+      .map((e) => e as { eventType: number; cutNormal: { x: number; y: number; z: number } })
+      .filter((e) => e.eventType === 1);
+    for (const { cutNormal } of cuts) expect(Math.hypot(cutNormal.x, cutNormal.y, cutNormal.z)).toBeCloseTo(1, 5);
     expect(decoded.at(-1)?.body.case).toBe('end');
     expect(builder.summary.goodCuts).toBe(golden.sim.results.filter((r) => r.eventType === 0).length);
   });

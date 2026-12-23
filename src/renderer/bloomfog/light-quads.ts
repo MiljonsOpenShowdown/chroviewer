@@ -1,4 +1,6 @@
 // recreated for ChroViewer's fog-light projection
+import type { RendererLook } from '../look';
+
 export type Vec3 = readonly [number, number, number];
 export type Mat16 = readonly [
   number,
@@ -119,8 +121,10 @@ export function writeLightQuad(
   uvs: NumberBuffer,
   offset: number,
   scratch: LightQuadScratch,
+  look: RendererLook = 'classic',
 ) {
-  if (segment.alpha < 0.01) return false;
+  // The game look draws every lit line, however weak
+  if (segment.alpha < (look === 'game' ? 1e-6 : 0.01)) return false;
 
   mulPoint(view, segment.start, scratch.startView);
   mulPoint(view, segment.end, scratch.endView);
@@ -146,6 +150,8 @@ export function writeLightQuad(
   if (dirLength === 0) dirLength = 1e-6;
   dirX /= dirLength;
   dirY /= dirLength;
+  // A beam straight at the camera still draws its cap
+  if (look === 'game' && dirX === 0 && dirY === 0) dirX = 1;
 
   const aa = 1 / 64;
   endX += dirX * aa;
@@ -170,7 +176,8 @@ export function writeLightQuad(
   if (segment.limitAlpha) {
     intensity = Math.min(Math.max(intensity, segment.minAlpha ?? 0), segment.maxAlpha ?? 1);
   }
-  const finalAlpha = linearToGammaSpace(intensity);
+  const finalAlpha =
+    look === 'game' && intensity >= 1 ? 1.055 * intensity ** (1 / 2.4) - 0.055 : linearToGammaSpace(intensity);
 
   const swx = perpX * startWidth;
   const swy = perpY * startWidth;

@@ -64,13 +64,14 @@ export function lightSegment(
 ): EnvironmentLightSegment {
   const startY = -controller.Length * controller.Center;
   const endY = controller.Length * (1 - controller.Center);
+  const fixed = controller.StaticColor;
   const start = new Vector3(0, startY, 0).applyMatrix4(node.matrixWorld);
   const end = new Vector3(0, endY, 0).applyMatrix4(node.matrixWorld);
   return {
     start: [start.x, start.y, start.z],
     end: [end.x, end.y, end.z],
-    color: referencedColor(controller, data),
-    alpha: 1,
+    color: fixed === undefined ? referencedColor(controller, data) : [fixed[0], fixed[1], fixed[2]],
+    alpha: fixed?.[3] ?? 1,
     startWidth: controller.StartWidth,
     endWidth: controller.EndWidth,
     startAlpha: controller.StartAlpha,

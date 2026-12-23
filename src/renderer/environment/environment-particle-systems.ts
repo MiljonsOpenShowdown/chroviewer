@@ -125,7 +125,7 @@ void main() {
 }
 `;
 
-function alphaCurve(keys: readonly [number, number][]) {
+export function alphaCurve(keys: readonly [number, number][]) {
   const glslFloat = (value: number) => (Number.isInteger(value) ? `${value}.0` : `${value}`);
   const sorted = [...keys].sort((a, b) => a[0] - b[0]);
   const first = sorted[0];
@@ -179,7 +179,7 @@ void main() {
 `;
 }
 
-function random(index: number, salt: number) {
+export function random(index: number, salt: number) {
   const value = Math.sin((index + 1) * 12.9898 + salt * 78.233) * 43_758.5453;
   return value - Math.floor(value);
 }

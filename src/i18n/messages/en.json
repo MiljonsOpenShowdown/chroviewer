@@ -163,15 +163,21 @@
       "removeHitsoundFile": "Remove {file}"
     },
     "graphics": {
+      "cutEffects": "Cut effects",
       "high": "High",
       "lighting": "Lighting",
       "low": "Low",
       "medium": "Medium",
       "mirrors": "Mirrors",
+      "noteDebris": "Note debris",
+      "noteSpawnLight": "Note spawn light",
       "quality": "Quality",
       "renderScale": "Render scale",
       "screenDisplacement": "Screen displacement",
-      "staticLights": "Static lights"
+      "shockwaves": "Shockwaves",
+      "staticLights": "Static lights",
+      "worldParticles": "World particles",
+      "worldSmoke": "World smoke"
     },
     "saber": {
       "alignment": "Alignment",
@@ -374,8 +380,10 @@
       "failedMap": "Failed to load map",
       "failedQualityRebuild": "Failed to rebuild viewer quality",
       "failedSource": "Failed to load source",
+      "localMapOriginBlocked": "{origin} is not an allowed map zip origin (VITE_LOCAL_MAP_ORIGINS)",
       "missingInfo": "Drop an Info.dat together with its difficulty .dat files",
       "oneReplay": "Load one replay at a time",
+      "parentOriginBlocked": "{origin} is not an allowed embedding origin (VITE_PARENT_ORIGINS)",
       "replayDifficultyMismatch": "ScoreSaber replay difficulty does not match its score metadata",
       "replayMapMismatch": "ScoreSaber replay map hash does not match its score metadata",
       "replayMissingHash": "ScoreSaber replay is missing a custom map hash",

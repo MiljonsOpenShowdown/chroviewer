@@ -11,6 +11,7 @@ import {
 } from '../../core/clock/song-clock';
 import type { LightshowMode } from '../../core/lighting/basic-light';
 import type { ViewerSettings } from '../../core/viewer-settings';
+import { acquireSongSamples } from './song-samples';
 import { useHitsoundPlayback } from './use-hitsound-playback';
 
 interface LoadSongOptions {
@@ -72,6 +73,7 @@ export function useSongTransport({ lightshowModeRef, settings, settingsRef }: Us
   const transitionGainRef = useRef(1);
   const transitionFadeGenerationRef = useRef(0);
   const retainedAudioRef = useRef<RetainedAudioSource | null>(null);
+  const mutedSamplesRef = useRef<ReturnType<typeof acquireSongSamples> | null>(null);
   // Song effects (setAudioEffects), kept for every clock this transport creates
   const audioEffectsRef = useRef<{ volume: number; lowpassHz: number | null }>({ volume: 1, lowpassHz: null });
   const songBpmRef = useRef(120);
@@ -166,6 +168,7 @@ export function useSongTransport({ lightshowModeRef, settings, settingsRef }: Us
   useEffect(
     () => () => {
       disposeClock();
+      releaseMutedSamples();
     },
     [],
   );
@@ -173,6 +176,24 @@ export function useSongTransport({ lightshowModeRef, settings, settingsRef }: Us
   function disposeClock() {
     clockRef.current?.dispose();
     clockRef.current = null;
+  }
+
+  function releaseMutedSamples() {
+    mutedSamplesRef.current?.release();
+    mutedSamplesRef.current = null;
+  }
+
+  /** The decoded song, also while the clock is silent. `wanted`: whether something moves with it at the moment. */
+  function songAudio(wanted: boolean) {
+    const clock = clockRef.current;
+    const audio = clock?.songAudio() ?? null;
+    const audioData = retainedAudioRef.current?.audioData ?? null;
+    if (!wanted || clock === null || audio !== null || audioData === null) {
+      releaseMutedSamples();
+      return audio;
+    }
+    mutedSamplesRef.current ??= acquireSongSamples(audioData);
+    return mutedSamplesRef.current.audio();
   }
 
   function resetPlayback(nextDuration: number) {
@@ -239,6 +260,7 @@ export function useSongTransport({ lightshowModeRef, settings, settingsRef }: Us
     audioSwitchGenerationRef.current++;
     audioActiveRef.current = false;
     retainedAudioRef.current = null;
+    releaseMutedSamples();
     hitsounds.clear();
     disposeClock();
     resetPlayback(0);
@@ -248,6 +270,7 @@ export function useSongTransport({ lightshowModeRef, settings, settingsRef }: Us
     const generation = ++loadGenerationRef.current;
     audioSwitchGenerationRef.current++;
     songBpmRef.current = options.songBpm;
+    releaseMutedSamples();
     retainedAudioRef.current = {
       audioData: options.audioData,
       hitsoundEvents: options.hitsoundEvents,
@@ -516,6 +539,7 @@ export function useSongTransport({ lightshowModeRef, settings, settingsRef }: Us
     setAudioEffects,
     setPlaybackRate,
     setTransitionGain,
+    songAudio,
     startLoop,
     started,
     stop,

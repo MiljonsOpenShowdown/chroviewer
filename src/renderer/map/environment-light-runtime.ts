@@ -1,4 +1,4 @@
-import { Color, MathUtils, Mesh, ShaderMaterial, Vector3, type IUniform, type Object3D } from 'three';
+import { Color, MathUtils, Mesh, ShaderMaterial, Vector3, type IUniform, type Object3D, type Vector4 } from 'three';
 
 import type { PointSampleContext } from '../../core/animation/point-definition';
 import { createBpmConverter, songBpmTimeToSeconds } from '../../core/beatmap/bpm';
@@ -31,12 +31,27 @@ import {
 import type { MapRenderData } from '../../core/placement/map-render-data';
 import { evaluateAnimationCurve } from '../environment/animation-curve';
 import type {
+  EnvironmentBakedReflectionProbe,
   EnvironmentGlsColorTarget,
   EnvironmentLightBinding,
   EnvironmentLightSegment,
   LoadedEnvironment,
 } from '../environment/environment-runtime';
 import { environmentMaterialFamily } from '../environment/materials/create-environment-material';
+import type { GroupLightReference } from '../environment/types';
+import {
+  applyFire,
+  fireSegments,
+  sampleFire,
+  type EnvironmentFire,
+  type FireSegment,
+} from '../game-stage/fire-effects';
+import { SongSpectrum } from '../game-stage/song-spectrum';
+import { applySpectrum } from '../game-stage/spectrum-effects';
+import { usesChromaLights } from '../game-stage/stage-chroma';
+import { LIVE_STAGE_CLOCK, type StageClock } from '../game-stage/stage-clock';
+import { canHide, gammaToLinear, linearToGamma, StageLights, type StageLight } from '../game-stage/stage-lights';
+import { applyColorArray, directionalLightOrders } from '../game-stage/stage-switches';
 import { shaderColorUniform, shaderNumberUniform, shaderUniformValue } from '../materials/shared';
 import { ChromaTrackRuntime } from './chroma-track-runtime';
 import { lightBindingKey, rebuildEnvironmentLightEventCache } from './environment-light-timeline-routing';
@@ -50,6 +65,10 @@ interface GlsColorSource {
   settledFrom: number;
   settledUntil: number;
   settledGeneration: number;
+  // Of the light group, and the scheme it makes out of `schemeBase`
+  color?: Rgb;
+  scheme?: ColorScheme;
+  schemeBase?: ColorScheme;
 }
 
 interface GlsColorRuntime {
@@ -72,6 +91,8 @@ interface GlsColorRuntime {
 
 /** A material a GLS color target sets directly, with its uniforms looked up once. */
 interface GlsDirectMaterial {
+  // Lights with one key overwrite each other: a game look material takes one light per property
+  key: ShaderMaterial | MaterialLightUniforms;
   material: ShaderMaterial;
   colorProperty: string;
   alphaProperty: string;
@@ -136,13 +157,16 @@ interface ResolvedBindingSample extends ControlledLight {
   stateAlpha: number;
 }
 
-function basicEventValueAt(events: MapRenderData['lightEvents'], beat: number) {
+function basicEventValueAt(events: MapRenderData['lightEvents'], beat: number, accepts?: (value: number) => boolean) {
   let low = 0;
   let high = events.length;
   while (low < high) {
     const middle = (low + high) >>> 1;
     if ((events[middle]?.songBpmTime ?? Number.POSITIVE_INFINITY) <= beat) low = middle + 1;
     else high = middle;
+  }
+  if (accepts !== undefined) {
+    while (low > 0 && !accepts(events[low - 1]?.value ?? 0)) low--;
   }
   return low === 0 ? undefined : events[low - 1]?.value;
 }
@@ -152,6 +176,17 @@ function visibleInHierarchy(node: Object3D) {
     if (!current.visible) return false;
   }
   return true;
+}
+
+const groupLightKey = (group: number, id: number) => `${String(group)}:${String(id)}`;
+
+function groupLightInputs({ materialLights, directionalLights, bakedReflectionProbe, fires }: LoadedEnvironment) {
+  return [
+    ...(fires ?? []).map(({ data }) => ({ groupLight: data.GroupLight })),
+    ...materialLights.flatMap((light) => light.combined?.inputs ?? []),
+    ...directionalLights.flatMap((light) => light.inputs),
+    ...(bakedReflectionProbe?.lights ?? []).flatMap((light) => light.inputs),
+  ].flatMap(({ groupLight }) => groupLight ?? []);
 }
 
 function linearToGammaSpace(value: number) {
@@ -171,6 +206,7 @@ export class EnvironmentLightRuntime {
 
   private readonly position = new Vector3();
   private readonly directionalLightLinear = new Color();
+  private readonly bakeTotals: number[] = [];
   private readonly transforms = new EnvironmentTransformRuntime();
   private readonly chromaTracks = new ChromaTrackRuntime();
   private readonly glsSegments = new Map<EnvironmentLightSegment, ControlledLight>();
@@ -181,7 +217,7 @@ export class EnvironmentLightRuntime {
   >();
   private readonly glsMaterialLights = new Map<LoadedEnvironment['materialLights'][number], ControlledLight>();
   private readonly glsColorSamples = new Map<GlsColorSource, ReturnType<typeof sampleGlsColorTween>>();
-  private readonly glsDirectMaterials = new Map<ShaderMaterial, GlsDirectMaterial>();
+  private readonly glsDirectMaterials = new Map<GlsDirectMaterial['key'], GlsDirectMaterial>();
   private readonly lightEventsByType = new Map<number, MapRenderData['lightEvents']>();
   private readonly lightEventsByBinding = new Map<EnvironmentLightBinding, MapRenderData['lightEvents']>();
   private readonly lightEventsByBindingKey = new Map<string, MapRenderData['lightEvents']>();
@@ -207,6 +243,18 @@ export class EnvironmentLightRuntime {
   // Scales every map light's level (lights, bloom and fog glow); notes and sabers are unaffected
   private lightBrightness = 1;
   private glsColorRuntime: GlsColorRuntime[] = [];
+  // By group and element, for what mixes several lights
+  private readonly mixedGlsSources = new Map<string, GlsColorSource>();
+  private songSpectrum: SongSpectrum | null = null;
+  private stageClock = LIVE_STAGE_CLOCK;
+  private fires: { fire: EnvironmentFire; segments: FireSegment[] }[] = [];
+  // The light a fire gives to what mixes several lights
+  private readonly fireLights = new Map<string, ResolvedBindingSample>();
+  // Game look: the colors by light id, and the same while they drive the stage
+  private stageLights: StageLights | null = null;
+  private activeStage: StageLights | null = null;
+  private directionalOrders: { beat: number; lights: number[] }[] | null = null;
+  private readonly hiddenMaterials = new Set<ShaderMaterial>();
   private jsonTimeToSongBpmTime: (jsonTime: number) => number = (jsonTime) => jsonTime;
   private basicLightSampleBeat = Number.NaN;
   private basicLightSampleBoosted = false;
@@ -227,6 +275,7 @@ export class EnvironmentLightRuntime {
     for (const segment of environment.lightSegments) {
       this.lightSegments.push({
         ...segment,
+        stage: undefined,
         start: [...segment.start],
         end: [...segment.end],
         color: [...segment.color],
@@ -275,6 +324,19 @@ export class EnvironmentLightRuntime {
     this.environment?.applyChromaRemoval([]);
   }
 
+  /** The first channel of the song, for the stages of the game look that move with its spectrum. */
+  setSongAudio(samples: Float32Array | null, rate: number) {
+    this.songSpectrum = samples === null ? null : new SongSpectrum(samples, rate, this.stageClock);
+  }
+
+  /** Game look: the recorded frames that the random draws and the spectrum follow. */
+  setStageClock(clock: StageClock) {
+    if (clock === this.stageClock) return;
+    this.stageClock = clock;
+    this.songSpectrum = this.songSpectrum?.withClock(clock) ?? null;
+    this.rebuildRuntime();
+  }
+
   setLightshowMode(mode: LightshowMode) {
     this.lightshowMode = mode;
     this.basicLightSampleMode = undefined;
@@ -296,20 +358,41 @@ export class EnvironmentLightRuntime {
     const full = menuLightshow || isFullLightshowMode(this.lightshowMode);
     const boosted = menuLightshow ? false : full ? boostAt(this.lightEventsByType.get(5) ?? [], beat) : false;
     this.prepareBasicLightSamples(beat, boosted, songBpm);
+    this.setActiveStage(full ? this.stageLights : null);
+    const fireStates = this.sampleFires(full);
+    this.activeStage?.update(this.songTime.value, this.colors, this.lightBrightness);
     this.updateBakedReflectionProbe(beat, boosted, songBpm);
     for (const target of environment.boostSwitches) target.apply(boosted);
     for (const target of environment.eventSwitches) {
-      const value = full ? basicEventValueAt(this.lightEventsByType.get(target.eventType) ?? [], beat) : undefined;
+      const value = full
+        ? basicEventValueAt(this.lightEventsByType.get(target.eventType) ?? [], beat, target.accepts)
+        : undefined;
       target.apply(value ?? target.defaultValue);
     }
 
     const chromaFog = this.chromaTracks.update(beat, this.data?.noodle, context);
-    this.updateGlsColors(beat, boosted, full);
+    if (this.activeStage === null) this.updateGlsColors(beat, boosted, full);
     this.updateLightSegments(beat, boosted, songBpm);
     this.updateMaterialLights(beat, boosted, songBpm);
+    for (const array of environment.colorArrays ?? []) applyColorArray(array, this.activeStage);
+    this.fires.forEach(({ fire }, index) => {
+      const state = fireStates[index];
+      if (state !== undefined) applyFire(fire, state);
+    });
     this.transforms.update(beat, full);
+    if (environment.spectrum !== undefined) {
+      if (this.songSpectrum === null) environment.spectrum.bands.fill(0);
+      else this.songSpectrum.read(this.songTime.value, environment.spectrum.bands);
+      applySpectrum(environment.spectrum);
+    }
     environment.enforceChromaRemoval();
     return chromaFog;
+  }
+
+  /** Game look: the alpha of a light id after `update`. */
+  lightAlpha(id: number) {
+    if (this.activeStage !== null) return this.activeStage.colorOf(id)[3];
+    return this.lightshowMode === 'none' ? 0 : 1;
   }
 
   updateWorldLights(beat: number) {
@@ -325,7 +408,20 @@ export class EnvironmentLightRuntime {
       segment.end[2] = this.position.z;
     }
     this.updateDirectionalLights(beat);
-    for (const material of this.transparentLights) material.visible = material.uniforms._ColorMultiplier?.value !== 0;
+    for (const material of this.transparentLights) {
+      material.visible = material.uniforms._ColorMultiplier?.value !== 0 && !this.hiddenMaterials.has(material);
+    }
+    const particles = this.environment?.particles;
+    if (particles?.shown() === true) {
+      const full = isFullLightshowMode(this.lightshowMode);
+      particles.update({
+        songTime: this.songTime.value,
+        songBpm: this.data?.songBpm ?? 120,
+        songSpeed: this.stageClock.speed,
+        events: (type) => (full ? this.lightEventsByType.get(type) : undefined),
+        colors: this.colors,
+      });
+    }
   }
 
   private rebuildTimelineCaches() {
@@ -345,15 +441,34 @@ export class EnvironmentLightRuntime {
 
   private rebuildRuntime() {
     this.glsColorRuntime = [];
+    this.mixedGlsSources.clear();
+    this.fires = [];
+    this.fireLights.clear();
     this.glsSegments.clear();
     this.glsMaterialLights.clear();
     this.glsDirectMaterials.clear();
+    this.setActiveStage(null);
+    this.stageLights = null;
+    this.directionalOrders = null;
     const data = this.data;
     const environment = this.environment;
     if (environment === null) {
       this.transforms.clear();
       this.chromaTracks.clear();
       return;
+    }
+    const chroma = data !== null && (usesChromaLights(data) || (data.chromaEnvironment?.enhancements.length ?? 0) > 0);
+    for (const node of environment.chromaOnlyNodes ?? []) node.visible = chroma;
+    const stageData = environment.data.stageLights;
+    if (stageData !== undefined) {
+      this.directionalOrders = directionalLightOrders(
+        environment.directionalLights.map(({ gates }) => gates),
+        (eventType) => (data === null ? [] : (this.lightEventsByType.get(eventType) ?? [])),
+      );
+      if (data !== null) {
+        const fires = (environment.fires ?? []).map((fire) => fire.data);
+        this.stageLights = new StageLights(stageData, data, fires, this.stageClock);
+      }
     }
     if (data === null) {
       if (this.menuLightshowSeed === null) this.transforms.clear();
@@ -369,7 +484,7 @@ export class EnvironmentLightRuntime {
       for (const binding of light.bindings) this.timelineForBinding(binding);
     }
     for (const light of environment.directionalLights) {
-      for (const input of light.inputs) this.timelineForBinding(input.binding);
+      for (const { binding } of light.inputs) if (binding !== undefined) this.timelineForBinding(binding);
     }
 
     const colorGroupsById = new Map<number, typeof data.lightColorEventBoxGroups>();
@@ -383,34 +498,49 @@ export class EnvironmentLightRuntime {
       }
     }
     const glsColorSources = new Map<string, GlsColorSource>();
+    const mixedGroupLights = groupLightInputs(environment);
     for (const environmentGroup of environment.glsColorGroups) {
       const groups = colorGroupsById.get(environmentGroup.groupId) ?? [];
       const expanded = expandGlsEvents<LightColorEvent, EventBox<LightColorEvent>>(groups, environmentGroup.count);
       const expandedByElement = new Map<number, typeof expanded>();
       const targetIds = new Set(environmentGroup.targets.map((target) => target.id));
+      for (const { Group, ID } of mixedGroupLights) if (Group === environmentGroup.groupId) targetIds.add(ID);
       for (const event of expanded) {
         if (!targetIds.has(event.element)) continue;
         const events = expandedByElement.get(event.element);
         if (events === undefined) expandedByElement.set(event.element, [event]);
         else events.push(event);
       }
-      for (const target of environmentGroup.targets) {
-        const sourceKey = `${String(environmentGroup.groupId)}:${String(environmentGroup.count)}:${String(target.id)}`;
+      const sourceFor = (id: number) => {
+        const sourceKey = `${String(environmentGroup.groupId)}:${String(environmentGroup.count)}:${String(id)}`;
         let source = glsColorSources.get(sourceKey);
         if (source === undefined) {
           source = {
-            tween: glsColorTween(expandedByElement.get(target.id) ?? [], this.jsonTimeToSongBpmTime),
+            tween: glsColorTween(expandedByElement.get(id) ?? [], this.jsonTimeToSongBpmTime),
             settledFrom: Number.NaN,
             settledUntil: Number.NaN,
             settledGeneration: -1,
+            color: environmentGroup.color,
           };
           glsColorSources.set(sourceKey, source);
         }
+        return source;
+      };
+      for (const { Group, ID } of mixedGroupLights) {
+        if (Group === environmentGroup.groupId) this.mixedGlsSources.set(groupLightKey(Group, ID), sourceFor(ID));
+      }
+      for (const target of environmentGroup.targets) {
+        if (!expandedByElement.has(target.id) && environmentGroup.switchedIds?.includes(target.id) === true) continue;
+        const source = sourceFor(target.id);
         this.glsColorRuntime.push({
           target,
           source,
           controlledBrightness: Number.NaN,
           directMaterials: target.materials.map((material) => ({
+            key:
+              material.userData.gameStage === true
+                ? this.materialLightUniforms(material, target.colorProperty)
+                : material,
             material,
             colorProperty: target.colorProperty,
             alphaProperty: alphaUniformName(target.colorProperty),
@@ -434,12 +564,67 @@ export class EnvironmentLightRuntime {
         });
       }
     }
+    this.fires = (environment.fires ?? []).map((fire, index) => ({
+      fire: this.withoutLitFixtures(fire, environment),
+      segments: fireSegments(fire.data, this.stageLights?.fireTimeline(index) ?? [], (seconds) => seconds),
+    }));
     this.transforms.rebuild(
       environment,
       data,
       this.jsonTimeToSongBpmTime,
       (eventType) => this.lightEventsByType.get(eventType) ?? [],
+      this.stageClock,
     );
+  }
+
+  private setActiveStage(stage: StageLights | null) {
+    if (stage === this.activeStage) return;
+    this.activeStage = stage;
+    for (const material of this.hiddenMaterials) this.showMaterial(material, true);
+    this.hiddenMaterials.clear();
+    if (stage === null) return;
+    // What the lights of the other way left behind
+    this.updateGlsColors(0, false, false);
+    for (const { node, stage: light, initialVisible } of this.environment?.materialLights ?? []) {
+      if (light !== undefined && node !== undefined) node.visible = initialVisible !== false;
+    }
+  }
+
+  private showMaterial(material: ShaderMaterial, visible: boolean) {
+    material.visible = visible;
+    const twin: unknown = material.userData.fogTwin;
+    if (twin instanceof ShaderMaterial) twin.visible = visible;
+  }
+
+  /** Game look: the light with its color of this frame. */
+  private stageLight(light: StageLight | undefined) {
+    const stage = this.activeStage;
+    return light === undefined || stage === null ? undefined : stage.resolve(light);
+  }
+
+  /** A light on the same property of a fixture has it, not the fire. */
+  private withoutLitFixtures(fire: EnvironmentFire, { materialLights }: LoadedEnvironment): EnvironmentFire {
+    const property = fire.data.UseEmissionColor ? '_EmissionTexColor' : '_PrivatePointLightColor';
+    const lit = new Set(
+      materialLights.flatMap(({ colorProperty, materials }) => (colorProperty === property ? materials : [])),
+    );
+    return { ...fire, fixtures: fire.fixtures.filter((material) => !lit.has(material)) };
+  }
+
+  private sampleFires(full: boolean) {
+    return this.fires.map(({ fire, segments }, index) => {
+      const state = sampleFire(fire.data, full ? segments : [], this.songTime.value);
+      this.activeStage?.setFire(index, state.active ? state.bloom : 0, state.changedAt);
+      state.flipbook *= this.lightBrightness;
+      state.bloom *= this.lightBrightness;
+      const { GroupLight, Color: color } = fire.data;
+      this.fireLights.set(groupLightKey(GroupLight.Group, GroupLight.ID), {
+        color: [color[0], color[1], color[2]],
+        alpha: state.bloom,
+        stateAlpha: state.bloom,
+      });
+      return state;
+    });
   }
 
   private updateGlsColors(beat: number, boosted: boolean, full: boolean) {
@@ -472,7 +657,7 @@ export class EnvironmentLightRuntime {
         for (const light of runtime.target.materialLights) this.glsMaterialLights.set(light, controlled);
         for (const direct of runtime.directMaterials) {
           direct.controlled = controlled;
-          this.glsDirectMaterials.set(direct.material, direct);
+          this.glsDirectMaterials.set(direct.key, direct);
         }
       }
       return;
@@ -504,8 +689,12 @@ export class EnvironmentLightRuntime {
       const output = this.lightSegments[index];
       if (output === undefined) continue;
       output.intensityMultiplier = segment.intensityMultiplier;
-      const gls = this.glsSegments.get(segment);
-      if (gls === undefined) this.sampleLightSegment(segment, index, output, beat, boosted, songBpm);
+      const stage = this.stageLight(segment.stage);
+      const gls = stage === undefined ? this.glsSegments.get(segment) : undefined;
+      if (stage !== undefined) {
+        output.color = stage.color;
+        output.alpha = stage.alpha;
+      } else if (gls === undefined) this.sampleLightSegment(segment, index, output, beat, boosted, songBpm);
       else {
         output.color = gls.color;
         output.alpha = segment.alpha * gls.alpha;
@@ -529,9 +718,16 @@ export class EnvironmentLightRuntime {
     if (environment === null) return;
     // Runs for every light material of every tile each frame (thousands in V3
     // environments like Collider), so it avoids per-material lookups and objects.
+    for (const material of this.hiddenMaterials) this.showMaterial(material, true);
+    this.hiddenMaterials.clear();
     for (let lightIndex = 0; lightIndex < environment.materialLights.length; lightIndex++) {
       const light = environment.materialLights[lightIndex];
       if (light === undefined) continue;
+      const stage = this.stageLight(light.stage);
+      if (stage !== undefined) {
+        this.writeStageLight(light, stage);
+        continue;
+      }
       const gls = this.glsMaterialLights.get(light);
       const sampled =
         gls ??
@@ -591,6 +787,23 @@ export class EnvironmentLightRuntime {
     }
   }
 
+  private writeStageLight(light: LoadedEnvironment['materialLights'][number], stage: StageLight) {
+    const { color, alpha, visible, data } = stage;
+    const isTube = data.kind === 'tube';
+    const written = isTube ? Math.max(alpha * light.intensityMultiplier, light.minimumAlpha ?? 0) : alpha;
+    if (isTube) light.applyAlpha?.(alpha);
+    const property = light.colorProperty ?? '_Color';
+    for (const material of light.materials) {
+      const uniforms = this.materialLightUniforms(material, property);
+      writeColorUniform(uniforms.color, color);
+      writeNumberUniform(uniforms.alpha, written);
+      if (isTube) writeNumberUniform(uniforms.multiplier, written);
+      if (visible || !canHide(stage)) continue;
+      this.hiddenMaterials.add(material);
+      this.showMaterial(material, false);
+    }
+  }
+
   /**
    * The light's per-material uniforms, the same objects materialLightUniforms
    * keeps. Starts over when the light's color property or material count changes.
@@ -638,7 +851,10 @@ export class EnvironmentLightRuntime {
     let blue = 0;
     let alpha = 0;
     for (const input of controller.inputs) {
-      const sample = this.sampleEnvironmentLight(input.bindings, beat, boosted, songBpm);
+      const sample =
+        input.groupLight === undefined
+          ? this.sampleEnvironmentLight(input.bindings, beat, boosted, songBpm)
+          : this.sampleGroupLight(input.groupLight, beat, boosted);
       if (sample === null) continue;
       const inputAlpha =
         controller.mixType === 0
@@ -676,8 +892,48 @@ export class EnvironmentLightRuntime {
     } else {
       alpha = Math.min(alpha * controller.intensity, controller.maxIntensity);
     }
+    if (controller.lightMultiplier !== undefined) {
+      red *= controller.lightMultiplier;
+      green *= controller.lightMultiplier;
+      blue *= controller.lightMultiplier;
+      alpha *= controller.lightMultiplier;
+    }
+    if (controller.grayscale !== undefined) {
+      const highest = Math.max(red, green, blue);
+      red += (highest - red) * controller.grayscale;
+      green += (highest - green) * controller.grayscale;
+      blue += (highest - blue) * controller.grayscale;
+    }
     const color: Rgb = controller.alphaIntoColor ? [alpha, alpha, alpha] : [red, green, blue];
     return { color, alpha, visible: true };
+  }
+
+  /** A light of a light group, null while the map has none or the lights are off. */
+  private sampleGroupLight({ Group, ID }: GroupLightReference, beat: number, boosted: boolean) {
+    const key = groupLightKey(Group, ID);
+    const fire = this.fireLights.get(key);
+    if (fire !== undefined) return fire;
+    const source = this.mixedGlsSources.get(key);
+    if (source === undefined || !isFullLightshowMode(this.lightshowMode)) return null;
+    const { color, alpha: sampled } = this.sampleGlsColorSource(source, beat, boosted);
+    const alpha = sampled * this.lightBrightness;
+    const sample: ResolvedBindingSample = { color, alpha, stateAlpha: alpha };
+    return sample;
+  }
+
+  private groupColorScheme(source: GlsColorSource, color: Rgb) {
+    if (source.scheme === undefined || source.schemeBase !== this.colors) {
+      source.schemeBase = this.colors;
+      source.scheme = {
+        ...this.colors,
+        environmentLeft: color,
+        environmentRight: color,
+        environmentLeftBoost: color,
+        environmentRightBoost: color,
+        environmentWhiteBoost: this.colors.environmentWhite,
+      };
+    }
+    return source.scheme;
   }
 
   /** sampleGlsColorTween, kept from earlier frames while the tween holds (most do, most of the time). */
@@ -690,7 +946,8 @@ export class EnvironmentLightRuntime {
     ) {
       return source.settled;
     }
-    const sample = sampleGlsColorTween(source.tween, beat, this.colors, boosted);
+    const scheme = source.color === undefined ? this.colors : this.groupColorScheme(source, source.color);
+    const sample = sampleGlsColorTween(source.tween, beat, scheme, boosted);
     source.settled = sample;
     source.settledFrom = beat;
     source.settledUntil = glsColorSettledUntil(source.tween, beat);
@@ -816,16 +1073,16 @@ export class EnvironmentLightRuntime {
     );
   }
 
-  private sampleEventType(eventType: number, beat: number, boosted: boolean, songBpm: number) {
+  private sampleEventType(eventType: number, beat: number, boosted: boolean, songBpm: number, inverted = false) {
     if (this.data === null && this.menuLightshowSeed !== null) {
-      return this.sampleMenuLight(this.menuLightshowSeed, eventType, 0, false, beat);
+      return this.sampleMenuLight(this.menuLightshowSeed, eventType, 0, inverted, beat);
     }
     const events = this.lightEventsByType.get(eventType);
     if (events === undefined) return null;
     const sourceTimeline = this.lightTimelinesByEvents.get(events) ?? createBasicLightTimeline(events);
     this.lightTimelinesByEvents.set(events, sourceTimeline);
     const timeline = lightTimelineForMode(this.lightshowMode, sourceTimeline);
-    return this.sampleBasicTimeline(timeline, beat, boosted, songBpm, 0, false, false);
+    return this.sampleBasicTimeline(timeline, beat, boosted, songBpm, 0, false, inverted);
   }
 
   private sampleBasicTimeline(
@@ -884,6 +1141,10 @@ export class EnvironmentLightRuntime {
     const probe = this.environment?.bakedReflectionProbe;
     if (probe === undefined) return;
     for (const color of probe.lightColors) color.set(0, 0, 0, 0);
+    if (probe.lightmapColors !== undefined) {
+      this.updateGameBakeLights(probe, probe.lightmapColors, beat, boosted, songBpm);
+      return;
+    }
     for (const light of probe.lights) {
       const output = probe.lightColors[light.bakeId - 1];
       if (output === undefined) continue;
@@ -922,6 +1183,84 @@ export class EnvironmentLightRuntime {
         alpha * light.probeIntensity,
       );
     }
+  }
+
+  /**
+   * Ported from BeatLeader-Replayer (GPL-3.0-or-later), crates/bsr-game/src/lights/apply.rs (lightmap_light and
+   * lightmap_lights), changed for WebGL2/three.js: the reflection probe and light map color of every baked light.
+   */
+  private updateGameBakeLights(
+    { lights, lightColors }: EnvironmentBakedReflectionProbe,
+    lightmapColors: Vector4[],
+    beat: number,
+    boosted: boolean,
+    songBpm: number,
+  ) {
+    for (const color of lightmapColors) color.set(0, 0, 0, 0);
+    const sampleInput = ({
+      lightId,
+      groupLight,
+      stageLightId,
+      stageLightSlot,
+      invertColorScheme,
+    }: (typeof lights)[number]['inputs'][number]): ControlledLight | null => {
+      const stage = this.activeStage;
+      if (stage !== null && stageLightId !== undefined) {
+        const [red, green, blue, alpha] = stage.colorOf(stageLightId, stageLightSlot);
+        return { color: [red, green, blue], alpha };
+      }
+      return groupLight === undefined
+        ? this.sampleEventType(lightId, beat, boosted, songBpm, invertColorScheme)
+        : this.sampleGroupLight(groupLight, beat, boosted);
+    };
+    this.bakeTotals.fill(0);
+    for (const { normalized, inputs } of lights) {
+      const sample = normalized === undefined || inputs[0] === undefined ? null : sampleInput(inputs[0]);
+      if (normalized === undefined || sample === null) continue;
+      const [red, green, blue] = sample.color;
+      const total = (red * 0.299 + green * 0.587 + blue * 0.114) * normalized.weight;
+      this.bakeTotals[normalized.group] = (this.bakeTotals[normalized.group] ?? 0) + total;
+    }
+    for (const light of lights) {
+      const probeColor = lightColors[light.bakeId - 1];
+      const lightmapColor = lightmapColors[light.bakeId - 1];
+      if (probeColor === undefined || lightmapColor === undefined) continue;
+      const total = light.normalized === undefined ? 0 : (this.bakeTotals[light.normalized.group] ?? 0);
+      const maxTotal = light.normalized?.maxTotalIntensity ?? 0;
+      const scale = total > maxTotal ? linearToGamma(maxTotal / total) : 1;
+      for (const input of light.inputs) {
+        const sample = sampleInput(input);
+        if (sample === null) continue;
+        const alpha = sample.rawAlpha ?? sample.alpha;
+        const [red, green, blue] = sample.color;
+        const lightmap = input.intensity * alpha;
+        const probe = linearToGamma(alpha) * input.intensity;
+        const highlight = alpha * 2 * input.intensity * input.probeHighlightsIntensityMultiplier;
+        if (light.mixType === 0) {
+          lightmapColor.x = Math.max(lightmapColor.x, red * lightmap);
+          lightmapColor.y = Math.max(lightmapColor.y, green * lightmap);
+          lightmapColor.z = Math.max(lightmapColor.z, blue * lightmap);
+          probeColor.x = Math.max(probeColor.x, red * probe);
+          probeColor.y = Math.max(probeColor.y, green * probe);
+          probeColor.z = Math.max(probeColor.z, blue * probe);
+          probeColor.w = Math.max(probeColor.w, highlight);
+        } else {
+          lightmapColor.x += red * lightmap;
+          lightmapColor.y += green * lightmap;
+          lightmapColor.z += blue * lightmap;
+          probeColor.x += red * probe;
+          probeColor.y += green * probe;
+          probeColor.z += blue * probe;
+          probeColor.w += highlight;
+        }
+      }
+      this.toLinear(lightmapColor.multiplyScalar(light.intensity * scale));
+      this.toLinear(probeColor.multiplyScalar(light.probeIntensity * scale));
+    }
+  }
+
+  private toLinear(color: Vector4) {
+    color.set(gammaToLinear(color.x), gammaToLinear(color.y), gammaToLinear(color.z), color.w);
   }
 
   private prepareBasicLightSamples(beat: number, boosted: boolean, songBpm: number) {
@@ -1025,9 +1364,19 @@ export class EnvironmentLightRuntime {
     return timeline;
   }
 
+  /** Game look: the lights that are on, null for every light in its place. */
+  private directionalOrder(beat: number) {
+    const orders = this.directionalOrders;
+    if (orders === null) return null;
+    let index = isFullLightshowMode(this.lightshowMode) ? orders.length - 1 : 0;
+    while (index > 0 && (orders[index]?.beat ?? 0) > beat) index--;
+    return orders[index]?.lights ?? null;
+  }
+
   private updateDirectionalLights(beat: number) {
     const { colors, directions, positions, radii } = this.directionalLights;
     for (const color of colors) color.set(0, 0, 0);
+    if (this.directionalOrders !== null) radii.fill(100);
     const environment = this.environment;
     if (environment === null) return;
     const boosted = isFullLightshowMode(this.lightshowMode)
@@ -1035,8 +1384,9 @@ export class EnvironmentLightRuntime {
       : false;
     const songBpm = this.data?.songBpm ?? 120;
     this.prepareBasicLightSamples(beat, boosted, songBpm);
-    for (let index = 0; index < Math.min(environment.directionalLights.length, 5); index++) {
-      const light = environment.directionalLights[index];
+    const order = this.directionalOrder(beat);
+    for (let index = 0; index < Math.min(order?.length ?? environment.directionalLights.length, 5); index++) {
+      const light = environment.directionalLights[order?.[index] ?? index];
       if (light === undefined) continue;
       const direction = directions[index];
       const color = colors[index];
@@ -1045,6 +1395,16 @@ export class EnvironmentLightRuntime {
       light.node.getWorldDirection(direction);
       light.node.getWorldPosition(position);
       radii[index] = light.radius;
+      const stage = this.stageLight(light.stage);
+      if (stage !== undefined) {
+        const [red, green, blue] = stage.color;
+        color.set(
+          gammaToLinear(red * light.intensity),
+          gammaToLinear(green * light.intensity),
+          gammaToLinear(blue * light.intensity),
+        );
+        continue;
+      }
       if (light.inputs.length === 0) {
         color.fromArray(light.color).multiplyScalar(light.intensity);
         this.directionalLightLinear.setRGB(color.x, color.y, color.z).convertSRGBToLinear();
@@ -1053,7 +1413,11 @@ export class EnvironmentLightRuntime {
       }
       // game combines in gamma space and converts once at upload (LightManager)
       for (const input of light.inputs) {
-        const sample = this.sampleEnvironmentBinding(input.binding, beat, boosted, songBpm);
+        const sample =
+          input.binding === undefined
+            ? input.groupLight && this.sampleGroupLight(input.groupLight, beat, boosted)
+            : this.sampleEnvironmentBinding(input.binding, beat, boosted, songBpm);
+        if (sample == null) continue;
         const weightedAlpha = sample.stateAlpha * input.intensity;
         const alpha = light.mixType === 0 ? Math.sqrt(Math.max(weightedAlpha, 0)) : weightedAlpha;
         const colorWeight = light.multiplyColorByAlpha ? alpha : 1;

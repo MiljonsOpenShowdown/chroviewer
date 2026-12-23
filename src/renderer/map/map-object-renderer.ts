@@ -43,6 +43,28 @@ import type {
 } from '../../core/placement/map-render-data';
 import type { ReplayPose } from '../../core/replay/types';
 import type { FogUniforms } from '../bloomfog/pipeline';
+import { arcAttracted, arcIntensity, findArcHeads } from '../game-objects/arc-effects';
+import {
+  createGameArcMaterial,
+  createGameArrowGlowMaterial,
+  createGameArrowMaterial,
+  createGameBombMaterial,
+  createGameCircleGlowMaterial,
+  createGameNoteMaterial,
+  createGameSpawnFlashMaterial,
+  createGameWallCoreLowMaterial,
+  createGameWallCoreMaterial,
+  createGameWallFrameMaterial,
+  GAME_RENDER_ORDER,
+} from '../game-objects/object-materials';
+import { acquireObjectPack, type ObjectPack } from '../game-objects/object-pack';
+import {
+  sampleSpawnFlash,
+  SPAWN_FLASH_DURATION,
+  SPAWN_FLASH_Y_OFFSET,
+  spawnFlashGeometry,
+} from '../game-objects/spawn-flash';
+import type { RendererLook } from '../look';
 import {
   createArcMaterial,
   createArrowGlowMaterial,
@@ -90,6 +112,8 @@ import { NoteHitboxes } from './note-hitboxes';
 interface ArcEntry {
   mesh: Mesh<BufferGeometry, ShaderMaterial>;
   arc: ArcInstance;
+  // Only looked up for the game look
+  head: NoteInstance | null;
 }
 
 interface NoteLookState {
@@ -116,6 +140,12 @@ const degToRad = Math.PI / 180;
 const previewRotationFps = 90;
 const white: Rgb = [1, 1, 1];
 const unitScale: Rgb = [1, 1, 1];
+// BombNoteHD's _SimpleColor
+const GAME_BOMB_COLOR: Rgb = [0.2509804, 0.2509804, 0.2509804];
+const GAME_BOMB_FLASH_COLOR: Rgb = [0.1, 0.1, 0.1];
+const GAME_FACE_Z = 0.2532;
+// The dot of a chain link: the note's dot at a fifth of its size, on the link's own face
+const chainLinkDotMatrix = new Matrix4().makeScale(0.2, 0.2, 0.2478 / GAME_FACE_Z);
 
 function createWindowIndex<T extends { despawnBeat: number; noodle?: NoodleObjectData }>(
   items: readonly T[],
@@ -190,7 +220,8 @@ export class MapObjectRenderer {
   private wallCoreLowMaterial: Material | null = null;
   private wallCoreHighMaterial: ShaderMaterial | null = null;
   private wallCoreEntries: WallCoreEntry[] = [];
-  private screenDisplacementEffects = true;
+  private screenDisplacementEffects = false;
+  private noteSpawnLight = true;
   private previewHitNotes = true;
   private previewHitLine = false;
   private previewNotesLookAtPlayer = false;
@@ -207,12 +238,23 @@ export class MapObjectRenderer {
   private ownedMaterials: Material[] = [];
   private noteColorMaterials: ShaderMaterial[] = [];
   private obstacleColorMaterials: ShaderMaterial[] = [];
+  // Game look only. Null until its objects are there, the classic ones are drawn so long
+  private pack: ObjectPack | null = null;
+  private releasePack: (() => void) | null = null;
+  private chainHeads: InstancedGroup | null = null;
+  private spawnFlashes: InstancedGroup | null = null;
+  private readonly linkDotMatrix = new Matrix4();
+  private readonly arcInverse = new Matrix4();
+  private readonly attraction = new Vector3();
+  private readonly flash = { x: 0, y: 0, offsetY: 0, alpha: 0 };
+  private readonly flashColor: [number, number, number, number] = [0, 0, 0, 0];
 
   constructor(
     private readonly root: Group,
     private readonly fog: FogUniforms,
     private readonly screenDisplacementTexture: { value: Texture },
     private readonly camera: Camera,
+    look: RendererLook = 'classic',
   ) {
     this.sliderMistNoise.wrapS = RepeatWrapping;
     this.sliderMistNoise.wrapT = RepeatWrapping;
@@ -223,12 +265,17 @@ export class MapObjectRenderer {
     this.hitLine.position.set(0, 0.01, -Z_OFFSET);
     this.hitLine.visible = false;
     this.root.add(this.hitLine, this.hitboxes.root);
+    if (look === 'game') {
+      this.releasePack = acquireObjectPack((pack) => {
+        const { data, colors } = this;
+        this.clear();
+        this.pack = pack;
+        if (data !== null && colors !== null) this.setMap(data, colors);
+      });
+    }
   }
 
-  setMap(data: MapRenderData, colors: ColorScheme) {
-    this.data = data;
-    this.colors = colors;
-    const arcColors: Rgb[] = [colors.leftNote, colors.rightNote];
+  private createClassicGroups(data: MapRenderData, colors: ColorScheme) {
     const noteMaterials = [
       createNoteMaterial(this.fog, colors.leftNote, this.noteReflection),
       createNoteMaterial(this.fog, colors.rightNote, this.noteReflection),
@@ -316,7 +363,6 @@ export class MapObjectRenderer {
     for (const group of [...this.arrowGlows, ...this.decorativeArrowGlows]) {
       group.mesh.layers.set(AFTER_SCREEN_DISPLACEMENT_LAYER);
     }
-    this.wallFakeGlows.mesh.layers.set(AFTER_SCREEN_DISPLACEMENT_LAYER);
     this.instanceGroups = [
       ...this.noteBodies,
       ...this.arrows,
@@ -331,28 +377,125 @@ export class MapObjectRenderer {
       this.wallFrames,
       this.wallFakeGlows,
     ];
+  }
+
+  private createGameGroups(data: MapRenderData, colors: ColorScheme, pack: ObjectPack) {
+    const noteMaterial = createGameNoteMaterial(this.fog, pack);
+    const arrowMaterial = createGameArrowMaterial(this.fog, pack);
+    const arrowGlowMaterial = createGameArrowGlowMaterial(this.fog, pack);
+    const circleGlowMaterial = createGameCircleGlowMaterial(this.fog, pack);
+    const bombMaterial = createGameBombMaterial(this.fog, pack);
+    const wallFrameMaterial = createGameWallFrameMaterial(this.fog, pack);
+    const spawnFlashMaterial = createGameSpawnFlashMaterial(pack);
+    const legacySolidWallCoreMaterial = data.walls.some((wall) => wall.legacySolidCore === true)
+      ? createLegacySolidObstacleMaterial(colors.obstacle)
+      : null;
+    this.wallCoreLowMaterial = createGameWallCoreLowMaterial(this.fog, pack);
+    this.wallCoreHighMaterial = createGameWallCoreMaterial(this.fog, pack, this.screenDisplacementTexture);
+    this.ownedMaterials = [
+      noteMaterial,
+      arrowMaterial,
+      arrowGlowMaterial,
+      circleGlowMaterial,
+      bombMaterial,
+      this.wallCoreLowMaterial,
+      this.wallCoreHighMaterial,
+      wallFrameMaterial,
+      spawnFlashMaterial,
+      ...(legacySolidWallCoreMaterial === null ? [] : [legacySolidWallCoreMaterial]),
+    ];
+    if (legacySolidWallCoreMaterial !== null) this.obstacleColorMaterials = [legacySolidWallCoreMaterial];
+
+    const { notes, bombs, chainLinks, walls } = data.capacity;
+    const group = (geometry: BufferGeometry, material: Material, capacity: number, renderOrder = 0, layer = 0) => {
+      const created = new InstancedGroup(geometry, material, capacity);
+      created.mesh.renderOrder = renderOrder;
+      created.mesh.layers.set(layer);
+      this.instanceGroups.push(created);
+      return created;
+    };
+    // The colour is per instance, so both hands share one group
+    const both = (created: InstancedGroup) => [created, created];
+    this.noteBodies = both(group(pack.geometry('note_cube'), noteMaterial, notes));
+    this.chainHeads = group(pack.geometry('chain_head'), noteMaterial, notes);
+    this.arrows = this.decorativeArrows = both(group(pack.geometry('arrow'), arrowMaterial, notes));
+    this.arrowGlows = this.decorativeArrowGlows = both(
+      group(
+        new PlaneGeometry(0.56, 0.28).translate(0, 0.1036, GAME_FACE_Z),
+        arrowGlowMaterial,
+        notes,
+        GAME_RENDER_ORDER.glow,
+        AFTER_SCREEN_DISPLACEMENT_LAYER,
+      ),
+    );
+    this.circleGlows = both(
+      group(new PlaneGeometry(0.5, 0.5).translate(0, 0, GAME_FACE_Z), circleGlowMaterial, notes + chainLinks),
+    );
+    this.bombs = group(pack.geometry('bomb'), bombMaterial, bombs);
+    this.links = both(group(pack.geometry('chain_link'), noteMaterial, chainLinks));
+    this.wallFrames = group(pack.geometry('wall_frame'), wallFrameMaterial, walls);
+    this.wallCores = group(pack.geometry('wall_core'), this.wallCoreLowMaterial, walls);
+    if (legacySolidWallCoreMaterial !== null) {
+      this.legacySolidWallCores = group(wallCoreGeometry(), legacySolidWallCoreMaterial, walls);
+      this.legacySolidWallCores.mesh.userData.mirrorExcluded = true;
+    }
+    this.spawnFlashes = group(
+      spawnFlashGeometry(),
+      spawnFlashMaterial,
+      notes + bombs + chainLinks,
+      GAME_RENDER_ORDER.spawnFlash,
+    );
+    this.spawnFlashes.mesh.visible = this.noteSpawnLight;
+  }
+
+  private createGameArcMesh(arc: ArcInstance, color: Rgb, pack: ObjectPack, songBpm: number) {
+    const material = createGameArcMaterial(this.fog, pack, color, {
+      ...arc,
+      disableGravity: arc.noodle?.disableGravity,
+      noodle: arc.noodle !== undefined,
+      secondsPerBeat: 60 / songBpm,
+    });
+    const mesh = new Mesh(arcCrossedStripGeometry(arc.points), material);
+    mesh.renderOrder = GAME_RENDER_ORDER.arc;
+    mesh.layers.set(AFTER_SCREEN_DISPLACEMENT_LAYER);
+    return mesh;
+  }
+
+  setMap(data: MapRenderData, colors: ColorScheme) {
+    this.data = data;
+    this.colors = colors;
+    const { pack } = this;
+    const arcColors: Rgb[] = [colors.leftNote, colors.rightNote];
+    if (pack === null) this.createClassicGroups(data, colors);
+    else this.createGameGroups(data, colors, pack);
     for (const group of this.instanceGroups) this.root.add(group.mesh);
     this.hitboxes.setCapacity(data.capacity.notes + data.capacity.chainLinks, data.capacity.bombs);
     this.setScreenDisplacementEffects(this.screenDisplacementEffects);
 
-    this.arcEntries = data.arcs.map((arc) => {
-      const color = arcColors[arc.colorIndex] ?? colors.leftNote;
-      const material = createArcMaterial(this.fog, arc.customColor ?? color, this.sliderMistNoise, {
-        ...arc,
-        disableGravity: arc.noodle?.disableGravity,
-      });
-      this.ownedMaterials.push(material);
-      const mesh = new Mesh(arcCrossedStripGeometry(arc.points), material);
+    const arcHeads = pack === null ? [] : findArcHeads(data.arcs, data.notes);
+    this.arcEntries = data.arcs.map((arc, index) => {
+      const color = arc.customColor ?? arcColors[arc.colorIndex] ?? colors.leftNote;
+      const mesh =
+        pack === null ? this.createClassicArcMesh(arc, color) : this.createGameArcMesh(arc, color, pack, data.songBpm);
+      this.ownedMaterials.push(mesh.material);
       mesh.frustumCulled = false;
       mesh.visible = false;
       this.root.add(mesh);
-      return { mesh, arc };
+      return { mesh, arc, head: arcHeads[index] ?? null };
     });
     this.noteReplayWindows = createWindowIndex(data.notes, data.noodle, (item) => item.enterBeat);
     this.bombWindows = createWindowIndex(data.bombs, data.noodle, (item) => item.enterBeat);
     this.linkReplayWindows = createWindowIndex(data.chainLinks, data.noodle, (item) => item.enterBeat);
     this.wallWindows = createWindowIndex(data.walls, data.noodle, (item) => item.enterBeat);
     this.arcWindows = createWindowIndex(data.arcs, data.noodle, (arc) => arc.spawnBeat);
+  }
+
+  private createClassicArcMesh(arc: ArcInstance, color: Rgb) {
+    const material = createArcMaterial(this.fog, color, this.sliderMistNoise, {
+      ...arc,
+      disableGravity: arc.noodle?.disableGravity,
+    });
+    return new Mesh(arcCrossedStripGeometry(arc.points), material);
   }
 
   setColors(colors: ColorScheme) {
@@ -385,11 +528,25 @@ export class MapObjectRenderer {
     const material = enabled ? this.wallCoreHighMaterial : this.wallCoreLowMaterial;
     if (material !== null) this.wallCores.mesh.material = material;
     this.wallCores.mesh.layers.set(enabled ? SCREEN_DISPLACEMENT_LAYER : 0);
+    // Without displacement the scene copy of the shockwave holds the whole wall
+    this.wallFakeGlows?.mesh.layers.set(enabled ? AFTER_SCREEN_DISPLACEMENT_LAYER : 0);
+    if (this.pack === null) return;
+    // Drawn after the shockwave, so not in its scene copy
+    if (!enabled) this.wallCores.mesh.layers.set(AFTER_SCREEN_DISPLACEMENT_LAYER);
+    this.wallCores.mesh.renderOrder = enabled ? GAME_RENDER_ORDER.wallCore : GAME_RENDER_ORDER.wallCoreLow;
   }
 
   setPreviewNotesLookAtPlayer(enabled: boolean) {
     if (enabled === this.previewNotesLookAtPlayer) return;
     this.previewNotesLookAtPlayer = enabled;
+    this.invalidate();
+  }
+
+  /** Game look only: the light beam where a note, chain link or bomb appears. */
+  setNoteSpawnLight(enabled: boolean) {
+    if (enabled === this.noteSpawnLight) return;
+    this.noteSpawnLight = enabled;
+    if (this.spawnFlashes !== null) this.spawnFlashes.mesh.visible = enabled;
     this.invalidate();
   }
 
@@ -504,6 +661,9 @@ export class MapObjectRenderer {
     this.updateChainLinks(now, replayTime, data, colors, hitPreviewNotes, context);
     this.updateWalls(now, data, colors, context);
     this.updateArcs(now, data, colors, context);
+    if (this.spawnFlashes !== null && this.noteSpawnLight)
+      this.updateSpawnFlashes(this.spawnFlashes, now, data, colors, replayView, context);
+    if (this.pack !== null) this.updateArcAttraction(replayTime, data, replayView);
 
     for (const group of this.instanceGroups) group.end();
     this.hitboxes.end();
@@ -581,7 +741,9 @@ export class MapObjectRenderer {
           noodle.color,
           note.customColor ?? (note.colorIndex === 1 ? colors.rightNote : colors.leftNote),
         );
-        if (bodyDissolve > 0) this.noteBodies[colorIndex]?.push(this.matrix, color, bodyDissolve, index + 1);
+        // Only chain heads never look at the player
+        const bodies = this.chainHeads !== null && !note.lookAtPlayer ? this.chainHeads : this.noteBodies[colorIndex];
+        if (bodyDissolve > 0) bodies?.push(this.matrix, color, bodyDissolve, index + 1);
         if (this.showHitboxes && interactable) this.hitboxes.pushNote(this.matrix, note.dot);
         const faceVisible = noodle.dissolveArrow !== undefined || movementBeat < note.spawnBeat + duration * 0.75;
         if (arrowDissolve > 0 && faceVisible) {
@@ -599,12 +761,7 @@ export class MapObjectRenderer {
     }
   }
 
-  private updateBombs(
-    now: number,
-    replayTime: number,
-    data: MapRenderData,
-    context?: PointSampleContext,
-  ) {
+  private updateBombs(now: number, replayTime: number, data: MapRenderData, context?: PointSampleContext) {
     for (const index of this.bombWindows?.at(now) ?? []) {
       const bomb = data.bombs[index];
       if (bomb === undefined) continue;
@@ -642,7 +799,7 @@ export class MapObjectRenderer {
       }
       this.bombs?.push(
         this.matrix,
-        animatedNoodleColor(noodle.color, bomb.customColor ?? BOMB_COLOR),
+        animatedNoodleColor(noodle.color, bomb.customColor ?? (this.pack === null ? BOMB_COLOR : GAME_BOMB_COLOR)),
         noodle.dissolve ?? 1,
         index + 1,
       );
@@ -696,6 +853,10 @@ export class MapObjectRenderer {
           link.customColor ?? (link.colorIndex === 1 ? colors.rightNote : colors.leftNote),
         );
         this.links[colorIndex]?.push(this.matrix, color, noodle.dissolve ?? 1, index + 1);
+        if (this.pack !== null) {
+          this.linkDotMatrix.multiplyMatrices(this.matrix, chainLinkDotMatrix);
+          this.circleGlows[colorIndex]?.push(this.linkDotMatrix, color, noodle.dissolveArrow ?? 1);
+        }
         if (this.showHitboxes && interactable) {
           this.hitboxes.pushChainLink(this.matrix, link.unitsPerBeat * link.timeToPrevColorNoteBeats);
         }
@@ -703,12 +864,7 @@ export class MapObjectRenderer {
     }
   }
 
-  private updateWalls(
-    now: number,
-    data: MapRenderData,
-    colors: ColorScheme,
-    context?: PointSampleContext,
-  ) {
+  private updateWalls(now: number, data: MapRenderData, colors: ColorScheme, context?: PointSampleContext) {
     let wallCoreCount = 0;
     for (const index of this.wallWindows?.at(now) ?? []) {
       const wall = data.walls[index];
@@ -766,7 +922,8 @@ export class MapObjectRenderer {
         this.legacySolidWallCores?.push(this.matrix, color, noodle.dissolve ?? 1, index + 1);
         continue;
       }
-      this.wallFrames?.push(this.matrix, color, noodle.dissolve ?? 1, index + 1, unitScale, obstacleEdgeScale);
+      const frameSize = this.pack === null ? unitScale : transform.outlineScale;
+      this.wallFrames?.push(this.matrix, color, noodle.dissolve ?? 1, index + 1, frameSize, obstacleEdgeScale);
       this.scale.set(
         transform.outlineScale[0] + 0.01,
         transform.outlineScale[1] + 0.01,
@@ -806,12 +963,7 @@ export class MapObjectRenderer {
     }
   }
 
-  private updateArcs(
-    now: number,
-    data: MapRenderData,
-    colors: ColorScheme,
-    context?: PointSampleContext,
-  ) {
+  private updateArcs(now: number, data: MapRenderData, colors: ColorScheme, context?: PointSampleContext) {
     for (const index of this.arcWindows?.current ?? []) {
       const entry = this.arcEntries[index];
       if (entry !== undefined) entry.mesh.visible = false;
@@ -855,18 +1007,116 @@ export class MapObjectRenderer {
         noodle.color,
         arc.customColor ?? (arc.colorIndex === 1 ? colors.rightNote : colors.leftNote),
       );
-      this.arcColor.setRGB(...color).convertSRGBToLinear();
+      const intensity =
+        this.pack === null
+          ? 1
+          : arcIntensity(arc, entry.head, songBpmTimeToSeconds(movementBeat, data.songBpm), 60 / data.songBpm);
+      this.arcColor.setRGB(color[0] * intensity, color[1] * intensity, color[2] * intensity).convertSRGBToLinear();
       shaderUniformValue(entry.mesh.material, '_ArcColor')?.set(
         this.arcColor.r,
         this.arcColor.g,
         this.arcColor.b,
-        noodle.color?.[3] ?? 1,
+        (noodle.color?.[3] ?? 1) * intensity,
       );
       const nowBeat = entry.mesh.material.uniforms._PlaybackBeat;
       const timeSeconds = entry.mesh.material.uniforms._ClockSeconds;
       if (nowBeat !== undefined) nowBeat.value = movementBeat;
       if (timeSeconds !== undefined) timeSeconds.value = (now * 60) / data.songBpm;
     }
+  }
+
+  // The saber's point in each arc's own space: it pulls the arc, and the arc fades around it
+  private updateArcAttraction(time: number, data: MapRenderData, replayView: ReplayView) {
+    const secondsPerBeat = 60 / data.songBpm;
+    for (let hand = 0; hand < 2; hand++) {
+      let found: boolean | null = null;
+      for (const index of this.arcWindows?.current ?? []) {
+        const entry = this.arcEntries[index];
+        if (entry === undefined || !entry.mesh.visible || entry.arc.colorIndex !== hand) continue;
+        found ??= replayView.saberAttractionPoint(hand, time, this.attraction);
+        const uniform = entry.mesh.material.uniforms._Attraction;
+        if (uniform === undefined) continue;
+        const target: Vector4 = uniform.value;
+        if (!found) {
+          target.set(0, 0, -1000, 0);
+          continue;
+        }
+        entry.mesh.updateWorldMatrix(false, false);
+        this.position.copy(this.attraction).applyMatrix4(this.arcInverse.copy(entry.mesh.matrixWorld).invert());
+        const attracted = arcAttracted(entry.arc, entry.head, time, secondsPerBeat);
+        target.set(this.position.x, this.position.y, this.position.z, attracted ? 1 : 0);
+      }
+    }
+  }
+
+  private updateSpawnFlashes(
+    flashes: InstancedGroup,
+    now: number,
+    data: MapRenderData,
+    colors: ColorScheme,
+    replayView: ReplayView,
+    context?: PointSampleContext,
+  ) {
+    if (!this.gameplayNotesVisible) return;
+    const duration = secondsToSongBpmTime(SPAWN_FLASH_DURATION * replayView.songSpeed, data.songBpm);
+    const noteColor = (item: { customColor?: Rgb; colorIndex: number }) =>
+      item.customColor ?? (item.colorIndex === 1 ? colors.rightNote : colors.leftNote);
+    for (const index of this.noteReplayWindows?.current ?? []) {
+      const note = data.notes[index];
+      if (note === undefined || now < note.spawnBeat || now >= note.spawnBeat + duration) continue;
+      this.composeSpawnPose(note, note.startX, note.startY, note.x, note.y, data, context);
+      this.pushSpawnFlash(flashes, (now - note.spawnBeat) / duration, noteColor(note));
+    }
+    for (const index of this.linkReplayWindows?.current ?? []) {
+      const link = data.chainLinks[index];
+      if (link === undefined || now < link.spawnBeat || now >= link.spawnBeat + duration) continue;
+      this.composeSpawnPose(link, link.x, Y_OFFSET, link.x, link.y, data, context);
+      this.pushSpawnFlash(flashes, (now - link.spawnBeat) / duration, noteColor(link));
+    }
+    for (const index of this.bombWindows?.current ?? []) {
+      const bomb = data.bombs[index];
+      if (bomb === undefined || now < bomb.spawnBeat || now >= bomb.spawnBeat + duration) continue;
+      this.composeSpawnPose(bomb, bomb.x, bomb.startY, bomb.x, bomb.y, data, context);
+      this.pushSpawnFlash(flashes, (now - bomb.spawnBeat) / duration, bomb.customColor ?? GAME_BOMB_FLASH_COLOR);
+    }
+  }
+
+  /** The unscaled place where the object starts its jump, in `position` and `quaternion`. */
+  private composeSpawnPose(
+    item: NoteInstance | BombInstance | ChainLinkInstance,
+    startX: number,
+    startY: number,
+    x: number,
+    y: number,
+    data: MapRenderData,
+    context?: PointSampleContext,
+  ) {
+    this.composeAt(item, item.spawnBeat, startX, startY, 0);
+    if (item.noodle === undefined) return;
+    const noodle = sampleNoodleRenderObject(
+      item,
+      data.noodle,
+      item.spawnBeat,
+      item.hjdBeats * 2,
+      context,
+      data.leftHanded,
+    );
+    this.noodleObjectTransform.apply(this.pose, item.noodle, noodle, x, y, data.leftHanded, item.worldRotation);
+  }
+
+  private pushSpawnFlash(flashes: InstancedGroup, progress: number, color: Rgb) {
+    const { flash, flashColor } = this;
+    sampleSpawnFlash(progress, flash);
+    this.position.y += SPAWN_FLASH_Y_OFFSET;
+    this.wallOffset.set(0, flash.offsetY, 0).applyQuaternion(this.quaternion);
+    this.position.add(this.wallOffset);
+    this.scale.set(flash.x, flash.y, 1);
+    this.matrix.compose(this.position, this.quaternion, this.scale);
+    flashColor[0] = color[0];
+    flashColor[1] = color[1];
+    flashColor[2] = color[2];
+    flashColor[3] = flash.alpha;
+    flashes.push(this.matrix, flashColor);
   }
 
   clear() {
@@ -882,6 +1132,7 @@ export class MapObjectRenderer {
     this.noteBodies = this.arrows = this.decorativeArrows = this.arrowGlows = this.decorativeArrowGlows = [];
     this.circleGlows = this.links = [];
     this.bombs = this.wallCores = this.legacySolidWallCores = this.wallFrames = this.wallFakeGlows = null;
+    this.chainHeads = this.spawnFlashes = null;
     this.wallCoreLowMaterial = this.wallCoreHighMaterial = null;
     this.wallCoreEntries = [];
     this.instanceGroups = [];
@@ -903,6 +1154,7 @@ export class MapObjectRenderer {
 
   dispose() {
     this.clear();
+    this.releasePack?.();
     this.root.remove(this.hitLine, this.hitboxes.root);
     this.hitboxes.dispose();
     this.hitLine.geometry.dispose();

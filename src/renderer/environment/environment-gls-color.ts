@@ -1,4 +1,8 @@
+import { Color } from 'three';
+
 import type { Rgb } from '../../core/colors';
+import { GAME_SPRITE_MESH } from '../game-stage/convert-pack';
+import { createStageLight } from '../game-stage/stage-lights';
 import {
   componentAt,
   groupEffects,
@@ -42,7 +46,31 @@ export function buildEnvironmentGlsColors(
   data: EnvironmentData,
   scene: EnvironmentSceneBuild,
   lighting: EnvironmentLighting,
+  gameLook: boolean,
 ): EnvironmentGlsColorGroup[] {
+  /** The lights at the hit points of the colliding tubes, tube-collisions.ts colors them. */
+  const hitLights = new Set(
+    data.objects.flatMap(({ components }) =>
+      (components?.TubeCollision ?? []).flatMap(({ Lights }) =>
+        Lights.flatMap(({ HitPoint }) => HitPoint?.Light?.obj ?? []),
+      ),
+    ),
+  );
+
+  /** The object a light shows and hides. In the game look a light that never hides leaves it to the switches. */
+  function visibilityNode(reference: ObjectReference) {
+    if (gameLook && reference.component === 'InstancedMaterialLightController') {
+      const controller = componentAt(
+        data,
+        reference.obj,
+        'InstancedMaterialLightController',
+        reference.componentIndex ?? 0,
+      );
+      if (controller?.HideOnZeroAlpha !== 1) return undefined;
+    }
+    return scene.nodes[reference.obj];
+  }
+
   function mpbColorSetterFor(reference: ObjectReference) {
     const setterReference = componentAt(
       data,
@@ -57,6 +85,7 @@ export function buildEnvironmentGlsColors(
 
   function controllerMaterials(reference: ObjectReference) {
     const componentIndex = reference.componentIndex ?? 0;
+    if (reference.component === 'InstancedMaterialLightController' && hitLights.has(reference.obj)) return [];
     if (reference.component === 'MaterialLightController') {
       const controller = componentAt(data, reference.obj, 'MaterialLightController', componentIndex);
       return controller?.Renderer === null || controller?.Renderer === undefined
@@ -73,7 +102,19 @@ export function buildEnvironmentGlsColors(
       const controller = componentAt(data, reference.obj, 'SpriteLightController', componentIndex);
       return scene.objectShaderMaterials[controller?.Renderer?.obj ?? reference.obj] ?? [];
     }
+    // A light that is its own glow: its parametric light sets the material already
+    if (data.objects[reference.obj]?.mesh === GAME_SPRITE_MESH) return [];
     return scene.objectShaderMaterials[reference.obj] ?? [];
+  }
+
+  /** Game look: the color of the material as it was made, which SetAlphaOnly and SetColorOnly keep. */
+  function authoredColor(reference: ObjectReference, property: string) {
+    const [material] = controllerMaterials(reference);
+    if (material?.userData.gameStage !== true) return undefined;
+    const value: unknown = material.uniforms[property]?.value;
+    const alpha: unknown = material.uniforms[`${property}Alpha`]?.value;
+    const color: Rgb | undefined = value instanceof Color ? [value.r, value.g, value.b] : undefined;
+    return { color, alpha: typeof alpha === 'number' ? alpha : undefined };
   }
 
   function controllerColorTransform(reference: ObjectReference): EnvironmentGlsColorTarget['transform'] {
@@ -81,17 +122,22 @@ export function buildEnvironmentGlsColors(
     if (reference.component === 'MaterialLightController') {
       const controller = componentAt(data, reference.obj, 'MaterialLightController', componentIndex);
       if (controller !== undefined) {
+        const authored = authoredColor(reference, controller.Property);
+        const authoredRgb = controller.SetAlphaOnly === 0 ? undefined : authored?.color;
+        const fullAlpha = authored !== undefined && authoredRgb === undefined && controller.AlphaIntoColor !== 0;
         return (color, alpha) => {
           const adjustedAlpha = alpha * controller.AlphaIntensity;
           let adjustedColor: Rgb =
-            controller.AlphaIntoColor !== 0 ? [adjustedAlpha, adjustedAlpha, adjustedAlpha] : color;
+            authoredRgb ??
+            (controller.AlphaIntoColor !== 0 ? [adjustedAlpha, adjustedAlpha, adjustedAlpha] : color);
           let multiplier = 1;
           if (controller.MultiplyColorWithAlpha !== 0) multiplier *= adjustedAlpha;
           if (controller.MultiplyColor !== 0) multiplier *= controller.ColorMultiplier;
           adjustedColor = [adjustedColor[0] * multiplier, adjustedColor[1] * multiplier, adjustedColor[2] * multiplier];
           return {
             color: adjustedColor,
-            alpha: controller.SetColorOnly !== 0 ? controller.Alpha : adjustedAlpha,
+            alpha:
+              controller.SetColorOnly !== 0 ? (authored?.alpha ?? controller.Alpha) : fullAlpha ? 1 : adjustedAlpha,
             visible: true,
           };
         };
@@ -108,15 +154,16 @@ export function buildEnvironmentGlsColors(
           const colorMultiplier =
             controller.MultiplyColorByAlpha === 1 ? alpha : controller.MultiplyColorByAlpha === 2 ? adjustedAlpha : 1;
           const intensity = controller.HDR !== 0 ? controller.Intensity : 1;
-          const setterMultiplier = setter?.MultiplyWithAlpha === 0 ? 1 : adjustedAlpha * intensity;
+          const finalAlpha = controller.InverseAlpha === 1 ? 1 - adjustedAlpha * intensity : adjustedAlpha * intensity;
+          const setterMultiplier = setter?.MultiplyWithAlpha === 0 ? 1 : finalAlpha;
           return {
             color: [
               color[0] * colorMultiplier * intensity * setterMultiplier,
               color[1] * colorMultiplier * intensity * setterMultiplier,
               color[2] * colorMultiplier * intensity * setterMultiplier,
             ],
-            alpha: adjustedAlpha * intensity,
-            visible: true,
+            alpha: finalAlpha,
+            visible: controller.HideOnZeroAlpha !== 1 || finalAlpha > 0.01,
           };
         };
       }
@@ -162,12 +209,14 @@ export function buildEnvironmentGlsColors(
         if (!controller.enabled) return;
         const reference: ObjectReference = { obj: objectIndex, component, componentIndex };
         const effects = scene.lightEffectsByTarget.get(referenceKey(reference)) ?? [];
-        if (effects.length === 0) return;
+        if (effects.length === 0 && controller.StageLight === undefined) return;
         const materials = controllerMaterials(reference);
         if (materials.length === 0) return;
-        const node = scene.nodes[objectIndex];
+        const node = visibilityNode(reference);
         lighting.materialLights.push({
           materials,
+          stage:
+            controller.StageLight && createStageLight(controller.StageLight, lightBindings(effects, controller.ID)),
           bindings: lightBindings(effects, controller.ID),
           intensityMultiplier: 1,
           initialVisible: node?.visible,
@@ -188,7 +237,7 @@ export function buildEnvironmentGlsColors(
       return [
         {
           id: controller.ID,
-          node: reference.component === 'ParametricBloomFogLightController' ? undefined : scene.nodes[reference.obj],
+          node: reference.component === 'ParametricBloomFogLightController' ? undefined : visibilityNode(reference),
           materials: controllerMaterials(reference),
           colorProperty: controllerColorProperty(reference) ?? '_Color',
           segments: parametric?.segments ?? [],
@@ -197,6 +246,6 @@ export function buildEnvironmentGlsColors(
         },
       ];
     });
-    return [{ groupId, count: effect.Count, targets }];
+    return [{ color: effect.Color, switchedIds: effect.SwitchedIDs, groupId, count: effect.Count, targets }];
   });
 }

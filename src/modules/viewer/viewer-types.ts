@@ -1,6 +1,7 @@
 import type { InfoColorScheme, InfoDifficulty } from '../../core/beatmap/info';
 import type { Difficulty } from '../../core/beatmap/types';
 import type { MapRenderData } from '../../core/placement/map-render-data';
+import type { MapCover } from '../../renderer/game-stage/video-screen';
 import type { ConfigurableViewerSource } from '../../sources/source-types';
 
 export interface MapMeta {
@@ -39,6 +40,7 @@ export interface ActiveSelection {
   replayEnvironmentId?: string;
   usesChromaOrNoodle: boolean;
   mapColorScheme?: InfoColorScheme;
+  cover: MapCover | null;
 }
 
 export type ViewerPanel = 'about' | 'share' | 'speed' | 'lights' | 'camera' | 'volume' | null;

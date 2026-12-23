@@ -82,6 +82,54 @@ export function GraphicsSettings({ settings, onChange }: GraphicsSettingsProps) 
               update('screenDisplacementEffects', screenDisplacementEffects);
             }}
           />
+          <SwitchRow
+            id="settings-shockwaves"
+            title={t('shockwaves')}
+            checked={settings.shockwaves}
+            onCheckedChange={(shockwaves) => {
+              update('shockwaves', shockwaves);
+            }}
+          />
+          <SwitchRow
+            id="settings-cut-effects"
+            title={t('cutEffects')}
+            checked={settings.cutEffects}
+            onCheckedChange={(cutEffects) => {
+              update('cutEffects', cutEffects);
+            }}
+          />
+          <SwitchRow
+            id="settings-note-spawn-light"
+            title={t('noteSpawnLight')}
+            checked={settings.noteSpawnLight}
+            onCheckedChange={(noteSpawnLight) => {
+              update('noteSpawnLight', noteSpawnLight);
+            }}
+          />
+          <SwitchRow
+            id="settings-note-debris"
+            title={t('noteDebris')}
+            checked={settings.noteDebris}
+            onCheckedChange={(noteDebris) => {
+              update('noteDebris', noteDebris);
+            }}
+          />
+          <SwitchRow
+            id="settings-world-smoke"
+            title={t('worldSmoke')}
+            checked={settings.worldSmoke}
+            onCheckedChange={(worldSmoke) => {
+              update('worldSmoke', worldSmoke);
+            }}
+          />
+          <SwitchRow
+            id="settings-world-particles"
+            title={t('worldParticles')}
+            checked={settings.worldParticles}
+            onCheckedChange={(worldParticles) => {
+              update('worldParticles', worldParticles);
+            }}
+          />
         </SettingsSection>
         <SettingsSection title={t('lighting')}>
           <SwitchRow

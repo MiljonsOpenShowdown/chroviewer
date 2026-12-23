@@ -5,6 +5,7 @@
   "type": "module",
   "scripts": {
     "start": "HOST=0.0.0.0 PORT=4000 node .output/server/index.mjs",
+    "dev:local": "vp dev --port 3502 --strictPort",
     "prepare": "vp config --no-agent",
     "api:generate": "node scripts/codegen/generate-api.ts",
     "api:regen": "node scripts/codegen/generate-api.ts --refresh",

@@ -63,7 +63,7 @@ test('keeps mixed sources and orders entries as ScoreSaber, BeatLeader, then URL
 });
 
 test('validating its own output changes nothing', () => {
-  for (const search of ['?ss=1,2', `?bl=3&${replayUrlA}&${replayUrlB}`, '?ss=1&map=abc1']) {
+  for (const search of ['?ss=1,2', `?bl=3&${replayUrlA}&${replayUrlB}`, '?ss=1&map=abc1', '?ss=1&look=Game']) {
     const once = parse(search);
     expect(z.parse(brSearchSchema, once)).toEqual(once);
   }

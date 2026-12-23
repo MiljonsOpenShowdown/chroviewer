@@ -145,6 +145,7 @@ export function useViewerSources({
   return {
     audioDataRef: files.audioDataRef,
     clearSource: files.clearSource,
+    coverRef: files.coverRef,
     coverUrl: files.coverUrl,
     hasLiveMap(hash: string) {
       return liveMapCache.has(hash);
@@ -179,6 +180,7 @@ export function useViewerSources({
     loadFiles(selectedFiles: File[]) {
       return files.loadFiles(selectedFiles, remote.resolveReplayMap);
     },
+    loadLocalMap: remote.loadLocalMap,
     loadLookup: remote.loadLookup,
     async fetchPreparedMap(reference: string, signal?: AbortSignal) {
       const value = reference.trim();

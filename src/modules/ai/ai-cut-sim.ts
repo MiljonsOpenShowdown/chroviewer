@@ -70,6 +70,8 @@ export interface SimCutResult {
   beforeCutRating: number;
   afterCutRating: number;
   score: number;
+  /** cut data as NoteCutInfo has it (Unity conventions); absent when nothing was cut */
+  cut?: { point: Vec3; normal: Vec3; saberDirection: Vec3; noteRotation: Quat };
 }
 
 // ── vectors ─────────────────────────────────────────────────────────────────
@@ -647,6 +649,12 @@ export function simulateNotes(
         cutTime: item(bd.time, i),
         saberType: left ? 0 : 1,
         saberSpeed: item(bd.speed, i),
+        cut: {
+          point: position(item(bd.time, i)),
+          normal: item(bd.segNormal, i),
+          saberDirection: norm(sub(item(bd.top, i), item(bd.top, i - 1))),
+          noteRotation: rot,
+        },
       });
       continue;
     }
@@ -658,6 +666,9 @@ export function simulateNotes(
     const cutDistance = Math.abs(dot(sub(center, item(bd.top, i)), planeNormal));
     const good = info.directionOk && info.speedOk && info.typeOk;
     const [before, after] = good ? swingRatings(bd, i, center, qRot(rot, [0, 0, 1])) : [0, 0];
+    // NoteCutInfo: the note centre dropped onto the cut plane; segNormal points the way the game's normal does
+    const normal = item(bd.segNormal, i);
+    const point = sub(center, mul(normal, dot(sub(center, item(bd.top, i)), normal)));
     results.push({
       noteId: note.noteId,
       spawnTime: note.time,
@@ -672,6 +683,7 @@ export function simulateNotes(
       beforeCutRating: before,
       afterCutRating: after,
       score: good ? noteScore(before, after, cutDistance, scoringType) : 0,
+      cut: { point, normal, saberDirection: norm(sub(item(bd.top, i), item(bd.top, i - 1))), noteRotation: rot },
     });
   }
   return results;

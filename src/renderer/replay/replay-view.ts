@@ -24,6 +24,11 @@ import {
   type ReplaySaberSettings,
 } from '../../core/viewer-settings';
 import type { FogUniforms } from '../bloomfog/pipeline';
+import { GameSaber } from '../game-objects/game-saber';
+import { GAME_RENDER_ORDER } from '../game-objects/object-materials';
+import { acquireObjectPack, type ObjectPack } from '../game-objects/object-pack';
+import { saberAttractionPoint } from '../game-objects/saber-attraction';
+import type { RendererLook } from '../look';
 import { NoodlePlayerTransform } from '../map/noodle-player-transform';
 import {
   createSaberCoreMaterial,
@@ -31,6 +36,7 @@ import {
   createSaberTrailMaterial,
 } from '../materials/map-object-materials';
 import { shaderUniformValue } from '../materials/shared';
+import { SCREEN_DISPLACEMENT_LAYER } from '../mirror/planar-mirror';
 import {
   applyCustomSaberBrightness,
   createCustomSaberInstance,
@@ -146,6 +152,10 @@ export class ReplayView {
   private hasSampledReplayPose = false;
   private lightshowMode: LightshowMode = 'full';
   private gameUIEnabled = true;
+  // Game look only: empty until the game's objects are there, the classic sabers are drawn so long
+  private gameSabers: GameSaber[] = [];
+  private readonly gameClock = { value: 0 };
+  private readonly releasePack: (() => void) | null = null;
 
   /**
    * `camera` null makes a render-only view, for the other players of a multi-player scene: it draws sabers, trails,
@@ -156,11 +166,12 @@ export class ReplayView {
     private readonly fog: FogUniforms,
     private readonly directionalLights: ReplayDirectionalLights,
     private readonly refreshMirrorMaterials: () => void,
+    private readonly look: RendererLook = 'classic',
   ) {
     this.gameplayHud = camera === null ? null : new ReplayGameplayHud();
     this.hudRoot = this.gameplayHud?.root ?? new Group();
     this.cameraController = camera === null ? null : new ReplayCameraController(camera);
-    this.replayHeadset = new ReplayHeadset(fog, directionalLights, refreshMirrorMaterials);
+    this.replayHeadset = new ReplayHeadset(fog, directionalLights, refreshMirrorMaterials, look);
     const metalMaterial = createReplaySurfaceMaterial(fog, directionalLights, SABER_METAL_SURFACE);
     const gripMaterial = createReplaySurfaceMaterial(fog, directionalLights, SABER_GRIP_SURFACE);
     const sabers = [
@@ -220,6 +231,20 @@ export class ReplayView {
     this.root.visible = false;
     void this.replayHeadset.load();
     this.applySaberModel();
+    if (look === 'game') this.releasePack = acquireObjectPack((pack) => this.createGameSabers(pack));
+  }
+
+  private createGameSabers(pack: ObjectPack) {
+    this.gameSabers = [
+      new GameSaber(pack, this.fog, this.gameClock, 'leftHand', this.replayLeftOffset, this.replayLeftHandTrack),
+      new GameSaber(pack, this.fog, this.gameClock, 'rightHand', this.replayRightOffset, this.replayRightHandTrack),
+    ];
+    for (const [index, saber] of this.gameSabers.entries()) {
+      saber.setColor(this.saberColors[index] ?? DEFAULT_COLORS.leftNote);
+      this.saberBodyMaterials.push(...saber.materials);
+    }
+    this.setSaberOpacity(this.saberOpacity);
+    this.applySaberModel();
   }
 
   get headPosition() {
@@ -266,6 +291,18 @@ export class ReplayView {
 
   get hasPoses() {
     return this.replay !== null && this.replay.poses.length > 0;
+  }
+
+  get songSpeed() {
+    return this.replay?.metadata.songSpeed || 1;
+  }
+
+  /** World position of the point on the saber that pulls the arcs at `time` (song seconds), false without poses. */
+  saberAttractionPoint(hand: number, time: number, target: Vector3) {
+    const name = hand === 0 ? 'leftHand' : 'rightHand';
+    if (!saberAttractionPoint(target, this.poseFrames, name, time, this.songSpeed)) return false;
+    (hand === 0 ? this.replayLeftHandTrack : this.replayRightHandTrack).localToWorld(target);
+    return true;
   }
 
   get poseFrames() {
@@ -443,6 +480,7 @@ export class ReplayView {
       const trail = this.replayTrails[index];
       const trailColor = shaderUniformValue(trail?.material, '_Color');
       trailColor?.setRGB(...color).convertSRGBToLinear();
+      this.gameSabers[index]?.setColor(color);
       for (const binding of this.customSaberColorBindings[index] ?? []) {
         const bindingColor = this.saberColors[binding.colorIndex];
         setCustomSaberMaterialColor(binding.material, bindingColor);
@@ -530,7 +568,9 @@ export class ReplayView {
     leftHanded = false,
   ) {
     if (this.replay === null) return;
+    this.gameClock.value = time;
     this.gameplayHud?.update(time);
+    if (this.look === 'game') this.orderFlyingScores();
     const sample = sampleReplayFrames(this.replay.poses, time);
     if (sample === null) return;
     resetTransform(this.replayPlayerRoot);
@@ -553,6 +593,19 @@ export class ReplayView {
     this.hasSampledReplayPose = true;
     this.updateTrails(time);
     this.cameraController?.update(this.replayHeadset.root, time);
+  }
+
+  // The game draws the scores over the shockwave. Here they would also be in the copy that the wave bends, which showed
+  // a second, dim score, so they go after both
+  private orderFlyingScores() {
+    // The HUD's children are its panels and the flying scores
+    for (const score of this.hudRoot.children[1]?.children ?? []) {
+      if (score.layers.mask === 1 << SCREEN_DISPLACEMENT_LAYER) continue;
+      score.traverse((object) => {
+        object.layers.set(SCREEN_DISPLACEMENT_LAYER);
+        object.renderOrder = GAME_RENDER_ORDER.flyingScore + (object.renderOrder > 1000 ? 1 : 0);
+      });
+    }
   }
 
   private applyTransform(target: Object3D, transform: ReplayTransform) {
@@ -602,7 +655,7 @@ export class ReplayView {
   private applySaberModel() {
     const settings = this.saberSettings;
     const custom = isCustomSaberModel(settings.saberModel);
-    for (const saber of this.replaySabers) saber.root.visible = settings.showSabers && !custom;
+    this.showBuiltInSabers(!custom);
     for (const root of this.customSaberRoots) {
       root.visible = settings.showSabers && custom && this.loadedCustomSaberModel === settings.saberModel;
       root.scale.set(settings.saberWidth, settings.saberWidth, 1);
@@ -625,6 +678,15 @@ export class ReplayView {
       tip.position.set(0, 0, -tipDistance * scale);
       trailBase.position.set(0, 0, -baseDistance * scale);
     }
+  }
+
+  private showBuiltInSabers(visible: boolean) {
+    const game = this.gameSabers.length > 0;
+    for (const saber of this.replaySabers) saber.root.visible = this.saberSettings.showSabers && visible && !game;
+    for (const saber of this.gameSabers) saber.setSettings(this.saberSettings, visible);
+    // A custom saber keeps its own trail
+    if (!game) return;
+    for (const trail of this.replayTrails) trail.mesh.visible = this.saberSettings.showSaberTrails && !visible;
   }
 
   private clearCustomSabers() {
@@ -679,11 +741,19 @@ export class ReplayView {
       if (generation !== this.customSaberLoadGeneration) return;
       console.error(`Unable to load custom saber model ${model}`, error);
       this.loadedCustomSaberModel = 'default';
-      for (const saber of this.replaySabers) saber.root.visible = this.saberSettings.showSabers;
+      this.showBuiltInSabers(true);
     }
   }
 
   private updateTrails(time: number) {
+    if (this.gameSabers.length > 0 && !this.replayTrails.some((trail) => trail.mesh.visible)) {
+      for (const [index, saber] of this.gameSabers.entries()) {
+        const hand = index === 0 ? this.replayLeftHand : this.replayRightHand;
+        saber.updateTrail(this.poseFrames, time, this.songSpeed, hand);
+      }
+      this.root.updateMatrixWorld(true);
+      return;
+    }
     for (const trail of this.replayTrails) {
       const timeUniform: IUniform<number> | undefined = trail.material.uniforms._Time;
       if (timeUniform !== undefined) timeUniform.value = time;
@@ -711,6 +781,8 @@ export class ReplayView {
     this.disposed = true;
     this.customSaberLoadGeneration++;
     this.clearCustomSabers();
+    for (const saber of this.gameSabers) saber.dispose();
+    this.releasePack?.();
     this.replayHeadset.dispose();
     this.nameLabel?.dispose();
     this.gameplayHud?.dispose();

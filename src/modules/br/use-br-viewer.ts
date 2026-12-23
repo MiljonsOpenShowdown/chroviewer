@@ -21,6 +21,7 @@ import type { ReplayPlayerView } from '../../renderer/map-view';
 import { DEFAULT_RENDER_PERFORMANCE } from '../../renderer/render-performance';
 import { parseMapPackage } from '../viewer/parse-map-package';
 import { replayMapRenderOptions } from '../viewer/replay-map-render-options';
+import { useRendererLook } from '../viewer/use-renderer-look';
 import { useSongTransport } from '../viewer/use-song-transport';
 import { useViewerRenderer } from '../viewer/use-viewer-renderer';
 import { useViewerSettingsSync } from '../viewer/use-viewer-settings-sync';
@@ -48,6 +49,7 @@ interface LoadedBrMap {
  */
 export function useBrViewer(session: BrSession) {
   const t = useTranslations('viewer');
+  const look = useRendererLook();
   const [settings, setSettings] = useState(() => loadViewerSettings());
   const settingsRef = useRef(settings);
   settingsRef.current = settings;
@@ -77,6 +79,7 @@ export function useBrViewer(session: BrSession) {
     settingsRef,
     performance: DEFAULT_RENDER_PERFORMANCE,
     skipInitialMenuEnvironment: true,
+    songAudio: transport.songAudio,
     setError,
   });
   const { reportEnvironmentError } = useViewerSettingsSync({
@@ -95,13 +98,11 @@ export function useBrViewer(session: BrSession) {
   });
   const players = useMemo(
     () =>
-      session.players.map(
-        (player, index): ReplayPlayerView => ({
-          replay: mirrorLeftHandedReplay(player.replay),
-          name: player.name,
-          colors: playerColors(index),
-        }),
-      ),
+      session.players.map((player, index): ReplayPlayerView => ({
+        replay: mirrorLeftHandedReplay(player.replay),
+        name: player.name,
+        colors: playerColors(index),
+      })),
     [session],
   );
   const resolvedNames = useBrPlayerNames(session.players);
@@ -201,6 +202,7 @@ export function useBrViewer(session: BrSession) {
           replayEnvironmentId: row.replayEnvironmentId,
           usesChromaOrNoodle: row.infoDifficulty.usesChromaOrNoodle,
           mapColorScheme: row.colorScheme,
+          cover: parsed.value.cover,
         },
         clock,
       });
@@ -233,6 +235,7 @@ export function useBrViewer(session: BrSession) {
           selection.replayEnvironmentId,
           selection.usesChromaOrNoodle,
         ),
+        look,
       );
       const environmentResult = await view.setEnvironment(environmentId, selection.data.chromaEnvironment);
       if (cancelled) return;
@@ -244,7 +247,11 @@ export function useBrViewer(session: BrSession) {
       activeSelectionRef.current = { ...selection, environmentId };
       view.setBeatSource(() => 0);
       // Sabers always get each player's own colours; notes and environment follow the colour settings
-      view.setMap(selection.data, colorOverride(currentSettings, selection.mapColorScheme, focusedReplay?.metadata));
+      view.setMap(
+        selection.data,
+        colorOverride(currentSettings, selection.mapColorScheme, focusedReplay?.metadata),
+        selection.cover,
+      );
       view.setReplayPlayers(
         players.map((player, index) => ({ ...player, name: namesRef.current[index] ?? player.name })),
         focused,

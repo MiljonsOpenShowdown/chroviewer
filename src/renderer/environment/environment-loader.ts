@@ -1,7 +1,18 @@
 import type { ChromaEnvironmentData } from '../../core/chroma-environment';
+import { collectFireEffects } from '../game-stage/fire-effects';
+import { collectGameMotion } from '../game-stage/game-motion';
+import { collectMotionPresets } from '../game-stage/motion-presets';
+import { buildSdfPoints } from '../game-stage/sdf-points';
+import { collectSpectrumEffects } from '../game-stage/spectrum-effects';
+import { loadGameStageAssets } from '../game-stage/stage-assets';
+import { gameStagePack } from '../game-stage/stage-packs';
+import { buildStageSwitches, collectColorArrays, materialSwitchTarget } from '../game-stage/stage-switches';
+import { buildTubeCollisions } from '../game-stage/tube-collisions';
+import type { RendererLook } from '../look';
 import { buildChromaEnvironmentVariant } from './chroma-environment';
 import { CHROMA_MATERIAL_SUPPORT_ID, mergeChromaMaterialPresets } from './chroma-material-assets';
 import { loadEnvironmentAssets, type LoadedEnvironmentAssets } from './environment-assets';
+import { resolveEnvironmentId } from './environment-catalog';
 import { buildEnvironmentGlsColors } from './environment-gls-color';
 import { buildEnvironmentGlsFxGroups } from './environment-gls-fx';
 import { buildEnvironmentLighting } from './environment-lighting';
@@ -30,10 +41,30 @@ export function buildEnvironment(
       : buildChromaEnvironmentVariant(data, chromaEnvironment);
   const scene = buildEnvironmentScene(variant.data, materialContext, chromaEnvironment !== undefined);
   const lighting = buildEnvironmentLighting(variant.data, materialContext, scene);
-  const reflections = buildEnvironmentReflections(variant.data, scene, lighting);
+  const reflections = (materialContext.gameStage === undefined ? buildEnvironmentReflections : buildTubeCollisions)(
+    variant.data,
+    scene,
+    lighting,
+  );
   const motion = buildEnvironmentMotion(variant.data, scene.nodes);
-  const glsColorGroups = buildEnvironmentGlsColors(variant.data, scene, lighting);
-  const glsFxGroups = buildEnvironmentGlsFxGroups(variant.data, scene.objectShaderMaterials, scene.nodes);
+  const gameMotion =
+    materialContext.gameStage === undefined
+      ? undefined
+      : collectGameMotion(variant.data, scene.nodes, motion.ringGroups);
+  const glsColorGroups = buildEnvironmentGlsColors(
+    variant.data,
+    scene,
+    lighting,
+    materialContext.gameStage !== undefined,
+  );
+  const sdfPoints = materialContext.gameStage === undefined ? undefined : buildSdfPoints(variant.data, scene);
+  const glsFxGroups = buildEnvironmentGlsFxGroups(
+    variant.data,
+    scene.objectShaderMaterials,
+    scene.nodes,
+    (fx) => materialSwitchTarget(variant.data, scene, materialContext, lighting.materialLights, fx),
+    sdfPoints?.radiusTarget,
+  );
   scene.root.traverse((node) => {
     node.updateMatrix();
     node.matrixAutoUpdate = false;
@@ -45,18 +76,32 @@ export function buildEnvironment(
     lightSegments: lighting.lightSegments,
     materialLights: lighting.materialLights,
     backgroundGradient: lighting.backgroundGradient,
-    rotations: motion.rotations,
+    rotations: gameMotion?.menuRotations ?? motion.rotations,
     ringGroups: motion.ringGroups,
     glsColorGroups,
     glsRotationGroups: motion.glsRotationGroups,
     glsTranslationGroups: motion.glsTranslationGroups,
     glsFxGroups,
-    eventSwitches: scene.eventSwitches,
+    eventSwitches:
+      materialContext.gameStage === undefined
+        ? scene.eventSwitches
+        : [...scene.eventSwitches, ...buildStageSwitches(variant.data, scene, materialContext.gameStage.textures)],
     boostSwitches: scene.boostSwitches,
     directionalLights: lighting.directionalLights,
+    fires: collectFireEffects(variant.data, scene),
+    colorArrays: materialContext.gameStage === undefined ? undefined : collectColorArrays(variant.data, scene),
+    gameMotion,
+    motionPresets: collectMotionPresets(variant.data.motionPresets, scene),
+    spectrum:
+      materialContext.gameStage === undefined
+        ? undefined
+        : collectSpectrumEffects(variant.data, scene, materialContext.gameStage.spectrum.value),
     bakedReflectionProbe: materialContext.bakedReflectionProbe,
     data: variant.data,
     chromaEnvironment: variant.source,
+    chromaOnlyNodes: variant.data.objects.flatMap(({ chromaOnly, active }, index) =>
+      chromaOnly === true && active ? (scene.nodes[index] ?? []) : [],
+    ),
     chromaTracks: new Map(
       [...variant.tracks].map(([track, indices]) => [track, indices.flatMap((index) => scene.nodes[index] ?? [])]),
     ),
@@ -97,16 +142,58 @@ export function buildEnvironment(
     ),
     applyChromaRemoval: scene.applyChromaRemoval,
     enforceChromaRemoval: scene.enforceChromaRemoval,
+    setWorldSmokeVisible: scene.setWorldSmokeVisible,
+    setWorldParticlesVisible: scene.setWorldParticlesVisible,
+    particles: scene.particles,
     applyConstraints: scene.applyConstraints,
     syncInstancedMeshes: scene.syncInstancedMeshes,
-    applyReflections: reflections.apply,
+    applyReflections:
+      sdfPoints === undefined
+        ? reflections.apply
+        : (segments) => {
+            sdfPoints.update();
+            reflections.apply(segments);
+          },
     dispose() {
       reflections.dispose();
       scene.disposeInstancedMeshes();
-      for (const geometry of scene.geometries.values()) geometry.dispose();
+      for (const [name, geometry] of scene.geometries) {
+        if (variant.data.meshes[name]?.shared !== true) geometry.dispose();
+      }
       for (const material of scene.materialInstances) material.dispose();
     },
   };
+}
+
+async function loadGameStage(
+  id: string,
+  materialContext: EnvironmentMaterialContext,
+  signal?: AbortSignal,
+  chromaEnvironment?: ChromaEnvironmentData,
+) {
+  const { data, textures, bakedReflectionProbe, gameStage, dispose } = await loadGameStageAssets(id, signal);
+  try {
+    const environment = buildEnvironment(
+      data,
+      {
+        ...materialContext,
+        textures,
+        bakedReflectionProbe,
+        // Views that share the assets can play different songs
+        gameStage: { ...gameStage, spectrum: { value: new Float32Array(64) } },
+      },
+      chromaEnvironment,
+    );
+    const disposeEnvironment = environment.dispose;
+    environment.dispose = () => {
+      disposeEnvironment();
+      dispose();
+    };
+    return environment;
+  } catch (error) {
+    dispose();
+    throw error;
+  }
 }
 
 export async function loadEnvironment(
@@ -114,7 +201,21 @@ export async function loadEnvironment(
   materialContext: EnvironmentMaterialContext,
   signal?: AbortSignal,
   chromaEnvironment?: ChromaEnvironmentData,
+  look: RendererLook = 'classic',
 ) {
+  let gameStageError: string | undefined;
+  if (look === 'game') {
+    if (gameStagePack(id) !== undefined) {
+      try {
+        return await loadGameStage(id, materialContext, signal, chromaEnvironment);
+      } catch (error) {
+        signal?.throwIfAborted();
+        gameStageError = `the game stage of ${id} did not load (${error instanceof Error ? error.message : String(error)}), the classic stage is shown`;
+        console.warn(`The game stage of ${id} did not load, the classic stage is used instead`, error);
+      }
+    }
+    id = resolveEnvironmentId(id);
+  }
   const assets = await loadEnvironmentAssets(id, signal);
   let supportAssets: LoadedEnvironmentAssets | undefined;
   try {
@@ -139,6 +240,7 @@ export async function loadEnvironment(
       supportAssets?.dispose();
     }
     environment.dispose = dispose;
+    environment.gameStageError = gameStageError;
     return environment;
   } catch (error) {
     assets.dispose();

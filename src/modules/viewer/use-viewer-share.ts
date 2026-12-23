@@ -8,6 +8,7 @@ import { isForcedLightshowMode, type LightshowMode } from '../../core/lighting/b
 import { settingsForShareCategories, type ShareSettingsCategory } from '../../core/share-link';
 import type { ViewerSettings } from '../../core/viewer-settings';
 import type { LiveTarget } from '../live/live-types';
+import { lookSearch, useRendererLook } from './use-renderer-look';
 import type { TransportTime } from './use-song-transport';
 import { viewerSearchForShare, type ViewerShareSource } from './viewer-search';
 import { quantizedBeatAt } from './viewer-timeline';
@@ -43,6 +44,7 @@ export function useViewerShare({
   time,
 }: UseViewerShareOptions) {
   const router = useRouter();
+  const look = useRendererLook();
   const t = useTranslations('viewer');
   const [categories, setCategories] = useState<ShareSettingsCategory[]>([]);
   const [includeTimecode, setIncludeTimecode] = useState(true);
@@ -71,23 +73,34 @@ export function useViewerShare({
         : scoreIdBL !== null
           ? { type: 'score-bl', scoreId: scoreIdBL }
           : sourceLink?.type === 'map'
-            ? { type: 'map', mapKey: sourceLink.url, difficultyIndex: selectedDifficultyIndex < 0 ? undefined : selectedDifficultyIndex }
+            ? {
+                type: 'map',
+                mapKey: sourceLink.url,
+                difficultyIndex: selectedDifficultyIndex < 0 ? undefined : selectedDifficultyIndex,
+              }
             : sourceLink?.type === 'replay'
               ? { type: 'replay', replayUrl: sourceLink.url }
               : mapIdentity !== null
-                ? { type: 'map', mapKey: mapIdentity.key, difficultyIndex: selectedDifficultyIndex < 0 ? undefined : selectedDifficultyIndex }
+                ? {
+                    type: 'map',
+                    mapKey: mapIdentity.key,
+                    difficultyIndex: selectedDifficultyIndex < 0 ? undefined : selectedDifficultyIndex,
+                  }
                 : null;
 
   function shareUrlFor(selectedCategories: readonly ShareSettingsCategory[], includeBeat: boolean, seconds: number) {
     if (source === null) return null;
     const location = router.buildLocation({
       to: '/',
-      search: viewerSearchForShare(
-        source,
-        includeBeat ? quantizedBeatAt(seconds, songBpm, beatStep) : undefined,
-        settingsForShareCategories(settings, selectedCategories),
-        isForcedLightshowMode(lightshowMode) ? lightshowMode : undefined,
-      ),
+      search: {
+        ...viewerSearchForShare(
+          source,
+          includeBeat ? quantizedBeatAt(seconds, songBpm, beatStep) : undefined,
+          settingsForShareCategories(settings, selectedCategories),
+          isForcedLightshowMode(lightshowMode) ? lightshowMode : undefined,
+        ),
+        ...lookSearch(look),
+      },
     });
     return new URL(location.href, window.location.origin).href;
   }

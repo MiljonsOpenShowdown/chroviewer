@@ -26,7 +26,7 @@ import { useTranslations } from 'use-intl';
 import { isForcedLightshowMode, type LightshowMode } from '../../core/lighting/basic-light';
 import { closestCut, cutAngleTolerance, cutSlice } from '../../core/replay/cut-slice';
 import { defaultViewerSettings, loadViewerSettings, sanitizeViewerSettings } from '../../core/viewer-settings';
-import { environmentCatalog } from '../../renderer/environment/environment-catalog';
+import { environmentsForLook } from '../../renderer/game-environments';
 import { AI_DIFFICULTY_RANKS } from '../ai/ai-map';
 import { setBrPendingFiles } from '../br/br-pending-files';
 import { useLightshowShowcase } from '../lightshow-showcase/use-lightshow-showcase';
@@ -59,6 +59,8 @@ import { useLoopCapture } from './loop-capture';
 import { buildTimelineMarkers } from './timeline-markers';
 import { TransportControls } from './transport/transport-controls';
 import { AI_PLAYER_CHOICE, useAiModelAvailability, useAiPlayers, useAiPreview, type AiPlayTarget } from './use-ai-play';
+import { useEmbedMapControl } from './use-embed-map-control';
+import { lookSearch, useRendererLook } from './use-renderer-look';
 import { useSongTransport, useTransportTime } from './use-song-transport';
 import { useViewerControls } from './use-viewer-controls';
 import { useViewerSession } from './use-viewer-session';
@@ -107,6 +109,7 @@ interface ViewerShellProps {
 export function ViewerShell({ multiview }: ViewerShellProps = {}) {
   const router = useRouter();
   const routeSearch = useSearch({ from: '/' });
+  const look = useRendererLook();
   // Multiview tiles use the broadcast preset unless their settings say qualityPreset ""
   const multiviewBroadcast = multiview?.settings?.qualityPreset !== '';
   const search =
@@ -149,7 +152,7 @@ export function ViewerShell({ multiview }: ViewerShellProps = {}) {
     taLiveSource || search.previewSource !== undefined || search.showcase === true || search.poolShowcase === true;
   const externallyConfiguredSettings =
     embeddedSource || multiview !== undefined || hasExternallyConfiguredSettings(search);
-  const [performance, setPerformance] = useState(() => renderPerformanceForSearch(search));
+  const [performance, setPerformance] = useState(() => renderPerformanceForSearch({ ...search, look }));
   const embedded = search.embed === true;
   const [settings, setSettings] = useState(() => {
     // Isolated embeds must be deterministic: defaults first, then URL/message
@@ -235,7 +238,10 @@ export function ViewerShell({ multiview }: ViewerShellProps = {}) {
     lightshowModeRef,
     authoritativeLightshowMode: authoritativeLights,
     skipInitialMenuEnvironment:
-      search.map !== undefined || search.scoreId !== undefined || search.scoreIdBL !== undefined,
+      search.map !== undefined ||
+      search.mapZip !== undefined ||
+      search.scoreId !== undefined ||
+      search.scoreIdBL !== undefined,
     setActivePanel,
     setError,
     setLightshowMode,
@@ -266,7 +272,7 @@ export function ViewerShell({ multiview }: ViewerShellProps = {}) {
       masterVolume: multiview.masterVolume,
       hitsoundVolume: multiview.hitsoundVolume,
     };
-    setPerformance(replaceRenderPerformance(values));
+    setPerformance(replaceRenderPerformance(values, look));
     setSettings((current) => sanitizeViewerSettings({ ...current, ...dynamicSettingsPatch(values) }));
   }, [multiviewSettingsSignature]);
   const liveTarget: LiveTarget | null =
@@ -293,7 +299,7 @@ export function ViewerShell({ multiview }: ViewerShellProps = {}) {
       if (window.location.search === lastSearch) return;
       lastSearch = window.location.search;
       const values = dynamicLocationValues();
-      setPerformance(replaceRenderPerformance(values));
+      setPerformance(replaceRenderPerformance(values, look));
       setSettings((current) => sanitizeViewerSettings({ ...current, ...dynamicSettingsPatch(values) }));
       const lights = [...new URLSearchParams(window.location.search)].find(
         ([key]) => key.toLowerCase() === 'lights',
@@ -387,7 +393,7 @@ export function ViewerShell({ multiview }: ViewerShellProps = {}) {
         ...(Number.isFinite(hitsoundVolume) ? { hitsoundVolume } : {}),
         ...(typeof data.lights === 'string' ? { lights: data.lights } : {}),
       });
-      setPerformance((current) => updateRenderPerformance(current, performancePatch));
+      setPerformance((current) => updateRenderPerformance(current, performancePatch, look));
       setSettings((current) => {
         return sanitizeViewerSettings({
           ...current,
@@ -809,6 +815,22 @@ export function ViewerShell({ multiview }: ViewerShellProps = {}) {
   };
   const transportRef = useRef(transport);
   transportRef.current = transport;
+  useEmbedMapControl({
+    enabled: embedded && search.mapZip !== undefined && multiview === undefined,
+    parentOrigin: search.parentOrigin,
+    status:
+      error !== ''
+        ? 'error'
+        : transport.duration > 0 && session.selectedKey !== '' && !session.difficultyLoading
+          ? 'ready'
+          : 'loading',
+    error,
+    transport,
+    selected: selectedInfoDifficulty,
+    loadLocalMap: sources.loadLocalMap,
+    pendingViewRef: sources.pendingSharedViewRef,
+    setError,
+  });
   // A recorded replay has no live connection: it is ready once its map and
   // replay are loaded, and stays ready while paused so it remains in sync.
   const replayStatus: LiveStatus =
@@ -1053,6 +1075,7 @@ export function ViewerShell({ multiview }: ViewerShellProps = {}) {
               ss: ids('scoresaber') || undefined,
               bl: ids('beatleader') || undefined,
               replayUrl: urls.length === 0 ? undefined : urls,
+              ...lookSearch(look),
             },
           });
         }}
@@ -1098,7 +1121,7 @@ export function ViewerShell({ multiview }: ViewerShellProps = {}) {
                     if (row !== undefined) void session.selectDifficulty(row);
                   }}
                   onBack={() => {
-                    void router.navigate({ to: '/', search: {}, replace: true, reloadDocument: true });
+                    void router.navigate({ to: '/', search: lookSearch(look), replace: true, reloadDocument: true });
                   }}
                   onCopyError={() => {
                     setError(t('errors.copyMapInfo'));
@@ -1130,7 +1153,7 @@ export function ViewerShell({ multiview }: ViewerShellProps = {}) {
                 chatOpen={liveChatOpen}
                 party={party}
                 onLeave={() => {
-                  void router.navigate({ to: '/', search: {}, replace: true });
+                  void router.navigate({ to: '/', search: lookSearch(look), replace: true });
                 }}
                 onChatOpenChange={changeLiveChatOpen}
               />
@@ -1307,7 +1330,7 @@ export function ViewerShell({ multiview }: ViewerShellProps = {}) {
         <SettingsDrawer
           open={settingsOpen}
           settings={partyActive && !partyIsHost ? effectiveSettings : settings}
-          environments={environmentCatalog}
+          environments={environmentsForLook(look)}
           hasReplay={sources.replayRef.current !== null}
           isMapPreview={session.selectedKey !== '' && sources.replayRef.current === null}
           onChange={(nextSettings) => {
