@@ -1,7 +1,8 @@
 import { Mesh, type Object3D } from 'three';
 
 import { createBackgroundGradientMaterial } from '../materials/scene-materials';
-import { shaderUniformValue } from '../materials/shared';
+import { createStageLight, type StageLightData } from '../game-stage/stage-lights';
+import { shaderColorUniform, shaderUniformValue } from '../materials/shared';
 import { evaluateAnimationCurve } from './animation-curve';
 import { componentAt, referenceKey, rendererObjectsForMpbController } from './environment-component-utils';
 import { fullscreenTriangleGeometry } from './environment-geometry';
@@ -9,6 +10,7 @@ import { backgroundGradientTransform, lightBindings, lightSegment } from './envi
 import type {
   EnvironmentBackgroundGradient,
   EnvironmentDirectionalLight,
+  EnvironmentLightBinding,
   EnvironmentLightSegment,
   EnvironmentMaterialLight,
 } from './environment-runtime';
@@ -38,6 +40,9 @@ export interface EnvironmentLighting {
 
 const SKY_GRADIENT_WIDTH = 128;
 
+const stageLightFor = (data: StageLightData | undefined, bindings?: EnvironmentLightBinding[]) =>
+  data === undefined ? undefined : createStageLight(data, bindings);
+
 export function buildEnvironmentLighting(
   data: EnvironmentData,
   materialContext: EnvironmentMaterialContext,
@@ -46,7 +51,13 @@ export function buildEnvironmentLighting(
   const lightSegments: EnvironmentLightSegment[] = [];
   const materialLights: EnvironmentMaterialLight[] = [];
   addBackgroundGradients(data, materialContext, scene, materialLights);
-  const parametricTargets = addParametricLights(data, scene, lightSegments, materialLights);
+  const parametricTargets = addParametricLights(
+    data,
+    scene,
+    lightSegments,
+    materialLights,
+    materialContext.gameStage !== undefined,
+  );
   addRectangleFakeGlowLights(data, scene, materialLights);
   addCombinedMaterialLights(data, scene, materialLights);
   return {
@@ -102,23 +113,25 @@ function objectActiveInHierarchy(data: EnvironmentData, index: number) {
 
 function buildDirectionalLights(data: EnvironmentData, scene: EnvironmentSceneBuild) {
   const directionalLights: EnvironmentDirectionalLight[] = [];
+  const orders = new Map<EnvironmentDirectionalLight, number>();
   data.objects.forEach((object, index) => {
     for (const light of object.components?.DirectionalLight ?? []) {
       if (!light.enabled) continue;
       const controller = (object.components?.DirectionalLightsController ?? []).find(
         (candidate) => candidate.enabled && candidate.Light.obj === index,
       );
-      const inputs = (controller?.LightIntensityData ?? []).flatMap((reference) => {
-        if (reference.component !== 'LightIntensityController') return [];
-        const input = componentAt(data, reference.obj, 'LightIntensityController', reference.componentIndex ?? 0);
-        if (!input?.enabled) return [];
-        const effects = scene.lightEffectsByTarget.get(referenceKey(reference)) ?? [];
-        return lightBindings(effects, input.ID).map((binding) => ({
-          binding,
-          intensity: input.Intensity ?? 1,
-        }));
-      });
-      directionalLights.push({
+      const inputs = (controller?.LightIntensityData ?? []).flatMap(
+        (reference): EnvironmentDirectionalLight['inputs'] => {
+          if (reference.component !== 'LightIntensityController') return [];
+          const input = componentAt(data, reference.obj, 'LightIntensityController', reference.componentIndex ?? 0);
+          if (!input?.enabled) return [];
+          const intensity = input.Intensity ?? 1;
+          if (input.GroupLight !== undefined) return [{ groupLight: input.GroupLight, intensity }];
+          const effects = scene.lightEffectsByTarget.get(referenceKey(reference)) ?? [];
+          return lightBindings(effects, input.ID).map((binding) => ({ binding, intensity }));
+        },
+      );
+      const directionalLight: EnvironmentDirectionalLight = {
         node: scene.nodes[index] ?? scene.root,
         color: [light.Color[0], light.Color[1], light.Color[2]],
         intensity: light.Intensity,
@@ -127,10 +140,15 @@ function buildDirectionalLights(data: EnvironmentData, scene: EnvironmentSceneBu
         maxIntensity: controller?.MaxIntensity ?? 1,
         multiplyColorByAlpha: controller?.MultiplyColorByAlpha !== 0,
         mixType: controller?.MixType ?? 0,
+        stage: stageLightFor(controller?.StageLight),
+        gates: light.Gates,
         inputs,
-      });
+      };
+      directionalLights.push(directionalLight);
+      if (light.Order !== undefined) orders.set(directionalLight, light.Order);
     }
   });
+  if (orders.size > 0) directionalLights.sort((a, b) => (orders.get(a) ?? 0) - (orders.get(b) ?? 0));
   return directionalLights;
 }
 
@@ -158,13 +176,34 @@ function addBackgroundGradients(
         componentIndex,
       };
       const effects = scene.lightEffectsByTarget.get(referenceKey(reference)) ?? [];
+      const stage = stageLightFor(controller.StageLight);
+      if (stage?.data.kind === 'tint') {
+        stage.nodes = stage.data.drivers.map((driver) =>
+          driver.node === undefined ? undefined : scene.nodes[driver.node.obj],
+        );
+      }
       materialLights.push({
         materials: [material],
+        stage,
         bindings: lightBindings(effects, controller.ID),
         intensityMultiplier: 1,
         node: mesh,
         colorProperty: '_TintColor',
-        transform: backgroundGradientTransform(controller),
+        transform: controller.LightIntensityData === undefined ? backgroundGradientTransform(controller) : undefined,
+        combined:
+          controller.LightIntensityData === undefined
+            ? undefined
+            : {
+                inputs: combinedInputs(data, scene, controller.LightIntensityData),
+                intensity: controller.Intensity,
+                maxIntensity: controller.MaxIntensity,
+                multiplyColorByAlpha: controller.MultiplyColorByAlpha !== 0,
+                mixType: controller.MixType,
+                setAlphaOnly: false,
+                alphaIntoColor: false,
+                setColorOnly: false,
+                grayscale: controller.Grayscale,
+              },
       });
     });
   });
@@ -175,13 +214,14 @@ function addParametricLights(
   scene: EnvironmentSceneBuild,
   lightSegments: EnvironmentLightSegment[],
   materialLights: EnvironmentMaterialLight[],
+  gameLook: boolean,
 ) {
   const parametricTargets = new Map<string, EnvironmentParametricTarget>();
   const reflectionLights = new Set(
     data.objects.flatMap((object) =>
-      (object.components?.LightReflection ?? []).flatMap((reflection) =>
-        reflection.ParametricLightReflection.map((bounce) => bounce.Light.obj),
-      ),
+      (object.components?.LightReflection ?? [])
+        .flatMap((reflection) => reflection.ParametricLightReflection.map((bounce) => bounce.Light.obj))
+        .concat((object.components?.TubeCollision ?? []).flatMap(({ Lights }) => Lights.map(({ Light }) => Light.obj))),
     ),
   );
   data.objects.forEach((object, index) => {
@@ -199,7 +239,9 @@ function addParametricLights(
             componentIndex: controllerIndex,
           }),
         ) ?? [];
+      const stage = stageLightFor(controller.StageLight, lightBindings(bindings, controller.ID));
       const segment = lightSegment(controller, node, data, bindings);
+      segment.stage = stage;
       lightSegments.push(segment);
       const lengthSetters: ((length: number, collisionLength: number, startAlpha: number) => void)[] = [];
       function setLength(
@@ -253,6 +295,8 @@ function addParametricLights(
         let currentLength = controller.Length;
         let currentCollisionLength = Number.POSITIVE_INFINITY;
         let currentStartAlpha = controller.StartAlpha;
+        // The game look can drive the end width: only the first call sets it
+        let widthsSet = false;
         if (box !== undefined && box.UpdateTransform !== 0) bindingTarget.matrixTargets.push(lightTransform);
         const applyAlpha = (alpha: number) => {
           currentAlpha = alpha;
@@ -261,14 +305,14 @@ function addParametricLights(
             renderer.visible =
               initialRendererVisible &&
               (controller.DisableRenderersOnZeroAlpha === 0 || alpha > 0.01) &&
-              (chromaGenerated || !opaque || renderedAlpha * renderedAlpha > OPAQUE_LIGHT_MIN_EMISSION);
+              (gameLook || chromaGenerated || !opaque || renderedAlpha * renderedAlpha > OPAQUE_LIGHT_MIN_EMISSION);
           }
           const lengthFactor =
             controller.MultiplyLengthByAlpha === 0 ? 1 : evaluateAnimationCurve(controller.AlphaToLengthCurve, alpha);
           let widthFactor = 1;
           if (controller.ThickenWithDistance !== 0) {
             const range = controller.MaxDistance - controller.MinDistance;
-            const worldZ = node.matrixWorld.elements[14];
+            const worldZ = node.matrixWorld.elements[14] * (gameLook ? -1 : 1);
             const distance = range === 0 ? 0 : Math.min(Math.max((worldZ - controller.MinDistance) / range, 0), 1);
             const thickening = evaluateAnimationCurve(controller.ThickenCurve, distance);
             widthFactor =
@@ -333,11 +377,16 @@ function addParametricLights(
                 alphaStart,
                 clippedAlphaEnd,
                 controller.OverrideChildrenWidth === 0 ? sprite.WidthStart : controller.StartWidth,
-                controller.OverrideChildrenWidth === 0 ? sprite.WidthEnd : controller.EndWidth,
+                widthsSet
+                  ? (alphaWidth.w ?? 1)
+                  : controller.OverrideChildrenWidth === 0
+                    ? sprite.WidthEnd
+                    : controller.EndWidth,
               );
               const size = shaderUniformValue(material, '_SizeParams');
               size?.set(width * sprite.WidthMultiplier, length, controller.Center, width * 2 * sprite.WidthMultiplier);
             }
+            widthsSet = gameLook;
           }
         };
         lengthSetters.push((length, collisionLength, startAlpha) => {
@@ -348,12 +397,21 @@ function addParametricLights(
         });
         const materialLight: EnvironmentMaterialLight = {
           materials: targetMaterials,
+          stage,
           bindings: lightBindings(bindings, controller.ID),
           intensityMultiplier,
           minimumAlpha: controller.MinAlpha,
           applyAlpha,
         };
-        applyAlpha(1);
+        const fixed = controller.StaticColor;
+        applyAlpha(fixed?.[3] ?? 1);
+        if (fixed !== undefined) {
+          for (const material of targetMaterials) {
+            shaderColorUniform(material, '_Color')?.setRGB(fixed[0], fixed[1], fixed[2]);
+            const alpha = material.uniforms._ColorAlpha;
+            if (alpha !== undefined) alpha.value = Math.max(fixed[3] * intensityMultiplier, controller.MinAlpha);
+          }
+        }
         materialLights.push(materialLight);
         bindingTarget.materialLights.push(materialLight);
       }
@@ -392,11 +450,29 @@ function addRectangleFakeGlowLights(
         ) ?? [];
       materialLights.push({
         materials: targetMaterials,
+        stage: stageLightFor(controller.StageLight, lightBindings(effects, controller.ID)),
         bindings: lightBindings(effects, controller.ID),
         intensityMultiplier: controller.AlphaMultiplier,
         minimumAlpha: controller.MinAlpha,
       });
     }
+  });
+}
+
+function combinedInputs(data: EnvironmentData, scene: EnvironmentSceneBuild, references: ObjectReference[]) {
+  return references.flatMap((reference) => {
+    if (reference.component !== 'LightIntensityController') return [];
+    const input = componentAt(data, reference.obj, 'LightIntensityController', reference.componentIndex ?? 0);
+    if (input?.enabled !== true) return [];
+    const effects = scene.lightEffectsByTarget.get(referenceKey(reference)) ?? [];
+    if (effects.length === 0 && input.GroupLight === undefined) return [];
+    return [
+      {
+        bindings: lightBindings(effects, input.ID),
+        groupLight: input.GroupLight,
+        intensity: input.Intensity ?? 1,
+      },
+    ];
   });
 }
 
@@ -411,36 +487,30 @@ function addCombinedMaterialLights(
       const rendererIndex = controller.MeshRenderer?.obj ?? objectIndex;
       const materials = scene.objectShaderMaterials[rendererIndex] ?? [];
       if (materials.length === 0) continue;
-      const inputs = controller.LightIntensityData.flatMap((reference) => {
-        if (reference.component !== 'LightIntensityController') return [];
-        const input = componentAt(data, reference.obj, 'LightIntensityController', reference.componentIndex ?? 0);
-        if (input?.enabled !== true) return [];
-        const effects = scene.lightEffectsByTarget.get(referenceKey(reference)) ?? [];
-        if (effects.length === 0) return [];
-        return [
-          {
-            bindings: lightBindings(effects, input.ID),
-            intensity: input.Intensity ?? 1,
-          },
-        ];
-      });
-      if (inputs.length === 0) continue;
+      const inputs = combinedInputs(data, scene, controller.LightIntensityData);
+      const stage = stageLightFor(controller.StageLight);
+      if (inputs.length === 0 && stage === undefined) continue;
       materialLights.push({
         materials,
+        stage,
         bindings: [],
         intensityMultiplier: 1,
         node: scene.nodes[rendererIndex],
         colorProperty: controller.ColorProperty,
-        combined: {
-          inputs,
-          intensity: controller.Intensity,
-          maxIntensity: controller.MaxIntensity,
-          multiplyColorByAlpha: controller.MultiplyColorByAlpha !== 0,
-          mixType: controller.MixType,
-          setAlphaOnly: controller.SetAlphaOnly !== 0,
-          alphaIntoColor: controller.AlphaIntoColor !== 0,
-          setColorOnly: controller.SetColorOnly !== 0,
-        },
+        combined:
+          inputs.length === 0
+            ? undefined
+            : {
+                inputs,
+                intensity: controller.Intensity,
+                maxIntensity: controller.MaxIntensity,
+                lightMultiplier: controller.LightMultiplier,
+                multiplyColorByAlpha: controller.MultiplyColorByAlpha !== 0,
+                mixType: controller.MixType,
+                setAlphaOnly: controller.SetAlphaOnly !== 0,
+                alphaIntoColor: controller.AlphaIntoColor !== 0,
+                setColorOnly: controller.SetColorOnly !== 0,
+              },
       });
     }
   });

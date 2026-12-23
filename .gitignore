@@ -19,3 +19,6 @@ node_modules
 dist/
 .vinxi/
 .nitro/
+
+# game data from scripts/game-assets/download.ts
+public/game-assets/

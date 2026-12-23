@@ -70,6 +70,8 @@ showcase=true                 Hide gameplay notes, bombs, arcs, chains, and inte
                               With showcaseConfig, the configured showcase owns map loading.
 qualityPreset=broadcast       Apply the optimized broadcast defaults listed below.
 maxFps=1..240                 Maximum render frame rate. Broadcast default: 60.
+look=classic|game             game draws bloom, fog, mirrors and lights like BeatLeader's web replayer.
+                              Default game; classic is the old look. Read once when the page opens; also on /br.
 graphicsQuality=none|low|medium|high
 mirrorQuality=none|low|medium|high
                               Mirror-only alias for graphicsQuality.
@@ -78,16 +80,28 @@ mirrorMsaaSamples=0..8        Mirror render-target MSAA samples.
 msaaSamples=0..8              Main scene render-target MSAA samples.
 postBloomWidth=64..2048       Base width of the post-bloom pyramid.
 bloomFogSize=64..1024         Width and height of the bloom-fog capture target.
-screenDisplacement=true|false Enable wall screen-displacement rendering.
+screenDisplacement=true|false Distortion through walls. Default false.
+shockwaves=true|false         Ripple on the floor when a note is cut.
+cutEffects=true|false         Sparkles when a note or bomb is cut.
+noteDebris=true|false         Halves of cut notes.
+worldParticles=true|false     Dust, stars and other particles of the environment.
+                              These four default to false. They also work in multiview
+                              tile settings and viewer-settings messages.
+worldSmoke=true|false         Smoke of the environment. Default true, also in the broadcast
+                              preset. Works in the same places.
+noteSpawnLight=true|false     Coloured light beam where a note appears. Only the game look
+                              has it. Default true, also in the broadcast preset; false on
+                              /overlay. Works in the same places.
 renderScale=0.5..1.5          Internal rendering resolution multiplier.
 outputWidth=64..7680          Fixed base output width; requires outputHeight.
 outputHeight=64..4320         Fixed base output height; requires outputWidth.
 
 The broadcast preset uses maxFps=60, renderScale=0.85, msaaSamples=2,
 mirrorResolution=0, mirrorMsaaSamples=0, postBloomWidth=640,
-bloomFogSize=256, screenDisplacement=false, replayTrailSamples=12, and static
-lights. Any explicitly supplied setting above overrides the preset. Fixed output
-dimensions are multiplied by renderScale and the capped device pixel ratio.
+bloomFogSize=256, screenDisplacement=false, shockwaves=false, cutEffects=false,
+noteDebris=false, worldParticles=false, replayTrailSamples=12, and static lights. Any explicitly
+supplied setting above overrides the preset. Fixed output dimensions are
+multiplied by renderScale and the capped device pixel ratio.
 
 SABERS AND TRAILS
 preferReplayColors=true|false

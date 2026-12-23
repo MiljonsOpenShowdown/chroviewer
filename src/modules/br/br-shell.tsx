@@ -5,12 +5,13 @@ import { AlertCircle, LoaderCircle, Play, RotateCcw, Volume2, X } from 'lucide-r
 import { useTranslations } from 'use-intl';
 
 import { replayScoreAt } from '../../core/replay/scoring';
-import { environmentCatalog } from '../../renderer/environment/environment-catalog';
+import { environmentsForLook } from '../../renderer/game-environments';
 import { SettingsDrawer } from '../settings/settings-drawer';
 import { ReplayOrthoOverlay } from '../viewer/components/replay-ortho-overlay';
 import { ViewerActions } from '../viewer/components/viewer-actions';
 import { ViewerOverlay } from '../viewer/components/viewer-overlay';
 import { TransportControls } from '../viewer/transport/transport-controls';
+import { useRendererLook } from '../viewer/use-renderer-look';
 import { useTransportTime } from '../viewer/use-song-transport';
 import { useViewerControls } from '../viewer/use-viewer-controls';
 import type { ViewerPanel } from '../viewer/viewer-types';
@@ -41,6 +42,7 @@ export function BrShell() {
 function BrViewer({ session }: { session: BrSession }) {
   const t = useTranslations('viewer');
   const commonT = useTranslations('common');
+  const look = useRendererLook();
   const viewer = useBrViewer(session);
   const { settings, setSettings, settingsRef, transport } = viewer;
   const transportTime = useTransportTime(transport.time);
@@ -286,7 +288,7 @@ function BrViewer({ session }: { session: BrSession }) {
       <SettingsDrawer
         open={settingsOpen}
         settings={settings}
-        environments={environmentCatalog}
+        environments={environmentsForLook(look)}
         hasReplay
         isMapPreview={false}
         onChange={setSettings}

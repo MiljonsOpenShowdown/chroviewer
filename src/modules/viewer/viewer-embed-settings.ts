@@ -5,6 +5,10 @@ import type { ViewerSearch } from './viewer-search';
 // Settings logic shared by the full viewer and the overlay shell, kept apart
 // from viewer-shell so the overlay route doesn't bundle the full viewer UI.
 
+// Broadcast tiles share one renderer. Leaving the preset does not turn these back on. The preset keeps
+// the world smoke and the note spawn light.
+const NO_EFFECTS = { shockwaves: false, cutEffects: false, noteDebris: false, worldParticles: false };
+
 /** Viewer settings for a page's search: `saved` first, then the URL overrides. */
 export function initialViewerSettings(search: ViewerSearch, saved: ViewerSettings) {
   const broadcastSettings =
@@ -14,6 +18,7 @@ export function initialViewerSettings(search: ViewerSearch, saved: ViewerSetting
           renderScale: 0.85,
           replayTrailSamples: 12,
           screenDisplacementEffects: false,
+          ...NO_EFFECTS,
         }
       : {};
   return sanitizeViewerSettings({
@@ -32,6 +37,12 @@ export function initialViewerSettings(search: ViewerSearch, saved: ViewerSetting
     ...(search.graphicsQuality === undefined ? {} : { graphicsQuality: search.graphicsQuality }),
     ...(search.mirrorQuality === undefined ? {} : { graphicsQuality: search.mirrorQuality }),
     ...(search.screenDisplacement === undefined ? {} : { screenDisplacementEffects: search.screenDisplacement }),
+    ...(search.shockwaves === undefined ? {} : { shockwaves: search.shockwaves }),
+    ...(search.cutEffects === undefined ? {} : { cutEffects: search.cutEffects }),
+    ...(search.noteSpawnLight === undefined ? {} : { noteSpawnLight: search.noteSpawnLight }),
+    ...(search.noteDebris === undefined ? {} : { noteDebris: search.noteDebris }),
+    ...(search.worldSmoke === undefined ? {} : { worldSmoke: search.worldSmoke }),
+    ...(search.worldParticles === undefined ? {} : { worldParticles: search.worldParticles }),
     ...(search.camera === undefined ? {} : { replayCamera: search.camera }),
     ...(search.fov === undefined ? {} : { replayCameraFov: search.fov }),
     ...(search.audioOffsetMs === undefined ? {} : { audioOffsetMs: search.audioOffsetMs }),
@@ -79,7 +90,7 @@ export function dynamicSettingsPatch(values: Record<string, unknown>) {
         }
       : {}),
     ...(values.qualityPreset === 'broadcast'
-      ? { renderScale: 0.85, replayTrailSamples: 12, screenDisplacementEffects: false }
+      ? { renderScale: 0.85, replayTrailSamples: 12, screenDisplacementEffects: false, ...NO_EFFECTS }
       : {}),
     ...(typeof values.customColors === 'boolean' && values.customEnvironmentColors === undefined
       ? { customEnvironmentColors: values.customColors }

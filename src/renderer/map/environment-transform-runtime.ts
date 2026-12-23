@@ -1,5 +1,6 @@
 import { Quaternion, Vector3, type Object3D } from 'three';
 
+import { songBpmTimeToSeconds } from '../../core/beatmap/bpm';
 import type {
   EventBox,
   FloatFxEvent,
@@ -32,6 +33,10 @@ import type {
   EnvironmentGlsTransformEntry,
   LoadedEnvironment,
 } from '../environment/environment-runtime';
+import { GameGroups, type GroupTimeline } from '../game-stage/game-groups';
+import { GameMotionRuntime } from '../game-stage/game-motion';
+import { MotionPresetsRuntime } from '../game-stage/motion-presets';
+import { gameBeatTimes, type StageClock } from '../game-stage/stage-clock';
 import { menuLightshowRandom } from './menu-lightshow';
 
 // `settled` is the sampled rotation or translation, still valid for beats from `settledFrom` until `settledUntil`
@@ -57,6 +62,7 @@ interface GlsFxRuntime {
   targets: EnvironmentGlsFxTarget[];
   tween: ReturnType<typeof floatFxTween>;
   trigger: boolean;
+  game?: GroupTimeline;
 }
 
 interface RingRuntime {
@@ -83,6 +89,8 @@ type TransformRuntimeMode =
       glsRotations: GlsRotationRuntime[];
       glsTranslations: GlsTranslationRuntime[];
       glsFx: GlsFxRuntime[];
+      songBpm: number;
+      game?: (seconds: number, full: boolean) => void;
     };
 
 const zAxis = new Vector3(0, 0, 1);
@@ -112,8 +120,10 @@ export class EnvironmentTransformRuntime {
     data: MapRenderData,
     jsonTimeToSongBpmTime: (jsonTime: number) => number,
     eventsForType: (eventType: number) => MapRenderData['lightEvents'],
+    clock: StageClock,
   ) {
-    const rings = environment.ringGroups.map((group) => {
+    const { gameMotion } = environment;
+    const rings = (gameMotion === undefined ? environment.ringGroups : []).map((group) => {
       const runtime: RingRuntime = { group };
       if (group.rotationConfig !== undefined && group.rotationEventType !== undefined) {
         const random = deterministicRingRandom(group.seed);
@@ -142,7 +152,7 @@ export class EnvironmentTransformRuntime {
       }
       return runtime;
     });
-    const rotations = environment.rotations.map((rotation) => {
+    const rotations = (gameMotion === undefined ? environment.rotations : []).map((rotation) => {
       const random = deterministicRotationRandom(rotation.seed);
       function create(source: MapRenderData['lightEvents']) {
         return rotation.pair === undefined
@@ -208,6 +218,8 @@ export class EnvironmentTransformRuntime {
       }
     }
 
+    const beatSeconds = gameMotion && gameBeatTimes(data.bpmEvents, data.songBpm);
+    const gameGroups = beatSeconds && new GameGroups(data, beatSeconds);
     const glsFx: GlsFxRuntime[] = [];
     for (const environmentGroup of environment.glsFxGroups) {
       const groups = data.fxEventBoxGroups.filter((group) => group.id === environmentGroup.groupId);
@@ -218,11 +230,52 @@ export class EnvironmentTransformRuntime {
           targets: entry.targets,
           tween: floatFxTween(events, jsonTimeToSongBpmTime),
           trigger: environmentGroup.trigger,
+          game: gameGroups?.value(environmentGroup.groupId, environmentGroup.count, entry.id),
         });
       }
     }
 
-    this.mode = { kind: 'map', rings, rotations, glsRotations, glsTranslations, glsFx };
+    let game: ((seconds: number, full: boolean) => void) | undefined;
+    if (gameMotion !== undefined && beatSeconds !== undefined && gameGroups !== undefined) {
+      const create = (source: MapRenderData, groups: GameGroups, events: typeof eventsForType) =>
+        new GameMotionRuntime(gameMotion, {
+          data: source,
+          groups,
+          eventSeconds: ({ jsonTime }) => beatSeconds(jsonTime),
+          eventsForType: events,
+          clock,
+        });
+      let playing: GameMotionRuntime | undefined;
+      let resting: GameMotionRuntime | undefined;
+      const rest = () => {
+        const still: MapRenderData = {
+          ...data,
+          notes: [],
+          bombs: [],
+          walls: [],
+          arcs: [],
+          lightEvents: [],
+          lightRotationEventBoxGroups: [],
+          lightTranslationEventBoxGroups: [],
+        };
+        return create(still, new GameGroups(still, beatSeconds), () => []);
+      };
+      const { motionPresets } = environment;
+      const presets = motionPresets && {
+        playing: new MotionPresetsRuntime(motionPresets, gameGroups),
+        resting: new MotionPresetsRuntime(
+          motionPresets,
+          new GameGroups({ ...data, fxEventBoxGroups: [] }, beatSeconds),
+        ),
+      };
+      game = (seconds, full) => {
+        const runtime = full ? (playing ??= create(data, gameGroups, eventsForType)) : (resting ??= rest());
+        runtime.update(seconds);
+        presets?.[full ? 'playing' : 'resting'].update(seconds);
+      };
+    }
+
+    this.mode = { kind: 'map', rings, rotations, glsRotations, glsTranslations, glsFx, songBpm: data.songBpm, game };
   }
 
   rebuildMenuLightshow(environment: LoadedEnvironment, seed: number) {
@@ -239,7 +292,9 @@ export class EnvironmentTransformRuntime {
       this.updateMenuLightshow(beat, this.mode.environment, this.mode.seed);
       return;
     }
-    const { rings, rotations, glsRotations, glsTranslations, glsFx } = this.mode;
+    const { rings, rotations, glsRotations, glsTranslations, glsFx, game } = this.mode;
+    const seconds = Math.fround(songBpmTimeToSeconds(beat, this.mode.songBpm));
+    game?.(seconds, full);
     const changed = this.changedMatrices;
     changed.clear();
     for (const runtime of rotations) {
@@ -336,7 +391,7 @@ export class EnvironmentTransformRuntime {
         for (const target of runtime.targets) target.reset();
         continue;
       }
-      const value = sampleGlsFloat(runtime.tween, beat);
+      const value = runtime.game?.at(seconds) ?? sampleGlsFloat(runtime.tween, beat);
       for (const target of runtime.targets) target.apply(value);
     }
     for (const target of changed) target.updateMatrix();

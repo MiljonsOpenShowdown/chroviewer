@@ -235,7 +235,9 @@ export class AiStreamBuilder {
     const scoringType = decodeScoringType(r.noteId) || 3;
     const eventType = SS_EVENT[r.eventType as 0 | 1 | 2 | 3];
     const cutPos = noteMotion(lineIndex, lineLayer, r.spawnTime, this.options.njs)(time);
-    const point = { x: cutPos[0], y: cutPos[1], z: cutPos[2] };
+    const point = vector(cutPos);
+    // a miss has no cut data, as in the game
+    const cut = r.cut ?? { point: cutPos, normal: [0, 0, 0], saberDirection: [0, 0, 0], noteRotation: [0, 0, 0, 1] };
     this.notes.push({
       time,
       value: {
@@ -250,9 +252,9 @@ export class AiStreamBuilder {
           cutDirectionAngleOffset: 0,
         },
         eventType,
-        cutPoint: point,
-        cutNormal: { x: 0, y: 0, z: -1 },
-        saberDirection: { x: 0, y: 0, z: 1 },
+        cutPoint: vector(cut.point),
+        cutNormal: vector(cut.normal),
+        saberDirection: vector(cut.saberDirection),
         saberType: r.saberType,
         directionOk: r.directionOk,
         saberSpeed: r.saberSpeed,
@@ -267,7 +269,7 @@ export class AiStreamBuilder {
         timeDeviation: r.timeDeviation,
         worldRotation: IDENTITY,
         inverseWorldRotation: IDENTITY,
-        noteRotation: IDENTITY,
+        noteRotation: quaternion(cut.noteRotation),
         notePosition: point,
       },
     });
@@ -385,9 +387,14 @@ export class AiStreamBuilder {
   }
 }
 
+function vector([x = 0, y = 0, z = 0]: readonly number[]) {
+  return { x, y, z };
+}
+
+function quaternion([x = 0, y = 0, z = 0, w = 1]: readonly number[]) {
+  return { x, y, z, w };
+}
+
 function pose(position: [number, number, number], rotation: [number, number, number, number]) {
-  return {
-    position: { x: position[0], y: position[1], z: position[2] },
-    rotation: { x: rotation[0], y: rotation[1], z: rotation[2], w: rotation[3] },
-  };
+  return { position: vector(position), rotation: quaternion(rotation) };
 }

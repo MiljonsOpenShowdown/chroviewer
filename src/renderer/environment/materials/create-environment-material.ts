@@ -26,6 +26,7 @@ import {
   type Material,
 } from 'three';
 
+import { createGameStageMaterial } from '../../game-stage/game-material';
 import {
   createGlowingMaterial,
   createLightningMaterial,
@@ -47,6 +48,7 @@ import {
 export interface EnvironmentMaterialInstance {
   material: Material;
   shader?: ShaderMaterial;
+  renderOrder?: number;
 }
 
 const environmentMaterialFamilies = new WeakMap<Material, EnvironmentMaterialData['family']>();
@@ -59,6 +61,12 @@ export function createEnvironmentMaterial(
   data: EnvironmentMaterialData,
   context: EnvironmentMaterialContext,
 ): EnvironmentMaterialInstance | null {
+  if (data.game !== undefined) {
+    const built = createGameStageMaterial(data.game, context);
+    if (built === null) return null;
+    environmentMaterialFamilies.set(built.material, built.family);
+    return { material: built.material, shader: built.material, renderOrder: built.renderOrder };
+  }
   const color = materialColor(data);
   let material: Material;
   let shader: ShaderMaterial | undefined;

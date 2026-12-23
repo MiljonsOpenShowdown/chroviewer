@@ -167,6 +167,13 @@ export default defineConfig(({ mode }) => {
                 '/environments/textures/**': {
                   headers: { 'cache-control': 'public, max-age=31536000, immutable' },
                 },
+                // The names hold a hash of the content, only the list of names changes
+                '/game-assets/**': {
+                  headers: { 'cache-control': 'public, max-age=31536000, immutable' },
+                },
+                '/game-assets/manifest.json': {
+                  headers: { 'cache-control': 'public, max-age=300, must-revalidate' },
+                },
                 '/fonts/**': {
                   headers: { 'cache-control': 'public, max-age=31536000, immutable' },
                 },

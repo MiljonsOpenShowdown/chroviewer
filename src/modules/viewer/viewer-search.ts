@@ -4,6 +4,8 @@ import { MAX_PLAYBACK_RATE, MIN_PLAYBACK_RATE } from '../../core/clock/transport
 import { hsvPresetIds } from '../../core/replay/hsv-presets';
 import type { SharedViewerSettings } from '../../core/share-link';
 import { viewerSettingsPatchSchema } from '../../core/viewer-settings';
+import { gameMirrorSize, type RendererLook } from '../../renderer/look';
+import type { MirrorQuality } from '../../renderer/quality';
 import {
   BROADCAST_RENDER_PERFORMANCE,
   DEFAULT_RENDER_PERFORMANCE,
@@ -54,6 +56,13 @@ const liveSocketUrlSchema = z.pipe(
   ),
 );
 const mapSourceSchema = z.union([mapKeySchema, remoteSourceUrlSchema]);
+const mapZipSchema = z.pipe(z.string().check(z.maxLength(4096)), z.url({ protocol: /^https?$/ }));
+const originSchema = z.string().check(
+  z.maxLength(256),
+  z.refine((value) => URL.canParse(value) && new URL(value).origin === value),
+);
+const mapDifficultySchema = z.enum(['Easy', 'Normal', 'Hard', 'Expert', 'ExpertPlus']);
+const characteristicSchema = z.string().check(z.regex(/^[A-Za-z0-9]{1,24}$/));
 const nonnegativeNumberSchema = z.number().check(z.nonnegative());
 const unitNumberSchema = z.number().check(z.minimum(0), z.maximum(1));
 const renderScaleSchema = z.number().check(z.minimum(0.5), z.maximum(1.5));
@@ -77,6 +86,14 @@ const zoomSchema = z.pipe(
 );
 const liveIdSchema = searchIdentifierSchema.check(z.minLength(1), z.maxLength(128));
 const livePlayerIdSchema = liveIdSchema.check(z.regex(/^\d+$/));
+
+export const lookSchema = z.pipe(
+  z.pipe(
+    z.string(),
+    z.transform((value) => value.toLowerCase()),
+  ),
+  z.enum(['classic', 'game']),
+);
 
 export const viewerSearchSchema = z.pipe(
   z.object({
@@ -137,6 +154,7 @@ export const viewerSearchSchema = z.pipe(
     qualityPreset: z.catch(z.optional(z.literal('broadcast')), undefined),
     maxFps: z.catch(z.optional(maxFpsSchema), undefined),
     renderScale: z.catch(z.optional(renderScaleSchema), undefined),
+    look: z.catch(z.optional(lookSchema), undefined),
     graphicsQuality: z.catch(z.optional(z.enum(['none', 'low', 'medium', 'high'])), undefined),
     mirrorQuality: z.catch(z.optional(z.enum(['none', 'low', 'medium', 'high'])), undefined),
     mirrorResolution: z.catch(z.optional(mirrorResolutionSchema), undefined),
@@ -145,6 +163,12 @@ export const viewerSearchSchema = z.pipe(
     postBloomWidth: z.catch(z.optional(postBloomWidthSchema), undefined),
     bloomFogSize: z.catch(z.optional(bloomFogSizeSchema), undefined),
     screenDisplacement: z.catch(z.optional(z.boolean()), undefined),
+    shockwaves: z.catch(z.optional(z.boolean()), undefined),
+    cutEffects: z.catch(z.optional(z.boolean()), undefined),
+    noteSpawnLight: z.catch(z.optional(z.boolean()), undefined),
+    noteDebris: z.catch(z.optional(z.boolean()), undefined),
+    worldSmoke: z.catch(z.optional(z.boolean()), undefined),
+    worldParticles: z.catch(z.optional(z.boolean()), undefined),
     outputWidth: z.catch(z.optional(outputWidthSchema), undefined),
     outputHeight: z.catch(z.optional(outputHeightSchema), undefined),
     camera: z.catch(z.optional(z.enum(['static', 'follow', 'first-person'])), undefined),
@@ -171,9 +195,15 @@ export const viewerSearchSchema = z.pipe(
     authToken: z.catch(z.optional(z.string().check(z.minLength(1), z.maxLength(4096))), undefined),
     // TA live viewers only sync with viewers sharing this group (e.g. one embedding page)
     syncGroup: z.catch(z.optional(liveIdSchema), undefined),
+    // Map zip from the Mapping tool's local API; the origin must be in VITE_LOCAL_MAP_ORIGINS
+    mapZip: z.catch(z.optional(mapZipSchema), undefined),
+    mapDifficulty: z.catch(z.optional(mapDifficultySchema), undefined),
+    mapCharacteristic: z.catch(z.optional(characteristicSchema), undefined),
+    // With embed=true and mapZip: the page allowed to control the viewer (see embed-map-protocol.ts)
+    parentOrigin: z.catch(z.optional(originSchema), undefined),
   }),
   z.transform((search) => {
-    const noMap = { map: undefined, difficulty: undefined };
+    const noMap = { map: undefined, difficulty: undefined, mapZip: undefined };
     const noPreview = {
       previewSource: undefined,
       previewDifficulty: undefined,
@@ -208,6 +238,9 @@ export const viewerSearchSchema = z.pipe(
       };
     }
     if (search.playerId !== undefined) return { ...search, ...noMap, ...noReplay, ...noPlayback, ...noPreview };
+    if (search.mapZip !== undefined) {
+      return { ...search, map: undefined, difficulty: undefined, ...noReplay, ...noPreview };
+    }
     if (search.replayUrl !== undefined) return { ...search, ...noMap, scoreId: undefined, scoreIdBL: undefined };
     if (search.scoreId !== undefined) return { ...search, ...noMap, scoreIdBL: undefined };
     if (search.scoreIdBL !== undefined) return { ...search, ...noMap, scoreId: undefined };
@@ -233,6 +266,12 @@ export function hasExternallyConfiguredSettings(search: ViewerSearch) {
     search.postBloomWidth !== undefined ||
     search.bloomFogSize !== undefined ||
     search.screenDisplacement !== undefined ||
+    search.shockwaves !== undefined ||
+    search.cutEffects !== undefined ||
+    search.noteSpawnLight !== undefined ||
+    search.noteDebris !== undefined ||
+    search.worldSmoke !== undefined ||
+    search.worldParticles !== undefined ||
     search.outputWidth !== undefined ||
     search.outputHeight !== undefined ||
     search.masterVolume !== undefined ||
@@ -255,6 +294,10 @@ export function hasConfiguredPoolShowcase(search: Pick<ViewerSearch, 'poolShowca
   return search.poolShowcase === true && search.poolShowcaseConfig !== undefined;
 }
 
+function mirrorResolutionForLook(quality: MirrorQuality, look: RendererLook = 'classic') {
+  return look === 'game' && quality !== 'none' ? gameMirrorSize(quality) : mirrorResolutionForQuality(quality);
+}
+
 export function renderPerformanceForSearch(search: ViewerSearch): RenderPerformanceOptions {
   const preset = search.qualityPreset === 'broadcast' ? BROADCAST_RENDER_PERFORMANCE : DEFAULT_RENDER_PERFORMANCE;
   const mirrorQuality = search.mirrorQuality ?? search.graphicsQuality;
@@ -264,7 +307,7 @@ export function renderPerformanceForSearch(search: ViewerSearch): RenderPerforma
       : { outputWidth: search.outputWidth, outputHeight: search.outputHeight };
   return {
     ...preset,
-    ...(mirrorQuality === undefined ? {} : { mirrorResolution: mirrorResolutionForQuality(mirrorQuality) }),
+    ...(mirrorQuality === undefined ? {} : { mirrorResolution: mirrorResolutionForLook(mirrorQuality, search.look) }),
     ...(search.maxFps === undefined ? {} : { maxFps: search.maxFps }),
     ...(search.msaaSamples === undefined ? {} : { msaaSamples: search.msaaSamples }),
     ...(search.mirrorResolution === undefined ? {} : { mirrorResolution: search.mirrorResolution }),
@@ -288,6 +331,7 @@ function finiteInteger(value: unknown, minimum: number, maximum: number) {
 export function updateRenderPerformance(
   current: RenderPerformanceOptions,
   values: Record<string, unknown>,
+  look: RendererLook = 'classic',
 ): RenderPerformanceOptions {
   let next =
     values.qualityPreset === 'broadcast'
@@ -305,7 +349,7 @@ export function updateRenderPerformance(
   if (maxFps !== undefined) next.maxFps = maxFps;
   if (msaaSamples !== undefined) next.msaaSamples = msaaSamples;
   if (mirrorQuality === 'none' || mirrorQuality === 'low' || mirrorQuality === 'medium' || mirrorQuality === 'high') {
-    next.mirrorResolution = mirrorResolutionForQuality(mirrorQuality);
+    next.mirrorResolution = mirrorResolutionForLook(mirrorQuality, look);
   }
   if (mirrorResolution !== undefined) next.mirrorResolution = mirrorResolution;
   if (mirrorMsaaSamples !== undefined) next.mirrorMsaaSamples = mirrorMsaaSamples;
@@ -323,11 +367,11 @@ export function updateRenderPerformance(
   return next;
 }
 
-export function replaceRenderPerformance(values: Record<string, unknown>): RenderPerformanceOptions {
-  return updateRenderPerformance(DEFAULT_RENDER_PERFORMANCE, {
-    qualityPreset: '',
-    ...values,
-  });
+export function replaceRenderPerformance(
+  values: Record<string, unknown>,
+  look: RendererLook = 'classic',
+): RenderPerformanceOptions {
+  return updateRenderPerformance(DEFAULT_RENDER_PERFORMANCE, { qualityPreset: '', ...values }, look);
 }
 
 export function isLiveSocketUrl(value: string) {

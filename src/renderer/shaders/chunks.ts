@@ -84,6 +84,113 @@ float chroEmissiveAlpha(float alpha, vec3 worldPos, float fogStartOffset, float 
 }
 `;
 
+export const GAME_ACES_CHUNK = /* glsl */ `
+vec3 gameAces(vec3 x) {
+  return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), vec3(0.0), vec3(1.0));
+}
+`;
+
+// Ported from BeatLeader-Replayer (GPL-3.0-or-later), crates/bsr-engine/src/shaders/{common,objects/common}.wgsl,
+// changed for WebGL2/three.js. The uniforms come with every material that spreads the game look's FogUniforms.
+// Do not include it together with FOG_CHUNK (both declare the fog uniforms). Usable in both stages; fragment shaders
+// pass gl_FragCoord.xy where a function takes fragXY. World positions are scene space (Unity with z negated).
+export const GAME_COMMON_CHUNK = /* glsl */ `
+uniform sampler2D _BloomPrePassTexture;
+uniform vec2 _CustomFogTextureToScreenRatio;
+uniform float _CustomFogOffset;
+uniform float _CustomFogAttenuation;
+uniform float _CustomFogHeightFogStartY;
+uniform float _CustomFogHeightFogHeight;
+// width, height, 1 / width, 1 / height of the view that is drawn
+uniform vec4 _GameScreen;
+// blue noise repeats across the view (xy), the frame's random value, inside the bloom pre-pass (1)
+uniform vec4 _GameNoise;
+uniform sampler2D _GameBlueNoiseTex;
+// song seconds
+uniform float _GameTime;
+
+const float GAME_BASE_COLOR_BOOST = 1.0;
+const float GAME_BASE_COLOR_BOOST_THRESHOLD = 0.0;
+
+bool gameInPrepass() {
+  return _GameNoise.w > 0.5;
+}
+
+// The pre-pass sees the view matrix's translation column as the camera position, as in the game
+vec3 gameCameraPosition() {
+  return gameInPrepass() ? vec3(viewMatrix[3].xy, -viewMatrix[3].z) : cameraPosition;
+}
+
+// Not normalized; an orthographic view has one constant direction
+vec3 gameToCamera(vec3 worldPos) {
+  if (isOrthographic) return vec3(viewMatrix[0][2], viewMatrix[1][2], viewMatrix[2][2]);
+  return gameCameraPosition() - worldPos;
+}
+
+vec3 gameFromCamera(vec3 worldPos) {
+  return -gameToCamera(worldPos);
+}
+
+float gameFogSqDist(vec3 worldPos) {
+  vec3 delta = worldPos - gameCameraPosition();
+  return dot(delta, delta);
+}
+
+// Visibility of the height band (ENABLE_HEIGHT_FOG): 0 fogged, 1 clear
+float gameHeightFog(float worldY, float heightScale, float heightOffset) {
+  float t = clamp(
+    (worldY * heightScale + heightOffset - _CustomFogHeightFogStartY - _CustomFogHeightFogHeight)
+      / _CustomFogHeightFogHeight,
+    0.0,
+    1.0
+  );
+  return t * t * (3.0 - 2.0 * t);
+}
+
+// Visibility through the distance fog: 1 clear, 0 fogged. A bright light passes brightness to reach further
+float gameFogVisibility(float sqDist, float brightness, float scale, float start) {
+  float x = max(sqDist - start, 0.0);
+  float t = max(x * scale / max(brightness, 1.0) - _CustomFogOffset, 0.0);
+  return 1.0 / (1.0 + t * _CustomFogAttenuation);
+}
+
+// Beatmap objects: brightness 1, height fog when heightScale > 0
+float gameObjectFogVisibility(vec3 worldPos, float start, float scale, float heightScale, float heightOffset) {
+  float visibility = gameFogVisibility(gameFogSqDist(worldPos), 1.0, scale, start);
+  if (heightScale > 0.0) visibility *= gameHeightFog(worldPos.y, heightScale, heightOffset);
+  return visibility;
+}
+
+vec2 gameFogUv(vec2 fragXY) {
+  return (fragXY * _GameScreen.zw - 0.5) * _CustomFogTextureToScreenRatio + 0.5;
+}
+
+vec3 gameFogColor(vec2 fragXY) {
+  return textureLod(_BloomPrePassTexture, gameFogUv(fragXY), 0.0).rgb;
+}
+
+// Vertex stage: clip is gl_Position, origin the xy of the drawn object's world translation
+vec3 gameNoiseCoord(vec4 clip, vec2 origin) {
+  vec2 screenPos = (clip.xy + clip.ww) * 0.5;
+  return vec3(screenPos * _GameNoise.xy + vec2(clip.w * _GameNoise.z) + origin, clip.w);
+}
+
+float gameBlueNoiseTexel(vec2 uv) {
+  ivec2 size = textureSize(_GameBlueNoiseTex, 0);
+  ivec2 texel = ivec2(floor(uv * vec2(size)));
+  return (texelFetch(_GameBlueNoiseTex, ((texel % size) + size) % size, 0).r - 0.5) * (1.0 / 255.0);
+}
+
+float gameBlueNoise(vec3 noiseCoord) {
+  return gameBlueNoiseTexel(noiseCoord.xy / noiseCoord.z);
+}
+
+${GAME_ACES_CHUNK}
+vec3 gameSrgbToLinear(vec3 c) {
+  return mix(pow((c + 0.055) / 1.055, vec3(2.4)), c / 12.92, vec3(lessThanEqual(c, vec3(0.04045))));
+}
+`;
+
 export const NOODLE_CUTOUT_OFFSET_VERT_CHUNK = /* glsl */ `
 vec3 noodleCutoutOffset(float seed) {
   vec3 offset = fract(sin(seed * vec3(12.9898, 78.233, 37.719)) * 43758.5453) * 2.0 - 1.0;

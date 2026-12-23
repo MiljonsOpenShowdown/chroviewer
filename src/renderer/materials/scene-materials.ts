@@ -2,8 +2,16 @@ import { DoubleSide, ShaderMaterial, Vector2, Vector4, type Texture } from 'thre
 
 import type { Rgb } from '../../core/colors';
 import type { FogUniforms } from '../bloomfog/pipeline';
+import type { RendererLook } from '../look';
 import { OBJECT_VERT } from '../shaders/chunks';
-import { BACKGROUND_GRADIENT_FRAG, MIRROR_FRAG, SKYBOX_FRAG, SKYBOX_VERT } from '../shaders/scene-shaders';
+import {
+  BACKGROUND_GRADIENT_FRAG,
+  GAME_MIRROR_FRAG,
+  GAME_SKYBOX_FRAG,
+  MIRROR_FRAG,
+  SKYBOX_FRAG,
+  SKYBOX_VERT,
+} from '../shaders/scene-shaders';
 import { linearColor, materialFogUniforms } from './shared';
 
 export function createMirrorMaterial(
@@ -27,6 +35,8 @@ export function createMirrorMaterial(
     detailScale?: number;
     detailIntensity?: number;
   },
+  // Only the game look's fog uniforms carry the per view values
+  look: RendererLook = fog._GameScreen === undefined ? 'classic' : 'game',
 ) {
   const elapsed = { value: 0 };
   const defines: Record<string, number> = {};
@@ -35,7 +45,7 @@ export function createMirrorMaterial(
   if (normal?.detailIntensity !== undefined && normal.detailIntensity !== 0) defines.DETAIL_NORMAL_MAP = 1;
   const material = new ShaderMaterial({
     vertexShader: OBJECT_VERT,
-    fragmentShader: MIRROR_FRAG,
+    fragmentShader: look === 'game' ? GAME_MIRROR_FRAG : MIRROR_FRAG,
     uniforms: {
       ...materialFogUniforms(fog, { startOffset: 1 }),
       _ReflectionTex: reflectionTexture,
@@ -57,7 +67,7 @@ export function createMirrorMaterial(
     },
     defines,
   });
-  if (normal !== undefined) {
+  if (normal !== undefined && look === 'classic') {
     material.onBeforeRender = () => {
       elapsed.value = performance.now() * 0.001;
     };
@@ -65,14 +75,17 @@ export function createMirrorMaterial(
   return material;
 }
 
-export function createSkyboxMaterial(fog: FogUniforms) {
+export function createSkyboxMaterial(fog: FogUniforms, look: RendererLook = 'classic') {
   return new ShaderMaterial({
     vertexShader: SKYBOX_VERT,
-    fragmentShader: SKYBOX_FRAG,
-    uniforms: {
-      _BloomPrePassTexture: fog._BloomPrePassTexture,
-      _CustomFogTextureToScreenRatio: fog._CustomFogTextureToScreenRatio,
-    },
+    fragmentShader: look === 'game' ? GAME_SKYBOX_FRAG : SKYBOX_FRAG,
+    uniforms:
+      look === 'game'
+        ? { ...fog }
+        : {
+            _BloomPrePassTexture: fog._BloomPrePassTexture,
+            _CustomFogTextureToScreenRatio: fog._CustomFogTextureToScreenRatio,
+          },
     depthWrite: false,
     side: DoubleSide,
   });

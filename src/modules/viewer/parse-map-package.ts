@@ -9,7 +9,7 @@ import {
 import type { Difficulty } from '../../core/beatmap/types';
 import { convertLegacyScoreSaberReplay } from '../../core/replay/legacy-scoresaber';
 import type { Replay } from '../../core/replay/types';
-import { resolveEnvironmentId } from '../../renderer/environment/environment-catalog';
+import type { MapCover } from '../../renderer/game-stage/video-screen';
 import type { MapSourceFile } from '../../sources/source-types';
 import type { DifficultyRow, MapMeta } from './viewer-types';
 
@@ -30,7 +30,7 @@ export interface ParsedMapPackage {
   mapMeta: MapMeta;
   songBpm: number;
   rows: DifficultyRow[];
-  cover: { data: ArrayBuffer; type: string } | null;
+  cover: MapCover | null;
   audioData: ArrayBuffer | null;
 }
 
@@ -141,11 +141,9 @@ export async function parseMapPackage(
           label,
           difficulty,
           infoDifficulty,
-          environmentId: resolveEnvironmentId(environmentNameForDifficulty(info, infoDifficulty)),
+          environmentId: environmentNameForDifficulty(info, infoDifficulty),
           replayEnvironmentId:
-            replayMatch && replay.metadata.environment !== ''
-              ? resolveEnvironmentId(replay.metadata.environment)
-              : undefined,
+            replayMatch && replay.metadata.environment !== '' ? replay.metadata.environment : undefined,
           colorScheme: mapScheme,
           replayMatch,
           legacyNoodleV2Semantics: legacyNoodleV2,

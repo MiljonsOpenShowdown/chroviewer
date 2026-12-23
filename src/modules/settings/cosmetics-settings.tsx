@@ -173,7 +173,12 @@ export function CosmeticsSettings({ settings, environments, onChange }: Cosmetic
                 control={
                   <Select
                     items={environmentItems}
-                    value={settings.environmentOverrideId}
+                    // An id that this look has no stage for is drawn as the default one
+                    value={
+                      environments.some(({ id }) => id === settings.environmentOverrideId)
+                        ? settings.environmentOverrideId
+                        : 'DefaultEnvironment'
+                    }
                     onValueChange={(environmentOverrideId) => {
                       if (environmentOverrideId !== null) update('environmentOverrideId', environmentOverrideId);
                     }}

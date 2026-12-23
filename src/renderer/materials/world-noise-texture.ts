@@ -1,6 +1,7 @@
 import { DataTexture, LinearFilter, RGBAFormat } from 'three';
 
-const SIZE = 16;
+export const WORLD_NOISE_SIZE = 16;
+const SIZE = WORLD_NOISE_SIZE;
 const TILES = 4;
 const PADDED_SIZE = SIZE + 2;
 const ATLAS_SIZE = PADDED_SIZE * TILES;
@@ -99,6 +100,11 @@ function perlin3d(x: number, y: number, z: number, repeat: number) {
   return (lerp(lerp(near, nearY, v), lerp(far, farY, v), w) + 1) * 0.5;
 }
 
+export function worldNoiseSample(x: number, y: number, z: number) {
+  const noise = perlin3d((6 * x) / SIZE, (6 * y) / SIZE, (6 * z) / SIZE, 6);
+  return Math.round(Math.min(Math.max((noise - 0.5) * 1.8 + 0.5, 0), 1) * 255);
+}
+
 function noiseAtlasData() {
   const data = new Uint8Array(ATLAS_SIZE * ATLAS_SIZE * 4);
   for (let z = 0; z < SIZE; z += 1) {
@@ -106,8 +112,7 @@ function noiseAtlasData() {
       for (let atlasLocalX = 0; atlasLocalX < PADDED_SIZE; atlasLocalX += 1) {
         const x = (atlasLocalX + SIZE - 1) % SIZE;
         const y = (atlasLocalY + SIZE - 1) % SIZE;
-        const noise = perlin3d((6 * x) / SIZE, (6 * y) / SIZE, (6 * z) / SIZE, 6);
-        const value = Math.round(Math.min(Math.max((noise - 0.5) * 1.8 + 0.5, 0), 1) * 255);
+        const value = worldNoiseSample(x, y, z);
         const atlasX = (z % TILES) * PADDED_SIZE + atlasLocalX;
         const atlasY = Math.floor(z / TILES) * PADDED_SIZE + atlasLocalY;
         const offset = (atlasX + atlasY * ATLAS_SIZE) * 4;

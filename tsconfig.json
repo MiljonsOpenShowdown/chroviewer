@@ -23,5 +23,5 @@
     "noUnusedLocals": true,
     "noUnusedParameters": true
   },
-  "include": ["src", "scripts/codegen", "vite.config.ts"]
+  "include": ["src", "scripts/codegen", "scripts/game-assets", "vite.config.ts"]
 }

@@ -1,4 +1,11 @@
-import { ACES_CHUNK, BASE_COLOR_CHUNK, DXT5_NORMAL_CHUNK, FOG_CHUNK, noise3dAtlasChunk } from './chunks';
+import {
+  ACES_CHUNK,
+  BASE_COLOR_CHUNK,
+  DXT5_NORMAL_CHUNK,
+  FOG_CHUNK,
+  GAME_COMMON_CHUNK,
+  noise3dAtlasChunk,
+} from './chunks';
 
 export const PARAMETRIC_BOX_VERT = /* glsl */ `
 uniform vec4 _AlphaWidth;
@@ -416,6 +423,68 @@ void main() {
   #endif
   albedo = applyChroFog(albedo, vScreenPos, vWorldPos, _FogStartOffset, _FogScale);
   gl_FragColor = vec4(albedo.rgb, 0.0);
+  #include <colorspace_fragment>
+}
+`;
+
+// Ported from BeatLeader-Replayer (GPL-3.0-or-later), crates/bsr-engine/src/shaders/mirror.wgsl, changed for
+// WebGL2/three.js. The alpha is the reflected scene's bloom mask.
+export const GAME_MIRROR_FRAG = /* glsl */ `
+uniform sampler2D _ReflectionTex;
+uniform float _ReflectionIntensity;
+uniform sampler2D _DirtTex;
+uniform vec2 _DirtScale;
+uniform vec2 _DirtOffset;
+uniform float _DirtIntensity;
+uniform sampler2D _NormalTex;
+uniform vec2 _NormalScale;
+uniform vec2 _NormalOffset;
+uniform vec2 _TextureScrolling;
+uniform vec2 _DetailNormalTexScrolling;
+uniform float _DetailNormalTextureScale;
+uniform float _DetailNormalIntensity;
+uniform float _BumpIntensity;
+uniform float _FogStartOffset;
+uniform float _FogScale;
+varying vec3 vWorldPos;
+varying vec2 vUv;
+${GAME_COMMON_CHUNK}
+${DXT5_NORMAL_CHUNK}
+void main() {
+  vec2 screenUv = gl_FragCoord.xy * _GameScreen.zw;
+  vec2 reflectionUv = screenUv;
+  #ifdef NORMAL_TEXTURE
+  float scrollTime = _GameTime / 20.0;
+  vec2 normalUv = vUv * _NormalScale + _NormalOffset + _TextureScrolling * scrollTime;
+  vec2 normalXy = chroDxt5NormalXY(texture2D(_NormalTex, normalUv));
+  #ifdef DETAIL_NORMAL_MAP
+  vec2 detailUv = (normalUv + _DetailNormalTexScrolling * scrollTime) * _DetailNormalTextureScale;
+  normalXy = mix(normalXy, chroDxt5NormalXY(texture2D(_NormalTex, detailUv)), _DetailNormalIntensity);
+  #endif
+  vec3 fromCamera = gameFromCamera(vWorldPos);
+  reflectionUv -= normalXy * _BumpIntensity * (fromCamera.y / max(length(fromCamera), 1e-4));
+  #endif
+  vec4 reflection = textureLod(_ReflectionTex, reflectionUv, 0.0) * (_ReflectionIntensity * _ReflectionIntensity);
+  #ifdef DIRT
+  reflection *= _DirtIntensity * (texture2D(_DirtTex, vUv * _DirtScale + _DirtOffset) - 1.0) + 1.0;
+  #endif
+  float visibility = gameInPrepass() ? 1.0 : gameFogVisibility(gameFogSqDist(vWorldPos), 1.0, _FogScale, _FogStartOffset);
+  vec3 color = mix(gameFogColor(gl_FragCoord.xy), reflection.rgb, visibility);
+  color += vec3(gameBlueNoiseTexel(screenUv * _GameNoise.xy + vec2(_GameNoise.z)));
+  gl_FragColor = vec4(color, reflection.a * visibility);
+  #include <colorspace_fragment>
+}
+`;
+
+// Ported from BeatLeader-Replayer (GPL-3.0-or-later), crates/bsr-engine/src/shaders/sky.wgsl, changed for
+// WebGL2/three.js
+export const GAME_SKYBOX_FRAG = /* glsl */ `
+${GAME_COMMON_CHUNK}
+void main() {
+  vec2 screenUv = gl_FragCoord.xy * _GameScreen.zw;
+  vec3 color = gameFogColor(gl_FragCoord.xy);
+  color += vec3(gameBlueNoiseTexel(screenUv * _GameNoise.xy + vec2(_GameNoise.z)));
+  gl_FragColor = vec4(color, 0.0);
   #include <colorspace_fragment>
 }
 `;

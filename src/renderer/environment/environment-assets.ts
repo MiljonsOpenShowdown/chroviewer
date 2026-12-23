@@ -13,6 +13,7 @@ import {
 
 import type { EnvironmentBakedReflectionProbe } from './environment-runtime';
 import { loadEnvironmentData } from './environment-worker-client';
+import { loadWorldParticles } from './environment-world-particles';
 import { PARAMETRIC_FAKE_GLOW_TEXTURE, PARAMETRIC_SLICE_TEXTURE } from './materials/light-environment-material';
 import type { EnvironmentData } from './types';
 
@@ -54,7 +55,8 @@ async function loadEnvironmentAssetsUncached(
   signal?: AbortSignal,
   loadData: EnvironmentDataLoader = loadEnvironmentData,
 ): Promise<LoadedEnvironmentAssets> {
-  const data = await loadData(id, signal);
+  const [environmentData, worldParticles] = await Promise.all([loadData(id, signal), loadWorldParticles(id)]);
+  const data = worldParticles.length === 0 ? environmentData : { ...environmentData, worldParticles };
   const { assets, clampedAssets, linearAssets } = collectTextureAssets(data);
 
   const textureLoader = new TextureLoader();

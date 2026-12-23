@@ -10,6 +10,12 @@ import type { ReplayMetadata } from './replay/types';
 export interface ViewerSettings {
   graphicsQuality: 'none' | 'low' | 'medium' | 'high';
   screenDisplacementEffects: boolean;
+  shockwaves: boolean;
+  cutEffects: boolean;
+  noteSpawnLight: boolean;
+  noteDebris: boolean;
+  worldSmoke: boolean;
+  worldParticles: boolean;
   previewHitNotes: boolean;
   previewHitLine: boolean;
   showHitboxes: boolean;
@@ -272,7 +278,13 @@ export const DEFAULT_REPLAY_SABER_SETTINGS: ReplaySaberSettings = {
 
 export const DEFAULT_VIEWER_SETTINGS: ViewerSettings = {
   graphicsQuality: 'high',
-  screenDisplacementEffects: true,
+  screenDisplacementEffects: false,
+  shockwaves: false,
+  cutEffects: false,
+  noteSpawnLight: true,
+  noteDebris: false,
+  worldSmoke: true,
+  worldParticles: false,
   previewHitNotes: true,
   previewHitLine: false,
   showHitboxes: false,
@@ -376,6 +388,12 @@ const hitsoundPresetSchema = z.enum([
 const viewerSettingsObjectSchema = z.object({
   graphicsQuality: z.catch(z.enum(['none', 'low', 'medium', 'high']), DEFAULT_VIEWER_SETTINGS.graphicsQuality),
   screenDisplacementEffects: z.catch(z.boolean(), DEFAULT_VIEWER_SETTINGS.screenDisplacementEffects),
+  shockwaves: z.catch(z.boolean(), DEFAULT_VIEWER_SETTINGS.shockwaves),
+  cutEffects: z.catch(z.boolean(), DEFAULT_VIEWER_SETTINGS.cutEffects),
+  noteSpawnLight: z.catch(z.boolean(), DEFAULT_VIEWER_SETTINGS.noteSpawnLight),
+  noteDebris: z.catch(z.boolean(), DEFAULT_VIEWER_SETTINGS.noteDebris),
+  worldSmoke: z.catch(z.boolean(), DEFAULT_VIEWER_SETTINGS.worldSmoke),
+  worldParticles: z.catch(z.boolean(), DEFAULT_VIEWER_SETTINGS.worldParticles),
   previewHitNotes: z.catch(z.boolean(), DEFAULT_VIEWER_SETTINGS.previewHitNotes),
   previewHitLine: z.catch(z.boolean(), DEFAULT_VIEWER_SETTINGS.previewHitLine),
   showHitboxes: z.catch(z.boolean(), DEFAULT_VIEWER_SETTINGS.showHitboxes),

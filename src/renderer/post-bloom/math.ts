@@ -1,3 +1,5 @@
+import type { RendererLook } from '../look';
+
 export const POST_BLOOM_TEXTURE_WIDTH = 928;
 export const POST_BLOOM_SCENE_SAMPLES = 4;
 export const POST_BLOOM_ALPHA_WEIGHTS = 3.98;
@@ -17,8 +19,21 @@ export function postBloomSize(viewWidth: number, viewHeight: number, textureWidt
   };
 }
 
-export function postBloomLayout(viewWidth: number, viewHeight: number, textureWidth = POST_BLOOM_TEXTURE_WIDTH) {
-  let { width, height } = postBloomSize(viewWidth, viewHeight, textureWidth);
+/** Always textureWidth on the long side, also for a smaller view, so the glow keeps its size on screen. */
+function gamePostBloomSize(viewWidth: number, viewHeight: number, textureWidth: number) {
+  const across = (side: number, long: number) => Math.max(1, Math.floor((textureWidth * side) / Math.max(long, 1)));
+  return viewHeight > viewWidth
+    ? { width: across(viewWidth, viewHeight), height: textureWidth }
+    : { width: textureWidth, height: across(viewHeight, viewWidth) };
+}
+
+export function postBloomLayout(
+  viewWidth: number,
+  viewHeight: number,
+  textureWidth = POST_BLOOM_TEXTURE_WIDTH,
+  look: RendererLook = 'classic',
+) {
+  let { width, height } = (look === 'game' ? gamePostBloomSize : postBloomSize)(viewWidth, viewHeight, textureWidth);
   const passFloat = Math.log2(Math.max(width, height)) + Math.min(POST_BLOOM_RADIUS, 10) - 10;
   const unclampedPasses = Math.floor(passFloat);
   const passCount = Math.min(Math.max(unclampedPasses, 1), 16);

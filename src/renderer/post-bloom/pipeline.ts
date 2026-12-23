@@ -4,6 +4,8 @@ import {
   ClampToEdgeWrapping,
   Color,
   DataTexture,
+  DepthStencilFormat,
+  DepthTexture,
   HalfFloatType,
   LinearFilter,
   Mesh,
@@ -13,6 +15,9 @@ import {
   RGBAFormat,
   Scene,
   ShaderMaterial,
+  SRGBColorSpace,
+  UnsignedByteType,
+  UnsignedInt248Type,
   Vector2,
   Vector4,
   WebGLRenderTarget,
@@ -20,9 +25,17 @@ import {
   type WebGLRenderer,
 } from 'three';
 
+import { useGameBloomFormat } from '../bloom-format';
+import type { GameFrame } from '../bloomfog/game-frame';
 import { AFTER_SCREEN_DISPLACEMENT_LAYER, SCREEN_DISPLACEMENT_LAYER } from '../mirror/planar-mirror';
 import { MULTISAMPLE_DEPTH_STENCIL_RESOLVE_OPTIONS } from '../platform';
 import { blueNoiseData } from './blue-noise';
+import {
+  GAME_BLOOM_DOWNSAMPLE_FRAG,
+  GAME_BLOOM_PREFILTER_FRAG,
+  GAME_BLOOM_UPSAMPLE_FRAG,
+  GAME_COMPOSITE_FRAG,
+} from './game-shaders';
 import {
   POST_BLOOM_ALPHA_WEIGHTS,
   POST_BLOOM_BASE_COLOR_BOOST,
@@ -33,6 +46,7 @@ import {
   postBloomLayout,
   postBloomUpsampleWeights,
 } from './math';
+import { SceneDepth } from './scene-depth';
 import {
   POST_BLOOM_COMPOSITE_FRAG,
   POST_BLOOM_DOWNSAMPLE_13_FRAG,
@@ -98,10 +112,13 @@ export class PostBloomPipeline {
   private readonly previousViewport = new Vector4();
   private readonly previousScissor = new Vector4();
   private layout = postBloomLayout(1, 1);
+  private hasGameFormat = false;
   private noiseFrame = 0;
-  private screenDisplacementEnabled = true;
 
   readonly screenDisplacementTexture = { value: this.screenDisplacementTarget.texture };
+  readonly screenDisplacementDepth = { value: new DepthTexture(1, 1, UnsignedInt248Type) };
+
+  readonly sceneDepth = new SceneDepth();
 
   private readonly prefilterUniforms = {
     _SourceTex: { value: this.sceneTarget.texture },
@@ -141,8 +158,24 @@ export class PostBloomPipeline {
   constructor(
     private textureWidth = POST_BLOOM_TEXTURE_WIDTH,
     msaaSamples = POST_BLOOM_SCENE_SAMPLES,
+    // Set in the game look only
+    private readonly gameFrame: GameFrame | null = null,
   ) {
+    if (gameFrame !== null) {
+      // 8 bit sRGB like the game: every blend stops at 1, and the GPU converts on write and read
+      for (const { texture } of [this.sceneTarget, this.screenDisplacementTarget]) {
+        texture.type = UnsignedByteType;
+        texture.colorSpace = SRGBColorSpace;
+      }
+      this.prefilterMaterial.fragmentShader = GAME_BLOOM_PREFILTER_FRAG;
+      this.downsampleMaterial.fragmentShader = GAME_BLOOM_DOWNSAMPLE_FRAG;
+      this.upsampleMaterial.fragmentShader = GAME_BLOOM_UPSAMPLE_FRAG;
+      this.compositeMaterial.fragmentShader = GAME_COMPOSITE_FRAG;
+      Object.assign(this.compositeMaterial.uniforms, gameFrame.uniforms);
+    }
     this.sceneTarget.samples = msaaSamples;
+    this.screenDisplacementDepth.value.format = DepthStencilFormat;
+    this.screenDisplacementTarget.depthTexture = this.screenDisplacementDepth.value;
     this.passMesh = new Mesh(fullscreenTriangle(), this.prefilterMaterial);
     this.passMesh.frustumCulled = false;
     this.passScene.add(this.passMesh);
@@ -152,9 +185,10 @@ export class PostBloomPipeline {
   private resize(width: number, height: number) {
     this.sceneTarget.setSize(width, height);
     this.screenDisplacementTarget.setSize(width, height);
-    this.layout = postBloomLayout(width, height, this.textureWidth);
+    this.layout = postBloomLayout(width, height, this.textureWidth, this.gameFrame === null ? 'classic' : 'game');
     while (this.downs.length < this.layout.levels.length) this.downs.push(renderTarget(1, 1));
     while (this.ups.length < this.layout.levels.length) this.ups.push(renderTarget(1, 1));
+    this.hasGameFormat = false;
     while (this.downs.length > this.layout.levels.length) this.downs.pop()?.dispose();
     while (this.ups.length > this.layout.levels.length) this.ups.pop()?.dispose();
     this.upsampleUniforms._SampleScale.value = this.layout.sampleScale;
@@ -162,10 +196,6 @@ export class PostBloomPipeline {
       this.downs[index]?.setSize(level.width, level.height);
       this.ups[index]?.setSize(level.width, level.height);
     });
-  }
-
-  setScreenDisplacementEnabled(enabled: boolean) {
-    this.screenDisplacementEnabled = enabled;
   }
 
   setPerformance(textureWidth: number, msaaSamples: number) {
@@ -191,6 +221,12 @@ export class PostBloomPipeline {
     const height = Math.max(1, Math.floor(output?.renderHeight ?? this.drawingBufferSize.y));
     if (this.sceneTarget.width !== width || this.sceneTarget.height !== height) this.resize(width, height);
 
+    this.gameFrame?.beginView(width, height);
+    if (this.gameFrame !== null && !this.hasGameFormat) {
+      useGameBloomFormat(renderer, this.downs, this.ups);
+      this.hasGameFormat = true;
+    }
+
     const previousTarget = renderer.getRenderTarget();
     const previousAutoClear = renderer.autoClear;
     renderer.getViewport(this.previousViewport);
@@ -205,7 +241,7 @@ export class PostBloomPipeline {
     const bottom = displacementRegion === null ? 0 : Math.max(Math.floor(displacementRegion.minY * height) - 2, 0);
     const right = displacementRegion === null ? 0 : Math.min(Math.ceil(displacementRegion.maxX * width) + 2, width);
     const top = displacementRegion === null ? 0 : Math.min(Math.ceil(displacementRegion.maxY * height) + 2, height);
-    if (this.screenDisplacementEnabled && right > left && top > bottom) {
+    if (right > left && top > bottom) {
       target.scissor.set(left, bottom, right - left, top - bottom);
       target.scissorTest = left > 0 || bottom > 0 || right < width || top < height;
       const layerMask = camera.layers.mask;
@@ -213,12 +249,15 @@ export class PostBloomPipeline {
       camera.layers.disable(AFTER_SCREEN_DISPLACEMENT_LAYER);
       renderer.setRenderTarget(target);
       renderer.clear(true, true, true);
+      this.sceneDepth.beginPass(target);
       renderer.render(scene, camera);
       camera.layers.mask = layerMask;
     }
     renderer.setRenderTarget(this.sceneTarget);
     renderer.clear(true, true, true);
+    this.sceneDepth.beginPass(this.sceneTarget);
     renderer.render(scene, camera);
+    this.sceneDepth.endFrame();
 
     let source = this.sceneTarget;
     for (let index = 0; index < this.layout.levels.length; index++) {
@@ -274,6 +313,8 @@ export class PostBloomPipeline {
   dispose() {
     this.sceneTarget.dispose();
     this.screenDisplacementTarget.dispose();
+    this.screenDisplacementDepth.value.dispose();
+    this.sceneDepth.dispose();
     for (const target of [...this.downs, ...this.ups]) target.dispose();
     this.noiseTexture.dispose();
     this.prefilterMaterial.dispose();

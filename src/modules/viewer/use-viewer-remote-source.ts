@@ -5,6 +5,7 @@ import { useNavigate, useSearch } from '@tanstack/react-router';
 import { Result } from 'better-result';
 import { useTranslations } from 'use-intl';
 
+import { difficultyRank } from '../../core/beatmap/info';
 import { isBeatLeaderReplay } from '../../core/replay/parse-beatleader';
 import { isScoreSaberReplay } from '../../core/replay/parse-scoresaber';
 import type { Replay } from '../../core/replay/types';
@@ -35,6 +36,7 @@ import type {
   ScoreSaberLeaderboard,
   SourceResult,
 } from '../../sources/source-types';
+import { isAllowedLocalMapUrl, urlOrigin } from './embed-map-protocol';
 import {
   loadBeatLeaderReplay,
   loadReplayData,
@@ -43,6 +45,7 @@ import {
   sourceDownloadUrl,
 } from './replay-loaders';
 import { sourceErrorMessage } from './source-error-message';
+import { lookSearch, useRendererLook } from './use-renderer-look';
 import type { LoadedSourceContext, PendingSharedView } from './use-viewer-file-source';
 import { isRemoteSourceUrl, type ViewerSearch } from './viewer-search';
 import type { DifficultyRow, MapIdentity, ViewerSource, ViewerSourceLink } from './viewer-types';
@@ -51,6 +54,7 @@ type RemoteSourceCommand =
   | { type: 'lookup'; lookup: MapLookup }
   | { type: 'input'; input: string; source: ViewerSource }
   | { type: 'shared-map'; mapSource: string; pending: PendingSharedView }
+  | { type: 'local-map'; mapZip: string; pending: PendingSharedView }
   | {
       type: 'shared-preview';
       mapSource: string;
@@ -80,6 +84,21 @@ function sharedSource(
     speed: search.speed,
     loop: search.loop,
   };
+  if (search.mapZip !== undefined) {
+    return {
+      input: search.mapZip,
+      command: {
+        type: 'local-map',
+        mapZip: search.mapZip,
+        pending: {
+          autoplay: search.autoplay,
+          time: search.time,
+          difficultyRank: search.mapDifficulty === undefined ? undefined : difficultyRank(search.mapDifficulty),
+          characteristic: search.mapCharacteristic,
+        },
+      },
+    };
+  }
   // Only /br repeats replayUrl into an array; the viewer's own search always has a string
   const replayUrl = replayUrlOverride ?? (typeof search.replayUrl === 'string' ? search.replayUrl : undefined);
   if (replayUrl !== undefined) {
@@ -114,7 +133,11 @@ function sharedSource(
   if (search.map !== undefined) {
     return {
       input: search.map,
-      command: { type: 'shared-map', mapSource: search.map, pending: { ...pending, difficultyIndex: search.difficulty } },
+      command: {
+        type: 'shared-map',
+        mapSource: search.map,
+        pending: { ...pending, difficultyIndex: search.difficulty },
+      },
     };
   }
   return null;
@@ -157,6 +180,7 @@ export function useViewerRemoteSource({
   const navigate = useNavigate({ from: '/' });
   // Not strict: the overlay route shares this search schema
   const search = useSearch({ strict: false });
+  const look = useRendererLook();
   const [sourceInput, setSourceInput] = useState('');
   const [sourceDownload, setSourceDownload] = useState<SourceDownload | null>(null);
 
@@ -296,6 +320,36 @@ export function useViewerRemoteSource({
     });
   }
 
+  async function loadLocalMapZip(requestId: number, mapZip: string, pending: PendingSharedView) {
+    if (!isAllowedLocalMapUrl(mapZip)) {
+      return Result.err(
+        new SourceError({
+          message: t('errors.localMapOriginBlocked', { origin: urlOrigin(mapZip) }),
+          source: 'local',
+          operation: 'validate-map-zip-origin',
+        }),
+      );
+    }
+    return Result.gen(async function* () {
+      const data = yield* Result.await(
+        requestArrayBuffer(mapZip, {
+          source: 'local',
+          label: 'Map zip',
+          operation: 'download-map-zip',
+          // Direct and uncached: the zip is a fresh local build, never one for the /api/source proxy
+          request: (input, init) => fetch(input, { ...init, cache: 'no-store' }),
+          ...downloadOptions('link', requestId),
+        }),
+      );
+      if (!isSourceRequestCurrent(requestId)) return Result.ok(undefined);
+      const files = yield* Result.await(extractMapArchive(new Uint8Array(data)));
+      if (!isSourceRequestCurrent(requestId)) return Result.ok(undefined);
+      pendingSharedViewRef.current = pending;
+      yield* Result.await(loadSourceFiles(requestId, files, null));
+      return Result.ok(undefined);
+    });
+  }
+
   async function loadSharedMap(requestId: number, mapSource: string, pending: PendingSharedView) {
     if (!isViewerSourceEnabled('beatsaver')) return disabledSource('beatsaver');
     if (isRemoteSourceUrl(mapSource)) return loadMapUrl(requestId, mapSource, pending);
@@ -401,7 +455,7 @@ export function useViewerRemoteSource({
           ),
         );
         if (isSourceRequestCurrent(requestId)) {
-          await navigate({ to: '/', search: { replayUrl: linkUrl }, replace: true });
+          await navigate({ to: '/', search: { replayUrl: linkUrl, ...lookSearch(look) }, replace: true });
         }
         return Result.ok(undefined);
       }
@@ -409,7 +463,8 @@ export function useViewerRemoteSource({
       if (!isSourceRequestCurrent(requestId)) return Result.ok(undefined);
       pendingSharedViewRef.current = {};
       yield* Result.await(loadSourceFiles(requestId, files, null, { sourceLink: { type: 'map', url: linkUrl } }));
-      if (isSourceRequestCurrent(requestId)) await navigate({ to: '/', search: { map: linkUrl }, replace: true });
+      if (isSourceRequestCurrent(requestId))
+        await navigate({ to: '/', search: { map: linkUrl, ...lookSearch(look) }, replace: true });
       return Result.ok(undefined);
     });
   }
@@ -473,7 +528,7 @@ export function useViewerRemoteSource({
         loadBeatSaverSource(requestId, fetchBeatSaverMap(input, downloadOptions('beatsaver', requestId)), {}),
       );
       if (source !== null && isSourceRequestCurrent(requestId)) {
-        await navigate({ to: '/', search: { map: source.key }, replace: true });
+        await navigate({ to: '/', search: { map: source.key, ...lookSearch(look) }, replace: true });
       }
       return Result.ok(undefined);
     });
@@ -488,6 +543,8 @@ export function useViewerRemoteSource({
         return loadSourceInput(requestId, command.input, command.source);
       case 'shared-map':
         return loadSharedMap(requestId, command.mapSource, command.pending);
+      case 'local-map':
+        return loadLocalMapZip(requestId, command.mapZip, command.pending);
       case 'shared-preview':
         return loadSharedPreview(requestId, command);
       case 'shared-replay':
@@ -549,6 +606,13 @@ export function useViewerRemoteSource({
     sourceMutation.mutate({ requestId, command: { type: 'lookup', lookup } });
   }
 
+  function loadLocalMap(mapZip: string, pending: PendingSharedView) {
+    if (!enabled) return;
+    const requestId = beginSourceRequest();
+    pendingSharedViewRef.current = null;
+    sourceMutation.mutate({ requestId, command: { type: 'local-map', mapZip, pending } });
+  }
+
   function loadSource(source: ViewerSource) {
     if (!enabled) return;
     const requestId = beginSourceRequest();
@@ -568,6 +632,7 @@ export function useViewerRemoteSource({
   }, [enabled]);
 
   return {
+    loadLocalMap,
     loadLookup,
     loadSource,
     resolveReplayMap: fetchBeatSaverHash,

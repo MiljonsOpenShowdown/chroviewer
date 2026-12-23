@@ -81,7 +81,15 @@ function buildRingGroups(data: EnvironmentData, nodes: Group[]) {
         const target = nodes[reference.obj];
         return ring === undefined || !ring.enabled || target === undefined
           ? []
-          : [{ target, positionOffset: ring.PositionOffset, initialPosition: ring.PositionZ }];
+          : [
+              {
+                target,
+                positionOffset: ring.PositionOffset,
+                initialPosition: ring.PositionZ,
+                movedByChroma: ring.MovedByChroma,
+                turnedByChroma: ring.TurnedByChroma,
+              },
+            ];
       });
       if (rings.length === 0) return;
 
@@ -127,7 +135,7 @@ function buildRingGroups(data: EnvironmentData, nodes: Group[]) {
             ];
 
       ringGroups.push({
-        rings: rings.map(({ target, positionOffset }) => ({ target, positionOffset })),
+        rings,
         rotationEventType: rotationEffect?.ID,
         rotationConfig:
           rotation === undefined || rotationEffect === undefined
@@ -160,6 +168,7 @@ function buildRingGroups(data: EnvironmentData, nodes: Group[]) {
                 moveSpeed: positionSpawner.MoveSpeed,
               },
         seed: objectIndex,
+        randomId: manager.RandomId,
       });
     });
   });

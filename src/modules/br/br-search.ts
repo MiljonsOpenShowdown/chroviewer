@@ -1,6 +1,6 @@
 import * as z from 'zod/mini';
 
-import { isRemoteSourceUrl } from '../viewer/viewer-search';
+import { isRemoteSourceUrl, lookSchema } from '../viewer/viewer-search';
 
 const idListInputSchema = z.union([z.string(), z.pipe(z.int(), z.transform(String))]);
 
@@ -43,6 +43,7 @@ export const brSearchSchema = z.object({
   replayUrl: z.catch(z.optional(replayUrlsSchema), undefined),
   // BeatSaver key or map hash the replays are expected to be on
   map: z.catch(z.optional(mapKeySchema), undefined),
+  look: z.catch(z.optional(lookSchema), undefined),
 });
 
 export type BrSearch = z.infer<typeof brSearchSchema>;

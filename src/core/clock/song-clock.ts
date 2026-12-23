@@ -20,8 +20,16 @@ export function loopWindow(center: number, length: number, duration: number): Lo
   return { start, end: Math.min(start + length, duration) };
 }
 
+/** The first channel of the decoded song. A clock always gives the same object. */
+export interface SongAudio {
+  samples: Float32Array;
+  rate: number;
+}
+
 export interface SongClock {
   duration: number;
+  /** Null for a clock without audio. */
+  songAudio(): SongAudio | null;
   audioBlocked(): boolean;
   isPlaying(): boolean;
   getRate(): number;
@@ -44,6 +52,7 @@ export interface SongClock {
 
 export interface ClockDriver {
   now(): number;
+  songAudio?(): SongAudio;
   start?(songTime: number, rate: number, audioOffset: number): void;
   stop?(): void;
   setRate?(rate: number): void;
@@ -87,6 +96,7 @@ export function createClock(duration: number, songBpm: number, driver: ClockDriv
 
   return {
     duration,
+    songAudio: () => driver.songAudio?.() ?? null,
     audioBlocked: () => driver.audioBlocked?.() ?? false,
     isPlaying: () => {
       syncEnd();
@@ -213,6 +223,7 @@ export async function createAudioClock({ audioData, songBpm, volume = 1, context
   lowpass.connect(ctx.destination);
   let playback: AudioPlaybackState = { kind: 'idle' };
   let output: 'locked' | 'live' | 'parked' = 'locked';
+  let songAudio: SongAudio | null = null;
 
   function park() {
     output = 'parked';
@@ -230,6 +241,7 @@ export async function createAudioClock({ audioData, songBpm, volume = 1, context
 
   const driver: ClockDriver = {
     now: () => performance.now() / 1000,
+    songAudio: () => (songAudio ??= { samples: buffer.getChannelData(0), rate: buffer.sampleRate }),
     audioBlocked: () => output !== 'parked' && ctx.state !== 'running',
     start: (songTime, rate, audioOffset) => {
       if (playback.kind === 'disposed') return;
@@ -302,7 +314,14 @@ export async function createAudioClock({ audioData, songBpm, volume = 1, context
   return Result.ok(createClock(buffer.duration, songBpm, driver));
 }
 
-async function decodeAudio(ctx: AudioContext, audioData: ArrayBuffer) {
+/** The first channel of a song, at the rate of the game's mixer, without an audio device. */
+export async function decodeSongAudio(audioData: ArrayBuffer) {
+  const decoded = await decodeAudio(new OfflineAudioContext(1, 1, 44_100), audioData);
+  // A copy, so the other channels can go
+  return decoded.map((buffer): SongAudio => ({ samples: buffer.getChannelData(0).slice(), rate: buffer.sampleRate }));
+}
+
+async function decodeAudio(ctx: BaseAudioContext, audioData: ArrayBuffer) {
   const native = await Result.tryPromise(() => ctx.decodeAudioData(audioData.slice(0)));
   if (native.isOk() || !isOggAudio(audioData)) return native;
   return decodeOggVorbis(ctx, audioData);
@@ -339,7 +358,7 @@ export function oggVorbisDuration(audioData: ArrayBuffer): number | null {
   return null;
 }
 
-async function decodeOggVorbis(ctx: AudioContext, audioData: ArrayBuffer) {
+async function decodeOggVorbis(ctx: BaseAudioContext, audioData: ArrayBuffer) {
   return Result.tryPromise(async () => {
     const { OggVorbisDecoderWebWorker } = await import('@wasm-audio-decoders/ogg-vorbis');
     const decoder = new OggVorbisDecoderWebWorker();

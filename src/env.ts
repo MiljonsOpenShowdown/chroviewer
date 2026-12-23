@@ -26,22 +26,24 @@ const publicWebSocketUrl = z
   )
   .transform((value) => (value.endsWith('/') ? value.slice(0, -1) : value));
 
-const originList = z
-  .string()
-  .default('')
-  .transform((value) =>
-    value
-      .split(',')
-      .map((origin) => origin.trim())
-      .filter((origin) => origin !== ''),
-  )
-  .pipe(
-    z.array(
-      z
-        .url()
-        .refine((value) => new URL(value).origin === value, { message: 'must be an origin like https://host:port' }),
-    ),
-  );
+function originList(fallback: string) {
+  return z
+    .string()
+    .default(fallback)
+    .transform((value) =>
+      value
+        .split(',')
+        .map((origin) => origin.trim())
+        .filter((origin) => origin !== ''),
+    )
+    .pipe(
+      z.array(
+        z
+          .url()
+          .refine((value) => new URL(value).origin === value, { message: 'must be an origin like https://host:port' }),
+      ),
+    );
+}
 
 export const env = createEnv({
   isServer: false,
@@ -56,7 +58,11 @@ export const env = createEnv({
     VITE_TA_LIVE_SOCKET_URL: publicWebSocketUrl.default('wss://server.tournamentassistant.net:8676'),
     VITE_COCU_LIVE_SOCKET_URL: publicWebSocketUrl.default('wss://ws.compcube.net'),
     VITE_ENABLED_SOURCES: enabledViewerSourcesSchema,
-    VITE_CAPTURE_PARENT_ORIGINS: originList,
+    VITE_CAPTURE_PARENT_ORIGINS: originList(''),
+    // Origins a mapZip= URL may point at (the Mapping tool's local API)
+    VITE_LOCAL_MAP_ORIGINS: originList('http://localhost:3501,http://127.0.0.1:3501'),
+    // Origins allowed as parentOrigin= for the embedded mapZip control protocol
+    VITE_PARENT_ORIGINS: originList('http://localhost:3500'),
   },
   runtimeEnvStrict: {
     VITE_BEATSAVER_API_URL: import.meta.env.VITE_BEATSAVER_API_URL,
@@ -67,6 +73,8 @@ export const env = createEnv({
     VITE_COCU_LIVE_SOCKET_URL: import.meta.env.VITE_COCU_LIVE_SOCKET_URL,
     VITE_ENABLED_SOURCES: import.meta.env.VITE_ENABLED_SOURCES,
     VITE_CAPTURE_PARENT_ORIGINS: import.meta.env.VITE_CAPTURE_PARENT_ORIGINS,
+    VITE_LOCAL_MAP_ORIGINS: import.meta.env.VITE_LOCAL_MAP_ORIGINS,
+    VITE_PARENT_ORIGINS: import.meta.env.VITE_PARENT_ORIGINS,
   },
   emptyStringAsUndefined: true,
 });

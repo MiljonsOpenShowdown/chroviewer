@@ -12,13 +12,25 @@ import {
   type ShaderMaterial,
 } from 'three';
 
-import { MAIN_ONLY_LAYER } from '../mirror/planar-mirror';
-import { referenceKey, rendererObjectsForMpbController } from './environment-component-utils';
+import { keepGammaColors } from '../game-stage/material-entry';
+import { buildGameParticles, type GameParticles } from '../game-stage/particles-scene';
+import { isSwitchValue } from '../game-stage/stage-switches';
+import { FOG_AFTER_BLUR_LAYER, FOG_BEFORE_BLUR_LAYER, MAIN_ONLY_LAYER } from '../mirror/planar-mirror';
+import {
+  referenceKey,
+  rendererObjectsForMpbController,
+  shaderMaterialsForMpbController,
+} from './environment-component-utils';
 import { createPositionConstraintApplicator } from './environment-constraints';
 import { createGeometry, ensureGeometryTangents, nodeFor } from './environment-geometry';
 import { buildEnvironmentParticleSystems } from './environment-particle-systems';
 import type { EnvironmentBoostSwitch, EnvironmentEventSwitch } from './environment-runtime';
-import { createEnvironmentMaterial, type EnvironmentMaterialInstance } from './materials/create-environment-material';
+import { buildWorldParticleSystems } from './environment-world-particles';
+import {
+  createEnvironmentMaterial,
+  environmentMaterialFamily,
+  type EnvironmentMaterialInstance,
+} from './materials/create-environment-material';
 import type { EnvironmentMaterialContext } from './materials/material-context';
 import type { BasicLightEffectData, EnvironmentData, ObjectReference } from './types';
 
@@ -34,10 +46,17 @@ export interface EnvironmentSceneBuild {
   boostSwitches: EnvironmentBoostSwitch[];
   applyChromaRemoval: (ids: readonly string[]) => void;
   enforceChromaRemoval: () => void;
+  setWorldSmokeVisible: (visible: boolean) => void;
+  setWorldParticlesVisible: (visible: boolean) => void;
+  /** Game look only. */
+  particles?: GameParticles;
   applyConstraints: () => boolean;
   syncInstancedMeshes: () => void;
   disposeInstancedMeshes: () => void;
 }
+
+/** What the instanced fog draw of a renderer always takes from it. */
+const FOG_TWIN_PROPERTIES = ['_TargetPoint', '_LightmapST', '_MeshPackingId', '_SizeParams'];
 
 interface InstancedSource {
   node: Group;
@@ -76,6 +95,9 @@ function controlledRendererObjects(data: EnvironmentData) {
     }
     for (const controller of object.components?.MaterialLightsController ?? []) {
       if (controller.enabled) controlledObjects.add(controller.MeshRenderer?.obj ?? index);
+    }
+    for (const { Flipbooks, Blooms, Fixtures } of object.components?.FireEffect ?? []) {
+      for (const { obj } of [...Flipbooks, ...Blooms, ...Fixtures]) controlledObjects.add(obj);
     }
     for (const controller of object.components?.SpriteLightController ?? []) {
       if (controller.enabled) controlledObjects.add(controller.Renderer?.obj ?? index);
@@ -139,6 +161,10 @@ function buildSwitches(data: EnvironmentData, nodes: Group[]) {
       eventSwitches.push({
         eventType,
         defaultValue: component.DefaultValue,
+        accepts:
+          component.IgnoreOnFail === undefined
+            ? undefined
+            : (value) => isSwitchValue(value) && (component.IgnoreOnFail !== true || value !== -1),
         apply,
       });
     }
@@ -169,7 +195,13 @@ export function buildEnvironmentScene(
   root.name = data.id;
   const lightEffectsByTarget = collectLightEffects(data);
   const controlledObjects = controlledRendererObjects(data);
-  const geometries = new Map(Object.entries(data.meshes).map(([name, mesh]) => [name, createGeometry(mesh)]));
+  const geometries = new Map(
+    Object.entries(data.meshes).flatMap(([name, mesh]) => {
+      if (mesh.shared !== true) return [[name, createGeometry(mesh)] as const];
+      const geometry = materialContext.gameStage?.geometries.get(name);
+      return geometry === undefined ? [] : [[name, geometry] as const];
+    }),
+  );
   const materials = new Map<string, EnvironmentMaterialInstance>();
   for (const [name, materialData] of Object.entries(data.materials)) {
     const material = createEnvironmentMaterial(materialData, materialContext);
@@ -181,6 +213,7 @@ export function buildEnvironmentScene(
   const nodes = data.objects.map((object) => {
     const node = nodeFor(object);
     if (object.customEnvironmentOnly === true && !customEnvironment) node.visible = false;
+    if (object.chromaOnly === true) node.visible = false;
     return node;
   });
   const chromaMarkers = data.objects.flatMap((object, index) => {
@@ -188,6 +221,7 @@ export function buildEnvironmentScene(
     const node = nodes[index];
     return marker?.enabled === true && node !== undefined ? [{ id: marker.ChromaID, node, active: object.active }] : [];
   });
+  const fogTwins: { index: number; shader: ShaderMaterial; properties: string[]; zeros: string[] }[] = [];
   let removedMarkers: { node: Group; active: boolean }[] = [];
   const batchSources = new Map<
     string,
@@ -276,6 +310,43 @@ export function buildEnvironmentScene(
       mesh.renderOrder = -1;
     }
     if (object.components?.PlanarReflection !== undefined) mesh.layers.set(MAIN_ONLY_LAYER);
+    const [firstInstance] = rendererInstances;
+    if (firstInstance?.renderOrder !== undefined) {
+      mesh.renderOrder = firstInstance.renderOrder;
+      // These grow in the vertex shader
+      if (
+        environmentMaterialFamily(firstInstance.material) === 'fakeGlow' ||
+        rendererMaterials.some((material) => material.userData.movesVertices === true)
+      ) {
+        mesh.frustumCulled = false;
+      }
+    }
+    if (object.fogPass !== undefined) {
+      const { properties, zeros = [] } = object.fogPass;
+      const fogName = object.fogPass.material ?? (properties === undefined ? undefined : object.materials?.[0]);
+      let fogMaterial = fogName == null ? mesh.material : materials.get(fogName)?.material;
+      const fogData = fogName == null ? undefined : data.materials[fogName];
+      if (fogData?.game !== undefined && controlledObjects.has(index)) {
+        const twin = createEnvironmentMaterial(fogData, materialContext);
+        if (twin?.shader !== undefined) {
+          materialInstances.add(twin.material);
+          fogMaterial = twin.material;
+          // Both draws of a plain renderer read the same property block
+          if (properties === undefined) objectShaderMaterials[index]?.push(twin.shader);
+          else fogTwins.push({ index, shader: twin.shader, properties, zeros });
+        }
+      }
+      if (fogMaterial !== undefined) {
+        const fogMesh = new Mesh(geometry, fogMaterial);
+        fogMesh.name = `${object.name}:fog`;
+        fogMesh.renderOrder = object.fogPass.order;
+        // Keeps the order across opaque and see-through materials
+        if (!Array.isArray(fogMaterial) && fogMaterial !== mesh.material) fogMaterial.transparent = true;
+        fogMesh.layers.set(object.fogPass.execution === 'beforeBlur' ? FOG_BEFORE_BLUR_LAYER : FOG_AFTER_BLUR_LAYER);
+        node.add(fogMesh);
+      }
+      if (!object.fogPass.keep) return;
+    }
     node.add(mesh);
   });
 
@@ -344,6 +415,27 @@ export function buildEnvironmentScene(
   }
 
   buildEnvironmentParticleSystems(data.particleSystems ?? [], materialContext, root, geometries, materialInstances);
+  const worldParticles = buildWorldParticleSystems(
+    data.worldParticles ?? [],
+    materialContext,
+    root,
+    geometries,
+    materialInstances,
+  );
+  const particles =
+    materialContext.gameStage === undefined
+      ? undefined
+      : buildGameParticles(data, materialContext, root, nodes, objectShaderMaterials, geometries, materialInstances);
+  // Legacy Chroma removal can name particle systems too.
+  chromaMarkers.push(...worldParticles.map(({ chromaId, node }) => ({ id: chromaId, node, active: true })));
+  function setWorldSmokeVisible(visible: boolean) {
+    for (const system of worldParticles) if (system.smoke) void system.setVisible(visible);
+    particles?.setSmokeVisible(visible);
+  }
+  function setWorldParticlesVisible(visible: boolean) {
+    for (const system of worldParticles) if (!system.smoke) void system.setVisible(visible);
+    particles?.setParticlesVisible(visible);
+  }
 
   for (const object of data.objects) {
     for (const setter of object.components?.MaterialPropertyBlockFloatSetter ?? []) {
@@ -353,9 +445,20 @@ export function buildEnvironmentScene(
           for (const [property, value] of Object.entries(setter.Values)) {
             const uniform = material.uniforms[property];
             if (uniform === undefined) material.uniforms[property] = { value };
+            else if (Array.isArray(value)) uniform.value.fromArray(value);
             else uniform.value = value;
           }
         }
+      }
+    }
+  }
+
+  for (const object of data.objects) {
+    for (const { Controller, Property, AlphaProperty } of object.components?.MaterialPropertyBlockColorSetter ?? []) {
+      if (materialContext.gameStage === undefined || AlphaProperty === undefined) continue;
+      for (const { uniforms } of shaderMaterialsForMpbController(data, objectShaderMaterials, Controller)) {
+        const alpha = uniforms[`${Property}Alpha`];
+        if (alpha !== undefined) uniforms[AlphaProperty] = alpha;
       }
     }
   }
@@ -392,6 +495,25 @@ export function buildEnvironmentScene(
     }
   }
 
+  for (const { index, shader, properties, zeros } of fogTwins) {
+    const main = objectShaderMaterials[index]?.[0];
+    if (main === undefined) continue;
+    const driven = new Set<string>();
+    for (const name of [...properties, ...FOG_TWIN_PROPERTIES].flatMap((property) => [property, `${property}Alpha`])) {
+      const uniform = main.uniforms[name];
+      if (uniform === undefined || shader.uniforms[name] === undefined) continue;
+      shader.uniforms[name] = uniform;
+      driven.add(name);
+    }
+    for (const name of zeros) if (shader.uniforms[name] !== undefined) shader.uniforms[name] = { value: 0 };
+    main.userData.fogTwin = shader;
+    keepGammaColors(shader, driven);
+    // The fog comes first in the frame
+    shader.onBeforeRender = (renderer, target, camera, geometry, object, group) => {
+      main.onBeforeRender(renderer, target, camera, geometry, object, group);
+    };
+  }
+
   function applyChromaRemoval(ids: readonly string[]) {
     for (const marker of removedMarkers) marker.node.visible = marker.active;
     const seen = new Set<Group>();
@@ -420,6 +542,9 @@ export function buildEnvironmentScene(
     boostSwitches: switches.boostSwitches,
     applyChromaRemoval,
     enforceChromaRemoval,
+    setWorldSmokeVisible,
+    setWorldParticlesVisible,
+    particles,
     applyConstraints,
     syncInstancedMeshes,
     disposeInstancedMeshes,

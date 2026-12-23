@@ -2,10 +2,12 @@ import { Result } from 'better-result';
 import {
   BufferAttribute,
   BufferGeometry,
+  type Color,
   Group,
   Mesh,
   PerspectiveCamera,
   Scene,
+  Vector2,
   Vector3,
   type WebGLRenderer,
 } from 'three';
@@ -14,6 +16,7 @@ import { HeckBaseProviderRuntime } from '../core/animation/base-provider';
 import { songBpmTimeToSeconds } from '../core/beatmap/bpm';
 import type { InfoColorScheme } from '../core/beatmap/info';
 import type { ChromaEnvironmentData } from '../core/chroma-environment';
+import type { SongAudio } from '../core/clock/song-clock';
 import { DEFAULT_COLORS, resolveColorScheme, type ColorScheme, type Rgb } from '../core/colors';
 import { isForcedLightshowMode, shouldShowMapObjects, type LightshowMode } from '../core/lighting/basic-light';
 import { sampleNoodlePlayerTrack } from '../core/noodle-runtime';
@@ -27,8 +30,11 @@ import {
   type ReplayCameraSettings,
   type ReplaySaberSettings,
 } from '../core/viewer-settings';
+import { takeLiveGradient } from './bloomfog/game-gradient';
 import { BloomfogPipeline } from './bloomfog/pipeline';
 import { fixedCameraPosition, GAMEPLAY_CAMERA_FAR, MAIN_MENU_CAMERA_DISTANCE } from './camera';
+import { CutEffects } from './effects/cut-effects';
+import { NoteDebris } from './effects/note-debris';
 import {
   EnvironmentLoadAborted,
   environmentLoadFailure,
@@ -36,6 +42,12 @@ import {
 } from './environment/environment-error';
 import { loadEnvironment } from './environment/environment-loader';
 import type { LoadedEnvironment } from './environment/environment-runtime';
+import { holdWorldParticleTextures } from './environment/environment-world-particles';
+import type { FogParams } from './fog-math';
+import { stageClockForReplay } from './game-stage/stage-clock';
+import { gameStagePack } from './game-stage/stage-packs';
+import { findVideoScreen, type MapCover, type VideoScreen } from './game-stage/video-screen';
+import type { RendererLook } from './look';
 import { EnvironmentLightRuntime } from './map/environment-light-runtime';
 import { MapObjectRenderer } from './map/map-object-renderer';
 import { NoodlePlayerTransform } from './map/noodle-player-transform';
@@ -43,6 +55,8 @@ import { createMirrorMaterial, createSkyboxMaterial } from './materials/scene-ma
 import { collectMirrorConsumers, hasVisibleMirrorConsumer } from './mirror/mirror-consumers';
 import {
   AFTER_SCREEN_DISPLACEMENT_LAYER,
+  FOG_AFTER_BLUR_LAYER,
+  FOG_BEFORE_BLUR_LAYER,
   MAIN_ONLY_LAYER,
   PlanarMirror,
   SCREEN_DISPLACEMENT_LAYER,
@@ -55,6 +69,8 @@ import { hudLayoutFor } from './replay/hud/hud-layouts';
 import { hudTextSyncing } from './replay/hud/primitives';
 import { ReplayOrthographicOverlay } from './replay/orthographic-overlay';
 import { ReplayView } from './replay/replay-view';
+
+const GAME_LOOK_CAMERA_FAR = 20000;
 
 /** One player of a multi-player scene (see MapView.setReplayPlayers). */
 export interface ReplayPlayerView {
@@ -71,6 +87,18 @@ function fullscreenTriangle() {
 
 function rgba([red, green, blue]: Rgb) {
   return [red, green, blue, 1];
+}
+
+function unionRegions<Region extends { minX: number; minY: number; maxX: number; maxY: number }>(
+  first: Region | null,
+  second: Region | null,
+) {
+  if (first === null || second === null) return first ?? second;
+  first.minX = Math.min(first.minX, second.minX);
+  first.minY = Math.min(first.minY, second.minY);
+  first.maxX = Math.max(first.maxX, second.maxX);
+  first.maxY = Math.max(first.maxY, second.maxY);
+  return first;
 }
 
 export class MapView implements RenderView {
@@ -112,6 +140,10 @@ export class MapView implements RenderView {
   private mainOrthographicZoom = 1;
   private mainOrthographicView: ReplayCameraSettings['orthoCameraView'] = 'back';
   private readonly mapObjects: MapObjectRenderer;
+  // The focused player's cuts; the group hides them without touching each effect's own on/off state
+  private readonly cutEffects: CutEffects;
+  private readonly noteDebris: NoteDebris;
+  private readonly effectsRoot = new Group();
   private readonly environmentLights = new EnvironmentLightRuntime();
   private environment: LoadedEnvironment | null = null;
   private environmentMirrorConsumers: Mesh[] = [];
@@ -129,24 +161,47 @@ export class MapView implements RenderView {
   private songDuration = 0;
   private menuLightshowSeed: number | null = null;
   private orthoCameraEnabled = DEFAULT_REPLAY_CAMERA_SETTINGS.orthoCameraEnabled;
-  private screenDisplacementEffects = true;
+  private screenDisplacementEffects = false;
   private playerPlatformVisible = true;
+  private worldSmoke = true;
+  private worldParticles = false;
 
   private data: MapRenderData | null = null;
+  private cover: MapCover | null = null;
+  // Game look: the screen of the stage that shows the cover
+  private videoScreen: VideoScreen | null = null;
   private beatSource: () => number = () => 0;
+  // Game look: the environment's light driven background, drawn into the fog
+  private readGradientTint: (() => Color) | null = null;
+  private fogParams: FogParams | null = null;
+  private songAudioSource: ((wanted: boolean) => SongAudio | null) | null = null;
+  private gameStageErrorListener: ((message: string) => void) | null = null;
+  private songAudio: SongAudio | null = null;
+  private stageReplay: Replay | null = null;
+  private fogTransition = false;
+  private fogTransitionBeat = Number.POSITIVE_INFINITY;
+  private readonly drawingBufferSize = new Vector2();
 
   constructor(
     quality = DEFAULT_QUALITY,
     private readonly onEnvironmentLoadSettled: () => void = () => undefined,
     performance: RenderPerformanceOptions = DEFAULT_RENDER_PERFORMANCE,
     private readonly orthoOverlayElement: () => HTMLElement | null = () => null,
+    private readonly look: RendererLook = 'classic',
   ) {
-    this.pipeline = new BloomfogPipeline(performance.bloomFogSize);
-    this.postBloom = new PostBloomPipeline(performance.postBloomWidth, performance.msaaSamples);
-    this.mirror = new PlanarMirror(quality, 6, 400, {
-      resolution: performance.mirrorResolution,
-      msaaSamples: performance.mirrorMsaaSamples,
-    });
+    this.pipeline = new BloomfogPipeline(performance.bloomFogSize, look);
+    this.postBloom = new PostBloomPipeline(
+      performance.postBloomWidth,
+      performance.msaaSamples,
+      this.pipeline.gameFrame,
+    );
+    this.mirror = new PlanarMirror(
+      quality,
+      6,
+      400,
+      { resolution: performance.mirrorResolution, msaaSamples: this.mirrorSamples(performance) },
+      look,
+    );
     this.camera.position.set(...fixedCameraPosition(DEFAULT_REPLAY_CAMERA_SETTINGS.previewCameraDistance));
     this.scene.matrixAutoUpdate = false;
     this.scene.matrixWorldAutoUpdate = false;
@@ -158,27 +213,57 @@ export class MapView implements RenderView {
     this.scene.add(this.playerCameraRoot);
 
     const fog = this.pipeline.fogUniforms;
-    this.mapObjects = new MapObjectRenderer(this.mapRoot, fog, this.postBloom.screenDisplacementTexture, this.camera);
+    this.mapObjects = new MapObjectRenderer(
+      this.mapRoot,
+      fog,
+      this.postBloom.screenDisplacementTexture,
+      this.camera,
+      look,
+    );
 
-    this.skybox = new Mesh(fullscreenTriangle(), createSkyboxMaterial(this.pipeline.fogUniforms));
+    this.skybox = new Mesh(fullscreenTriangle(), createSkyboxMaterial(this.pipeline.fogUniforms, look));
     this.skybox.frustumCulled = false;
-    this.skybox.renderOrder = -1000;
+    // The game look has the game's queue here: the sky covers what additive floors drew before it
+    this.skybox.renderOrder = look === 'game' ? 2100 : -1000;
     this.scene.add(this.skybox);
 
-    this.mirror.mesh.material = createMirrorMaterial(fog, this.mirror.reflectionTexture);
+    this.mirror.mesh.material = createMirrorMaterial(
+      fog,
+      this.mirror.reflectionTexture,
+      [1, 1, 1],
+      0.5,
+      undefined,
+      undefined,
+      look,
+    );
     this.mirror.mesh.position.set(0, 0, -150);
     this.mirror.mesh.visible = false;
     this.scene.add(this.mirror.mesh);
 
     this.scene.add(this.mapRoot);
-    this.replayView = new ReplayView(this.camera, fog, this.environmentLights.directionalLights, () => {
-      this.mirror.updateMaterials(this.scene);
-    });
+    this.replayView = new ReplayView(
+      this.camera,
+      fog,
+      this.environmentLights.directionalLights,
+      () => {
+        this.mirror.updateMaterials(this.scene);
+      },
+      look,
+    );
     this.replayView.hudRoot.traverse((object) => {
       object.layers.set(MAIN_ONLY_LAYER);
     });
     this.scene.add(this.replayView.hudRoot);
     this.scene.add(this.replayView.root);
+    this.cutEffects = new CutEffects(
+      this.postBloom.screenDisplacementTexture,
+      this.postBloom.screenDisplacementDepth,
+      look,
+    );
+    this.noteDebris = new NoteDebris(fog, look);
+    this.noteDebris.setEnabled(false);
+    this.effectsRoot.add(this.cutEffects.root, this.noteDebris.root);
+    this.scene.add(this.effectsRoot);
     this.mirror.updateMaterials(this.scene);
   }
 
@@ -186,6 +271,7 @@ export class MapView implements RenderView {
     if (this.environment?.data.id === id && this.environment.chromaEnvironment === chromaEnvironment) {
       this.environmentRequest?.controller.abort();
       this.environmentRequest = null;
+      this.reportGameStageError();
       return Promise.resolve(Result.ok(undefined));
     }
     if (this.environmentRequest?.id === id && this.environmentRequest.chromaEnvironment === chromaEnvironment) {
@@ -193,7 +279,13 @@ export class MapView implements RenderView {
     }
     this.environmentRequest?.controller.abort();
     const controller = new AbortController();
-    const result = this.loadAndApplyEnvironment(id, controller, chromaEnvironment);
+    // The stage packs have their own particles
+    const packed = this.look === 'game' && gameStagePack(id) !== undefined;
+    const releaseTextures = holdWorldParticleTextures(
+      id,
+      (smoke) => !packed && (smoke ? this.worldSmoke : this.worldParticles),
+    );
+    const result = this.loadAndApplyEnvironment(id, controller, chromaEnvironment).finally(releaseTextures);
     this.environmentRequest = { id, chromaEnvironment, controller, result };
     return result;
   }
@@ -217,9 +309,11 @@ export class MapView implements RenderView {
               radii: { value: this.environmentLights.directionalLights.radii },
             },
             songTime: this.environmentLights.songTime,
+            sceneDepth: this.postBloom.sceneDepth,
           },
           controller.signal,
           chromaEnvironment,
+          this.look,
         ),
       catch: (cause) => environmentLoadFailure(id, cause),
     });
@@ -243,9 +337,12 @@ export class MapView implements RenderView {
     }
     if (this.environment !== null) {
       this.scene.remove(this.environment.root);
+      this.videoScreen?.dispose();
       this.environment.dispose();
     }
     this.environment = environment;
+    this.videoScreen = this.look === 'game' ? findVideoScreen(environment) : null;
+    this.updateVideoScreen();
     this.environmentRequest = null;
     this.playerPlatformNodes = [];
     environment.root.traverse((node) => {
@@ -254,12 +351,17 @@ export class MapView implements RenderView {
       }
     });
     this.applyPlayerPlatformVisibility();
+    environment.setWorldSmokeVisible(this.worldSmoke);
+    environment.setWorldParticlesVisible(this.worldParticles);
     this.environmentMirrorConsumers = collectMirrorConsumers(environment.root);
     this.scene.add(environment.root);
     this.environmentLights.setEnvironment(environment);
     this.replayView.setHudLayout(hudLayoutFor(id));
     this.mirror.updateMaterials(this.scene);
-    this.pipeline.setFogParams(environment.data.fogParams);
+    this.fogParams = environment.data.fogParams;
+    this.fogTransition = false;
+    this.fogTransitionBeat = chromaEnvironment?.fogTrackEvents[0]?.songBpmTime ?? Number.POSITIVE_INFINITY;
+    this.pipeline.setFogParams(this.fogParams);
     const hasCustomEnvironment =
       chromaEnvironment !== undefined &&
       (Object.keys(chromaEnvironment.materials).length > 0 ||
@@ -267,13 +369,61 @@ export class MapView implements RenderView {
         chromaEnvironment.animations.length > 0 ||
         chromaEnvironment.componentAnimations.length > 0 ||
         chromaEnvironment.fogTrackEvents.length > 0);
-    this.pipeline.setBackgroundGradient(hasCustomEnvironment ? null : environment.backgroundGradient);
+    if (this.look === 'game') this.applyGameEnvironment(environment);
+    else this.pipeline.setBackgroundGradient(hasCustomEnvironment ? null : environment.backgroundGradient);
+    this.reportGameStageError();
     this.onEnvironmentLoadSettled();
     return Result.ok(undefined);
   }
 
+  /**
+   * Game look: from the first AssignFogTrack on, Chroma's own fog replaces the environment's, which also takes the
+   * environment's exposure limit away.
+   */
+  private updateFogParams(beat: number, fog: FogParams | undefined) {
+    const transition = this.look === 'game' && beat >= this.fogTransitionBeat;
+    if (fog === undefined && transition === this.fogTransition) return;
+    this.fogTransition = transition;
+    this.fogParams = fog ?? this.fogParams;
+    if (this.fogParams === null) return;
+    this.pipeline.setFogParams(
+      transition ? { ...this.fogParams, autoExposureLimit: 1000, legacyAutoExposure: false } : this.fogParams,
+    );
+  }
+
+  private applyGameEnvironment({ root, backgroundGradient }: LoadedEnvironment) {
+    const live = takeLiveGradient(root);
+    this.readGradientTint = live?.readTint ?? null;
+    this.pipeline.setBackgroundGradient(live?.gradient ?? backgroundGradient);
+    const fogLayers = (1 << FOG_BEFORE_BLUR_LAYER) | (1 << FOG_AFTER_BLUR_LAYER);
+    let drawsIntoFog = false;
+    root.traverse((object) => {
+      drawsIntoFog ||= (object.layers.mask & fogLayers) !== 0;
+    });
+    this.pipeline.setFogScene(drawsIntoFog ? this.scene : null);
+  }
+
+  private mirrorSamples(performance: RenderPerformanceOptions) {
+    return performance.mirrorMsaaSamples ?? (this.look === 'game' ? performance.msaaSamples : undefined);
+  }
+
   setBeatSource(source: () => number) {
     this.beatSource = source;
+  }
+
+  /** Game look: called for every stage request that ends on the classic stage because the game's own failed. */
+  setGameStageErrorListener(listener: (message: string) => void) {
+    this.gameStageErrorListener = listener;
+  }
+
+  private reportGameStageError() {
+    const message = this.environment?.gameStageError;
+    if (message !== undefined) this.gameStageErrorListener?.(message);
+  }
+
+  /** Game look: read every frame, so a new, swapped or disposed clock needs no call. `wanted`: the stage uses it. */
+  setSongAudioSource(source: (wanted: boolean) => SongAudio | null) {
+    this.songAudioSource = source;
   }
 
   startMenuLightshow(seed: number) {
@@ -295,6 +445,8 @@ export class MapView implements RenderView {
 
   clear() {
     this.clearMap();
+    this.cover = null;
+    this.updateVideoScreen();
     this.setSongDuration(null);
     this.setReplay(null);
     if (this.menuLightshowSeed !== null) this.startMenuLightshow(this.menuLightshowSeed);
@@ -303,6 +455,8 @@ export class MapView implements RenderView {
   setReplay(replay: Replay | null, hitScoreVisualizer?: HitScoreVisualizerConfig | null) {
     this.clearReplayPlayers();
     this.replayView.setReplay(replay, hitScoreVisualizer);
+    this.setEffectsReplay(replay);
+    this.setStageReplay(replay);
     this.baseProviders.reset();
     this.mapObjects.invalidate();
   }
@@ -318,9 +472,11 @@ export class MapView implements RenderView {
     hitScoreVisualizer?: HitScoreVisualizerConfig | null,
   ) {
     this.clearReplayPlayers();
+    this.setStageReplay(players[0]?.replay ?? null);
     const focused = players[focusedIndex];
     if (focused === undefined) {
       this.replayView.setReplay(null);
+      this.setEffectsReplay(null);
     } else {
       this.players = players;
       this.focusedPlayer = focusedIndex;
@@ -333,6 +489,7 @@ export class MapView implements RenderView {
         this.showPlayer(view, index, true);
       }
       this.replayView.setReplay(focused.replay, hitScoreVisualizer);
+      this.setEffectsReplay(focused.replay);
       this.showPlayer(this.replayView, focusedIndex, true);
       this.mirror.updateMaterials(this.scene);
     }
@@ -353,9 +510,29 @@ export class MapView implements RenderView {
     this.showPlayer(view, this.focusedPlayer, true);
     this.focusedPlayer = index;
     this.replayView.setReplay(player.replay, hitScoreVisualizer);
+    this.setEffectsReplay(player.replay);
     this.showPlayer(this.replayView, index, true);
     this.baseProviders.reset();
     this.mapObjects.invalidate();
+  }
+
+  /** Several players share the lasers and rings that the first one saw. */
+  private setStageReplay(replay: Replay | null) {
+    if (this.look !== 'game' || replay === this.stageReplay) return;
+    this.stageReplay = replay;
+    this.environmentLights.setStageClock(stageClockForReplay(replay));
+  }
+
+  private setEffectsReplay(replay: Replay | null) {
+    this.cutEffects.setReplay(replay);
+    this.noteDebris.setReplay(replay);
+  }
+
+  /** Colours of the player who owns the camera, and of the effects of their cuts. */
+  private setFocusedColors(colors: ColorScheme) {
+    this.replayView.setColors(colors);
+    this.cutEffects.setColors(colors);
+    this.noteDebris.setColors(colors);
   }
 
   /**
@@ -397,6 +574,7 @@ export class MapView implements RenderView {
       () => {
         this.mirror.updateMaterials(this.scene);
       },
+      this.look,
     );
     view.setLightshowMode(this.lightshowMode);
     if (this.replayCameraSettings !== null) view.setCameraSettings(this.replayCameraSettings);
@@ -424,7 +602,8 @@ export class MapView implements RenderView {
     const colors = this.playerColors(index);
     if (player === undefined || colors === undefined) return;
     const style = this.playerStyle(index);
-    view.setColors(this.playerColorScheme(index));
+    if (view === this.replayView) this.setFocusedColors(this.playerColorScheme(index));
+    else view.setColors(this.playerColorScheme(index));
     view.setHeadsetTint(colors.left);
     view.setNameLabel({ name: player.name, color: colors.left });
     view.setPlayerVisibility(style.showHeadset, style.showLabel);
@@ -446,7 +625,7 @@ export class MapView implements RenderView {
     this.players = null;
     this.playerStyles = [];
     this.focusedPlayer = 0;
-    this.replayView.setColors(this.colors);
+    this.setFocusedColors(this.colors);
     this.replayView.setHeadsetTint(null);
     this.replayView.setNameLabel(null);
     this.replayView.setPlayerVisibility(true, true);
@@ -493,6 +672,7 @@ export class MapView implements RenderView {
     // A showcase hides gameplay objects inside MapObjectRenderer, but its fake
     // walls are part of the lightshow and must keep the map root rendered.
     this.mapRoot.visible = shouldShowMapObjects(this.lightshowMode, this.gameplayObjectsVisible);
+    this.effectsRoot.visible = this.mapRoot.visible && this.gameplayObjectsVisible;
   }
 
   setSongDuration(duration: number | null) {
@@ -506,6 +686,8 @@ export class MapView implements RenderView {
       this.mapObjects.invalidate();
     }
     this.replayView.refreshTimeline();
+    this.cutEffects.refresh();
+    this.noteDebris.refresh();
   }
 
   appendReplayHeightEvents(events: ReplayHeightEvent[]) {
@@ -563,14 +745,39 @@ export class MapView implements RenderView {
 
   setScreenDisplacementEffects(enabled: boolean) {
     this.screenDisplacementEffects = enabled;
-    this.postBloom.setScreenDisplacementEnabled(enabled);
     this.mapObjects.setScreenDisplacementEffects(enabled);
+  }
+
+  setShockwaves(enabled: boolean) {
+    this.cutEffects.setShockwaveEnabled(enabled);
+  }
+
+  setCutEffects(enabled: boolean) {
+    this.cutEffects.setSparklesEnabled(enabled);
+  }
+
+  setNoteSpawnLight(enabled: boolean) {
+    this.mapObjects.setNoteSpawnLight(enabled);
+  }
+
+  setNoteDebris(enabled: boolean) {
+    this.noteDebris.setEnabled(enabled);
+  }
+
+  setWorldSmoke(enabled: boolean) {
+    this.worldSmoke = enabled;
+    this.environment?.setWorldSmokeVisible(enabled);
+  }
+
+  setWorldParticles(enabled: boolean) {
+    this.worldParticles = enabled;
+    this.environment?.setWorldParticlesVisible(enabled);
   }
 
   setRenderPerformance(performance: RenderPerformanceOptions) {
     this.pipeline.setCaptureSize(performance.bloomFogSize);
     this.postBloom.setPerformance(performance.postBloomWidth, performance.msaaSamples);
-    const mirrorChanged = this.mirror.setPerformance(performance.mirrorResolution, performance.mirrorMsaaSamples);
+    const mirrorChanged = this.mirror.setPerformance(performance.mirrorResolution, this.mirrorSamples(performance));
     if (mirrorChanged) this.mirror.updateMaterials(this.scene);
   }
 
@@ -590,7 +797,7 @@ export class MapView implements RenderView {
     this.mapObjects.setPreviewHitLine(enabled);
   }
 
-  setMap(data: MapRenderData, override?: InfoColorScheme) {
+  setMap(data: MapRenderData, override?: InfoColorScheme, cover: MapCover | null = null) {
     this.replayView.setPreviewCameraDistanceOverride(null);
     this.clearMap();
     this.data = data;
@@ -602,10 +809,17 @@ export class MapView implements RenderView {
     this.colors = colors;
     this.baseProviders.reset();
     this.environmentLights.setMap(data, colors);
-    if (this.players === null) this.replayView.setColors(colors);
+    this.noteDebris.setJumpSpeed(data.noteJumpSpeed ?? 16);
+    if (this.players === null) this.setFocusedColors(colors);
     else this.showAllPlayers(false);
     this.mapObjects.setMap(data, colors);
     this.mirror.updateMaterials(this.scene);
+    this.cover = cover;
+    this.updateVideoScreen();
+  }
+
+  private updateVideoScreen() {
+    this.videoScreen?.setMap(this.cover, this.data?.lightEvents ?? []);
   }
 
   refreshMapColors(override?: InfoColorScheme) {
@@ -614,7 +828,7 @@ export class MapView implements RenderView {
     this.colors = colors;
     this.baseProviders.reset();
     this.environmentLights.setColors(colors);
-    if (this.players === null) this.replayView.setColors(colors);
+    if (this.players === null) this.setFocusedColors(colors);
     else this.showAllPlayers(false);
     this.mapObjects.setColors(colors);
   }
@@ -678,8 +892,15 @@ export class MapView implements RenderView {
   private update(now: number) {
     const data = this.data;
     if (this.environment !== null) {
+      const wanted = data !== null && this.environment.spectrum !== undefined;
+      const songAudio = this.songAudioSource?.(wanted) ?? null;
+      if (songAudio !== this.songAudio) {
+        this.songAudio = songAudio;
+        this.environmentLights.setSongAudio(songAudio?.samples ?? null, songAudio?.rate ?? 0);
+      }
       const fog = this.environmentLights.update(now, this.baseProviders);
-      if (fog !== undefined) this.pipeline.setFogParams(fog);
+      this.updateFogParams(now, fog);
+      this.videoScreen?.setAlpha(this.environmentLights.lightAlpha(this.videoScreen.lightId));
       if (!this.playerPlatformVisible) this.applyPlayerPlatformVisibility();
     }
     if (data === null) return;
@@ -709,6 +930,9 @@ export class MapView implements RenderView {
     // Every player follows the same player tracks, sampled once above
     for (const view of this.renderOnlyViews) view.update(replayTime, noodle, data.leftHanded);
     this.mapObjects.update(now, this.replayView, this.baseProviders);
+    if (!this.effectsRoot.visible) return;
+    this.cutEffects.update(replayTime);
+    this.noteDebris.update(replayTime);
   }
 
   render(renderer: WebGLRenderer) {
@@ -728,10 +952,17 @@ export class MapView implements RenderView {
   ) {
     const now = this.environment === null && this.data === null ? 0 : this.beatSource();
     this.update(now);
+    if (this.look === 'game' && this.camera.far !== GAME_LOOK_CAMERA_FAR) {
+      this.camera.far = GAME_LOOK_CAMERA_FAR;
+      this.camera.updateProjectionMatrix();
+    }
     this.scene.updateMatrixWorld();
     if (this.environment?.applyConstraints() === true) this.scene.updateMatrixWorld();
     this.environment?.syncInstancedMeshes();
     if (this.environment !== null) this.environmentLights.updateWorldLights(now);
+    const gameFrame = this.pipeline.gameFrame;
+    gameFrame?.nextFrame(this.environmentLights.songTime.value);
+    if (this.readGradientTint !== null) this.pipeline.setGradientTint(this.readGradientTint());
     const mainOrthographic = this.mainOrthographic;
     if (
       mainOrthographic !== null &&
@@ -739,6 +970,10 @@ export class MapView implements RenderView {
       this.replayView.hasReplay &&
       !isForcedLightshowMode(this.lightshowMode)
     ) {
+      if (gameFrame !== null) {
+        const { x, y } = renderer.getDrawingBufferSize(this.drawingBufferSize);
+        gameFrame.beginView(x, y);
+      }
       this.renderOrthographic(now, false, (scene) => {
         mainOrthographic.renderFullscreen(renderer, scene);
       });
@@ -746,7 +981,8 @@ export class MapView implements RenderView {
     }
     if (hasVisibleMirrorConsumer(this.environmentMirrorConsumers, this.camera)) {
       this.mirror.render(renderer, this.scene, this.camera, (mirrorRenderer, mirrorCamera) => {
-        this.pipeline.render(mirrorRenderer, mirrorCamera, this.environmentLights.lightSegments);
+        this.pipeline.renderReflection(mirrorRenderer, mirrorCamera, this.environmentLights.lightSegments);
+        gameFrame?.beginView(this.mirror.resolution, this.mirror.resolution);
       });
     }
     this.pipeline.render(renderer, this.camera, this.environmentLights.lightSegments);
@@ -754,7 +990,10 @@ export class MapView implements RenderView {
       renderer,
       this.scene,
       this.camera,
-      this.mapRoot.visible ? this.mapObjects.wallDisplacementRegion(this.camera) : null,
+      unionRegions(
+        this.mapRoot.visible ? this.mapObjects.wallDisplacementRegion(this.camera) : null,
+        this.effectsRoot.visible ? this.cutEffects.displacementRegion(this.camera) : null,
+      ),
       output,
     );
     if (this.orthoCameraEnabled && this.replayView.hasReplay && !isForcedLightshowMode(this.lightshowMode)) {
@@ -777,6 +1016,7 @@ export class MapView implements RenderView {
     const skyboxVisible = this.skybox.visible;
     const mirrorVisible = this.mirror.mesh.visible;
     const hudVisible = this.replayView.hudRoot.visible;
+    const effectsVisible = this.effectsRoot.visible;
     const fog = this.pipeline.fogUniforms;
     const fogAttenuation = fog._CustomFogAttenuation.value;
     const fogHeight = fog._CustomFogHeightFogHeight.value;
@@ -787,6 +1027,7 @@ export class MapView implements RenderView {
       this.skybox.visible = false;
       this.mirror.mesh.visible = false;
       this.replayView.hudRoot.visible = false;
+      this.effectsRoot.visible = false;
       this.replayView.setOrthographicOverlayRendering(true, forceHeadsets);
       for (const view of this.renderOnlyViews) view.setOrthographicOverlayRendering(true, forceHeadsets);
       fog._CustomFogAttenuation.value = 0;
@@ -804,6 +1045,7 @@ export class MapView implements RenderView {
       fog._CustomFogHeightFogStartY.value = fogStartY;
       this.replayView.setOrthographicOverlayRendering(false);
       for (const view of this.renderOnlyViews) view.setOrthographicOverlayRendering(false);
+      this.effectsRoot.visible = effectsVisible;
       this.replayView.hudRoot.visible = hudVisible;
       this.mirror.mesh.visible = mirrorVisible;
       this.skybox.visible = skyboxVisible;
@@ -838,11 +1080,14 @@ export class MapView implements RenderView {
     this.environmentRequest = null;
     if (this.environment !== null) {
       this.scene.remove(this.environment.root);
+      this.videoScreen?.dispose();
       this.environment.dispose();
     }
     this.mapObjects.dispose();
     this.clearReplayPlayers();
     this.replayView.dispose();
+    this.cutEffects.dispose();
+    this.noteDebris.dispose();
     this.replayOrthographicOverlay.dispose();
     this.mainOrthographic?.dispose();
     this.skybox.material.dispose();

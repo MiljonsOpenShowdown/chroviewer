@@ -13,6 +13,7 @@ import {
 } from '../../core/viewer-settings';
 import { resolveEnvironmentId } from '../../renderer/environment/environment-catalog';
 import { EnvironmentLoadAborted, type EnvironmentLoadFailure } from '../../renderer/environment/environment-error';
+import { useRendererLook } from './use-renderer-look';
 import type { ViewerHandle } from './use-viewer-renderer';
 import type { ActiveSelection } from './viewer-types';
 
@@ -51,6 +52,7 @@ export function useViewerSettingsSync({
   persistSettings,
 }: ViewerSettingsSyncOptions) {
   const t = useTranslations('viewer');
+  const look = useRendererLook();
 
   useEffect(() => {
     if (!persistSettings) return;
@@ -64,6 +66,30 @@ export function useViewerSettingsSync({
   useEffect(() => {
     viewerRef.current?.view.setScreenDisplacementEffects(settings.screenDisplacementEffects);
   }, [settings.screenDisplacementEffects]);
+
+  useEffect(() => {
+    viewerRef.current?.view.setShockwaves(settings.shockwaves);
+  }, [settings.shockwaves]);
+
+  useEffect(() => {
+    viewerRef.current?.view.setCutEffects(settings.cutEffects);
+  }, [settings.cutEffects]);
+
+  useEffect(() => {
+    viewerRef.current?.view.setNoteSpawnLight(settings.noteSpawnLight);
+  }, [settings.noteSpawnLight]);
+
+  useEffect(() => {
+    viewerRef.current?.view.setNoteDebris(settings.noteDebris);
+  }, [settings.noteDebris]);
+
+  useEffect(() => {
+    viewerRef.current?.view.setWorldSmoke(settings.worldSmoke);
+  }, [settings.worldSmoke]);
+
+  useEffect(() => {
+    viewerRef.current?.view.setWorldParticles(settings.worldParticles);
+  }, [settings.worldParticles]);
 
   useEffect(() => {
     viewerRef.current?.view.setPreviewNotesLookAtPlayer(settings.previewNotesLookAtPlayer);
@@ -191,6 +217,7 @@ export function useViewerSettingsSync({
             active.replayEnvironmentId,
             active.usesChromaOrNoodle,
           ),
+      look,
     );
     if (active?.environmentId === nextEnvironmentId) return;
     void selectEnvironment(nextEnvironmentId);

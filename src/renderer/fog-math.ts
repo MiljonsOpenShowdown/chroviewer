@@ -1,5 +1,7 @@
 export interface FogParams {
   autoExposureLimit: number;
+  /** Game look only: the exposure cap follows the luminance instead of the limit alone. */
+  legacyAutoExposure?: boolean;
   offset: number;
   height: number;
   startY: number;

@@ -239,6 +239,10 @@ function applyTransform(
   else if (enhancement.position !== undefined) setWorldPosition(data, index, enhancement.position, version);
   if (enhancement.localRotation !== undefined) object.rotation = mapRotation(enhancement.localRotation);
   else if (enhancement.rotation !== undefined) setWorldRotation(data, index, enhancement.rotation);
+  for (const ring of object.components?.TrackLaneRing ?? []) {
+    if (enhancement.localPosition !== undefined || enhancement.position !== undefined) ring.MovedByChroma = true;
+    if (enhancement.localRotation !== undefined || enhancement.rotation !== undefined) ring.TurnedByChroma = true;
+  }
 }
 
 function matcherFor(enhancement: ChromaEnvironmentEnhancement) {

@@ -10,6 +10,7 @@ import type { LiveStatus, LiveTarget } from '../live/live-types';
 import { useLiveExperience } from '../live/use-live-experience';
 import { multiviewReplayScore } from '../multiview/multiview-replay-score';
 import { useAiPreview } from '../viewer/use-ai-play';
+import { useRendererLook } from '../viewer/use-renderer-look';
 import { useSongTransport, useTransportTime } from '../viewer/use-song-transport';
 import { useViewerSession } from '../viewer/use-viewer-session';
 import { useViewerSources } from '../viewer/use-viewer-sources';
@@ -75,6 +76,7 @@ interface OverlayShellProps {
  */
 export function OverlayShell({ multiview }: OverlayShellProps = {}) {
   const routeSearch = useSearch({ strict: false });
+  const look = useRendererLook();
   // Tiles only use the broadcast preset when their settings ask for it
   const multiviewBroadcast = multiview?.settings?.qualityPreset === 'broadcast';
   // Raw values in URL/tile form: overlay defaults, then the page's own values
@@ -117,7 +119,7 @@ export function OverlayShell({ multiview }: OverlayShellProps = {}) {
         };
   const taLiveSource = search.liveSource === 'ta' || search.liveSource === 'cocu';
   const [performance, setPerformance] = useState(() =>
-    updateRenderPerformance(renderPerformanceForSearch(search), initialValues),
+    updateRenderPerformance(renderPerformanceForSearch({ ...search, look }), initialValues, look),
   );
   // Deterministic like any isolated embed: defaults, then URL/message overrides.
   // Never reads or writes the settings saved on the viewer's own site.
@@ -210,7 +212,7 @@ export function OverlayShell({ multiview }: OverlayShellProps = {}) {
       masterVolume: multiview.masterVolume,
       hitsoundVolume: multiview.hitsoundVolume,
     };
-    setPerformance(replaceRenderPerformance(values));
+    setPerformance(replaceRenderPerformance(values, look));
     setSettings((current) => sanitizeViewerSettings({ ...current, ...dynamicSettingsPatch(values) }));
   }, [multiviewSettingsSignature]);
   const liveTarget: LiveTarget | null =
@@ -303,7 +305,7 @@ export function OverlayShell({ multiview }: OverlayShellProps = {}) {
         ...(typeof data.environment === 'string' ? { environment: data.environment } : {}),
       };
       const performancePatch = isRecord(data.performance) ? data.performance : settingsPatch;
-      setPerformance((current) => updateRenderPerformance(current, performancePatch));
+      setPerformance((current) => updateRenderPerformance(current, performancePatch, look));
       setSettings((current) =>
         sanitizeViewerSettings({
           ...current,
