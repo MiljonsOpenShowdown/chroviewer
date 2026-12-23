@@ -50,13 +50,119 @@ export function firstHitsoundAfter(events: HitsoundEvent[], time: number) {
 }
 
 const SILENCE_THRESHOLD = 0.001;
+/** Real seconds of sounds planned ahead; must outlast a slow frame. */
+const HITSOUND_LOOKAHEAD = 0.25;
+/** A sound this much (real seconds) late after a hitch still plays at once. */
+const HITSOUND_LATE_GRACE = 0.05;
+/** Song time (seconds) the clock may differ from its own progress before it counts as a jump. */
+const HITSOUND_JUMP_TOLERANCE = 0.05;
+
+interface HitsoundSink {
+  play(good: boolean, delay: number, id: number): void;
+  cancelPending(): number | null;
+}
+
+interface HitsoundTimeline {
+  duration: number;
+  currentTime(): number;
+  getRate(): number;
+  isPlaying(): boolean;
+}
+
+/** Plans each hitsound once, HITSOUND_LOOKAHEAD ahead, and replans when the song time or the plan changes. */
+export class HitsoundPlanner {
+  private events: HitsoundEvent[] = [];
+  private index = 0;
+  // Events at or before this song time never play
+  private floor = 0;
+  private last: { clock: HitsoundTimeline; time: number; at: number; rate: number; offset: number } | null = null;
+
+  constructor(private readonly sink: HitsoundSink) {}
+
+  load(events: HitsoundEvent[], scaledOffset: number) {
+    this.sink.cancelPending();
+    this.events = events;
+    this.floor = 0;
+    this.index = firstHitsoundAfter(events, -scaledOffset);
+    this.last = null;
+  }
+
+  seek(time: number, scaledOffset: number) {
+    this.sink.cancelPending();
+    this.floor = time;
+    this.index = firstHitsoundAfter(this.events, time - scaledOffset);
+    this.last = null;
+  }
+
+  /** Plans the sounds that are not started again, for a changed volume or rate. */
+  replan() {
+    const first = this.sink.cancelPending();
+    if (first !== null) this.index = Math.min(this.index, first);
+  }
+
+  /** now: seconds, on the same time base for every frame. allowed: false plans nothing and cancels what is planned. */
+  frame(clock: HitsoundTimeline, audioOffset: number, running: boolean, allowed: boolean, now: number) {
+    const currentTime = clock.currentTime();
+    const rate = clock.getRate();
+    const scaledOffset = audioOffset * rate;
+    const events = this.events;
+    if (!clock.isPlaying() || !running) {
+      this.sink.cancelPending();
+      this.floor = currentTime - 1e-6;
+      this.index = firstHitsoundAfter(events, this.floor - scaledOffset);
+      this.last = null;
+      return;
+    }
+
+    const last = this.last;
+    if (!allowed) this.sink.cancelPending();
+    if (last !== null) {
+      const elapsed = (now - last.at) * last.rate;
+      const jumped =
+        last.clock !== clock ||
+        last.offset !== audioOffset ||
+        Math.abs(currentTime - (last.time + elapsed)) > HITSOUND_JUMP_TOLERANCE * rate + 0.1 * Math.abs(elapsed);
+      if (jumped) {
+        this.sink.cancelPending();
+        this.floor = currentTime - 1e-6;
+        this.index = firstHitsoundAfter(events, this.floor - scaledOffset);
+      } else if (last.rate !== rate) {
+        this.replan();
+      }
+    }
+
+    const lateLimit = currentTime - HITSOUND_LATE_GRACE * rate;
+    if (lateLimit > this.floor) {
+      this.floor = lateLimit;
+      this.index = Math.max(this.index, firstHitsoundAfter(events, lateLimit - scaledOffset));
+    }
+    const horizon = Math.min(currentTime + HITSOUND_LOOKAHEAD * rate, clock.duration);
+    let index = this.index;
+    while (index < events.length) {
+      const event = events[index];
+      if (event === undefined || event.time + scaledOffset > horizon) break;
+      if (allowed && event.time + scaledOffset > this.floor) {
+        this.sink.play(event.good, (event.time + scaledOffset - currentTime) / rate, index);
+      }
+      index++;
+    }
+    this.index = index;
+    this.last = { clock, time: currentTime, at: now, rate, offset: audioOffset };
+  }
+}
+
+interface PlannedSound {
+  gain: GainNode;
+  start: number;
+  id: number;
+}
 
 type HitsoundAudioState =
   | { kind: 'idle' }
   | {
       kind: 'active';
       context: AudioContext;
-      sounds: Map<AudioScheduledSourceNode, GainNode>;
+      sounds: Map<AudioScheduledSourceNode, PlannedSound>;
       goodBuffer: AudioBuffer | null;
       badBuffer: AudioBuffer | null;
     };
@@ -133,7 +239,8 @@ export class HitsoundPlayer {
     return this.state.kind === 'active' && this.state.context.state === 'running';
   }
 
-  play(good: boolean, delay = 0) {
+  /** id tags the sound for cancelPending. */
+  play(good: boolean, delay = 0, id = 0) {
     if (this.state.kind !== 'active' || this.volume === 0) return;
 
     const { context, sounds, goodBuffer, badBuffer } = this.state;
@@ -157,7 +264,7 @@ export class HitsoundPlayer {
       stopAt = start + (good ? 0.04 : 0.075);
     }
 
-    sounds.set(source, gain);
+    sounds.set(source, { gain, start, id });
     source.onended = () => {
       source.disconnect();
       gain.disconnect();
@@ -171,13 +278,22 @@ export class HitsoundPlayer {
 
   stop() {
     if (this.state.kind !== 'active') return;
-    for (const [source, gain] of this.state.sounds) {
-      source.onended = null;
-      Result.try(() => source.stop());
-      source.disconnect();
-      gain.disconnect();
-    }
+    for (const [source, sound] of this.state.sounds) dropSound(source, sound);
     this.state.sounds.clear();
+  }
+
+  /** Cancels the sounds that have not started. Returns the lowest id of them, or null. */
+  cancelPending() {
+    if (this.state.kind !== 'active') return null;
+    const { context, sounds } = this.state;
+    let first: number | null = null;
+    for (const [source, sound] of sounds) {
+      if (sound.start <= context.currentTime) continue;
+      dropSound(source, sound);
+      sounds.delete(source);
+      first = first === null ? sound.id : Math.min(first, sound.id);
+    }
+    return first;
   }
 
   dispose() {
@@ -190,6 +306,13 @@ export class HitsoundPlayer {
       if (result.isErr()) console.warn('Hitsound audio could not close', result.error);
     });
   }
+}
+
+function dropSound(source: AudioScheduledSourceNode, sound: PlannedSound) {
+  source.onended = null;
+  Result.try(() => source.stop());
+  source.disconnect();
+  sound.gain.disconnect();
 }
 
 function decodeHitsoundBuffer(context: AudioContext, arrayBuffer: ArrayBuffer) {

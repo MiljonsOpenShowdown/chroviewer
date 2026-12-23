@@ -498,6 +498,8 @@ export function useSongTransport({ lightshowModeRef, settings, settingsRef }: Us
   }
 
   function setHitsoundEvents(events: HitsoundEvent[]) {
+    // Same object: setAudioProcessingEnabled compares its identity after an await
+    if (retainedAudioRef.current !== null) retainedAudioRef.current.hitsoundEvents = events;
     hitsounds.load(settingsRef.current.masterVolume > 0 ? events : []);
     hitsounds.seek(clockRef.current?.currentTime() ?? 0);
   }
