@@ -335,12 +335,13 @@ function bakedProbe(
 ): EnvironmentBakedReflectionProbe | undefined {
   if (probe === undefined || data.bakedReflectionProbe === undefined) return undefined;
   const position = new Vector3(...data.bakedReflectionProbe.position);
+  const boxCenter = new Vector3(...(data.bakedReflectionProbe.boxOffset ?? [0, 0, 0])).add(position);
   const halfSize = new Vector3(...data.bakedReflectionProbe.size).multiplyScalar(0.5);
   return {
     textures: probe,
     position,
-    boxMin: position.clone().sub(halfSize),
-    boxMax: position.clone().add(halfSize),
+    boxMin: boxCenter.clone().sub(halfSize),
+    boxMax: boxCenter.clone().add(halfSize),
     lightColors: Array.from({ length: 6 }, () => new Vector4()),
     lightmapColors,
     lights: data.bakedReflectionProbe.lights,

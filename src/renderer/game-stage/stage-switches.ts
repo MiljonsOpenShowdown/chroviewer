@@ -222,6 +222,8 @@ export function materialSwitchTarget(
       for (const { materials } of lights) materials.push(choice);
       return choice;
     });
+    // The mirror turns the culling around, also for the materials that are not on the mesh yet
+    mesh.userData.materialChoices = choices;
     return [{ mesh, choices }];
   });
   const apply = (value: number) => {

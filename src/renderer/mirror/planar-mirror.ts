@@ -9,7 +9,7 @@ import {
   PerspectiveCamera,
   PlaneGeometry,
   RGBAFormat,
-  type Material,
+  Material,
   type Scene,
   SRGBColorSpace,
   type Texture,
@@ -46,6 +46,7 @@ const meshSchema = z.custom<Mesh>((value) => value instanceof Mesh);
 const mirrorMetadataSchema = z.looseObject({
   mirrorExcluded: z.boolean().optional(),
   environmentLayer: z.number().optional(),
+  materialChoices: z.array(z.instanceof(Material)).optional(),
 });
 
 function blackTexture() {
@@ -146,7 +147,8 @@ export class PlanarMirror {
         mesh.layers.mask |= fogLayers;
       }
       const materials = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
-      for (const entry of materials) {
+      const choices = metadata.success ? (metadata.data.materialChoices ?? []) : [];
+      for (const entry of [...materials, ...choices]) {
         if (entry.side === FrontSide || entry.side === BackSide) this.flippedMaterials.add(entry);
         if (entry instanceof MirrorPassMaterial) this.mirrorPassUniforms.add(entry.uniforms._MirrorPass);
       }

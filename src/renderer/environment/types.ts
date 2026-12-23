@@ -873,6 +873,8 @@ export interface EnvironmentData {
   bakedReflectionProbe?: {
     textures: [[string, string, string, string, string, string], [string, string, string, string, string, string]];
     position: [number, number, number];
+    /** Game look: from the probe to the middle of its box. */
+    boxOffset?: [number, number, number];
     size: [number, number, number];
     lights: {
       bakeId: number;

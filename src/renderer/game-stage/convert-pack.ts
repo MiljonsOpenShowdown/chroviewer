@@ -1844,8 +1844,6 @@ class PackConverter {
   private reflectionProbe(): EnvironmentData['bakedReflectionProbe'] {
     const { reflectionProbe: probe, bakeLights } = this.lighting;
     if (probe === null || this.pack.extra.probeTextures === undefined) return undefined;
-    const [x, y, z] = probe.position;
-    const offset = probe.offset ?? [0, 0, 0];
     const input = (lightId: number, intensity: number, probeMult: number, stageLightSlot = -1) => ({
       lightId: this.lightEffects.get(lightId)?.[0]?.ID ?? -1,
       invertColorScheme: this.lightEffects.get(lightId)?.[0]?.InvertColorScheme === 1,
@@ -1859,7 +1857,8 @@ class PackConverter {
     return {
       // The images come from the pack
       textures: [noFaces, noFaces],
-      position: flipPosition([x + offset[0], y + offset[1], z + offset[2]]),
+      position: flipPosition(probe.position),
+      boxOffset: flipPosition(probe.offset ?? [0, 0, 0]),
       size: probe.size,
       lights: bakeLights.flatMap((bake, index) => {
         const slots = this.entrySlots(bake.entries, bake.reg);
