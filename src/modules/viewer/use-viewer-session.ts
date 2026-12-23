@@ -296,15 +296,18 @@ export function useViewerSession({
     if (!viewerReady || pending === null || sources.rows.length === 0 || sources.songBpm <= 0) return;
     const indexedRow = pending.difficultyIndex === undefined ? undefined : sources.rows[pending.difficultyIndex];
     const requestedCharacteristic = pending.characteristic?.toLowerCase();
-    const requestedRow = sources.rows.find(
-      (candidate) =>
-        candidate.infoDifficulty !== undefined &&
-        (pending.difficultyRank === undefined ||
-          difficultyRank(candidate.infoDifficulty.difficulty) === pending.difficultyRank) &&
-        (requestedCharacteristic === undefined ||
-          candidate.infoDifficulty.characteristic.toLowerCase() === requestedCharacteristic ||
-          `solo${candidate.infoDifficulty.characteristic.toLowerCase()}` === requestedCharacteristic),
-    );
+    const requestedRow =
+      pending.difficultyRank === undefined && requestedCharacteristic === undefined
+        ? undefined
+        : sources.rows.find(
+            (candidate) =>
+              candidate.infoDifficulty !== undefined &&
+              (pending.difficultyRank === undefined ||
+                difficultyRank(candidate.infoDifficulty.difficulty) === pending.difficultyRank) &&
+              (requestedCharacteristic === undefined ||
+                candidate.infoDifficulty.characteristic.toLowerCase() === requestedCharacteristic ||
+                `solo${candidate.infoDifficulty.characteristic.toLowerCase()}` === requestedCharacteristic),
+          );
     const row =
       (requestedRow?.difficulty === undefined ? undefined : requestedRow) ??
       (indexedRow?.difficulty === undefined ? undefined : indexedRow) ??
