@@ -12,7 +12,10 @@ export const MOVE_DURATION = 0.5;
 /** The frames of a map without a replay. */
 const PREVIEW_FRAME_RATE = 90;
 const PREVIEW_LEAD = 2;
-const CAMERA_SMOOTH = 6;
+/** The camera follows the mean of the lanes around this time after now, in game seconds. */
+const CAMERA_AHEAD = 0.5;
+/** How far before and after that time a lane still counts, in game seconds. */
+const CAMERA_REACH = 1;
 /** How many directions can have a lit chevron at a time. */
 export const CHEVRON_COPIES = 12;
 
@@ -137,8 +140,6 @@ export class LaneMotion {
     const target = this.targets[state.delivered - 1]?.rotation ?? 0;
     state.previousAngle = state.angle;
     state.angle = lerp(state.angle, target, this.amount);
-    if (this.hudAmounts.length === 0) return;
-
     const aim = this.hudAim(seconds, target);
     for (const [node, amount] of this.hudAmounts.entries()) {
       const angle = state.hudAngles[node] ?? 0;
@@ -200,11 +201,61 @@ export function mapLaneMotion(data: MapRenderData, speed: number, lane: Omit<Lan
   return new LaneMotion(laneObjectsOf(data), lines, { ...lane, speed });
 }
 
-/** The camera goes to the lane of the last note, also on a map of another mode that turns its notes. */
+/** The angle of the camera: a weighted mean of the lanes of the notes around now, so that it turns before they come. */
+export class CameraMotion {
+  /** Ascending, one for each time. */
+  private readonly lanes: { seconds: number; rotation: number }[] = [];
+  private readonly ahead: number;
+  private readonly reach: number;
+
+  constructor(notes: readonly Pick<LaneObject, 'seconds' | 'rotation'>[], speed: number) {
+    this.ahead = CAMERA_AHEAD * speed;
+    this.reach = CAMERA_REACH * speed;
+    let low = 0;
+    let high = 0;
+    for (const { seconds, rotation } of [...notes].sort((left, right) => left.seconds - right.seconds)) {
+      const last = this.lanes[this.lanes.length - 1];
+      if (last?.seconds === seconds) {
+        // Notes that come together give the middle of their lanes
+        low = Math.min(low, rotation);
+        high = Math.max(high, rotation);
+        last.rotation = (low + high) / 2;
+      } else {
+        low = high = rotation;
+        this.lanes.push({ seconds, rotation });
+      }
+    }
+  }
+
+  angleAt(seconds: number) {
+    const { lanes, reach } = this;
+    const center = seconds + this.ahead;
+    let start = 0;
+    let end = lanes.length;
+    while (start < end) {
+      const middle = (start + end) >>> 1;
+      if ((lanes[middle]?.seconds ?? Infinity) <= center - reach) start = middle + 1;
+      else end = middle;
+    }
+    let before = lanes[start - 1]?.rotation ?? 0;
+    let angle = before;
+    for (let index = start; index < lanes.length; index++) {
+      const lane = lanes[index];
+      if (lane === undefined || lane.seconds >= center + reach) break;
+      // The part of a raised cosine that comes after the start of the lane
+      const offset = (center - lane.seconds) / reach;
+      angle += (lane.rotation - before) * 0.5 * (1 + offset + Math.sin(offset * Math.PI) / Math.PI);
+      before = lane.rotation;
+    }
+    return angle;
+  }
+}
+
+/** The camera also turns on a map of another mode that turns its notes. */
 export function mapCameraMotion(data: MapRenderData, speed: number) {
   const notes = laneObjectsOf(data).filter(({ isNote }) => isNote);
   if (!data.rotationMode && notes.every(({ rotation }) => rotation === 0)) return null;
-  return new LaneMotion(notes, [], { ahead: 0, smooth: CAMERA_SMOOTH, hudSmooth: [], speed });
+  return new CameraMotion(notes, speed);
 }
 
 /** The times of the chevrons as the pack has them, in seconds. */

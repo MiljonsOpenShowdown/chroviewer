@@ -44,7 +44,7 @@ import { loadEnvironment } from './environment/environment-loader';
 import type { LoadedEnvironment } from './environment/environment-runtime';
 import { holdWorldParticleTextures } from './environment/environment-world-particles';
 import type { FogParams } from './fog-math';
-import { mapCameraMotion, mapLaneMotion, type LaneMotion } from './game-stage/spawn-rotation';
+import { mapCameraMotion, mapLaneMotion, type CameraMotion, type LaneMotion } from './game-stage/spawn-rotation';
 import { replaySpeed, stageClockForReplay } from './game-stage/stage-clock';
 import { gameStagePack } from './game-stage/stage-packs';
 import { findVideoScreen, type MapCover, type VideoScreen } from './game-stage/video-screen';
@@ -172,7 +172,7 @@ export class MapView implements RenderView {
   private data: MapRenderData | null = null;
   // 90 and 360 degree maps: the lane with the HUD, and the camera, which also turns with the notes of other maps
   private laneMotion: LaneMotion | null = null;
-  private cameraMotion: LaneMotion | null = null;
+  private cameraMotion: CameraMotion | null = null;
   private laneSpeed = 1;
   private cover: MapCover | null = null;
   // Game look: the screen of the stage that shows the cover
@@ -553,8 +553,7 @@ export class MapView implements RenderView {
   private updateLane(seconds: number) {
     const { laneMotion, cameraMotion } = this;
     laneMotion?.advance(seconds);
-    cameraMotion?.advance(seconds);
-    const lineYaw = laneYaw(cameraMotion?.angle ?? 0);
+    const lineYaw = laneYaw(cameraMotion?.angleAt(seconds) ?? 0);
     const cameraYaw = this.replayCameraSettings?.laneCamera === false ? 0 : lineYaw;
     this.mapObjects.setLaneYaw(lineYaw);
     this.replayView.setCameraLaneYaw(cameraYaw);

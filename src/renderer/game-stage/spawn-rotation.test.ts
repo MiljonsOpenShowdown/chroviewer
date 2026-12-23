@@ -1,6 +1,6 @@
 import { expect, test } from 'vite-plus/test';
 
-import { ChevronTimeline, LaneMotion } from './spawn-rotation';
+import { CameraMotion, ChevronTimeline, LaneMotion } from './spawn-rotation';
 
 const objects = [
   { seconds: 10, duration: 0, rotation: 0 },
@@ -28,6 +28,21 @@ test('turns the lane and the HUD as a function of the song time alone', () => {
   sought.advance(19.9);
   expect(sought.angle).toBe(0);
   expect(sought.hudAngle(0)).toBeGreaterThan(20);
+});
+
+test('turns the camera before the note comes, the same after a seek', () => {
+  const camera = new CameraMotion(objects, 1);
+  const played = Array.from({ length: 23 * 10 }, (_, step) => camera.angleAt(step / 10));
+  expect(played[184]).toBe(0);
+  expect(played[190]).toBeGreaterThan(1);
+  expect(played[195]).toBeCloseTo(22.5);
+  expect(played[200]).toBeCloseTo(45 * 0.909, 1);
+  expect(played[205]).toBeCloseTo(45);
+  expect(camera.angleAt(19)).toBe(played[190]);
+  // The times are game seconds
+  expect(new CameraMotion(objects, 2).angleAt(19)).toBeCloseTo(22.5);
+  const left = { seconds: 20, rotation: -15 };
+  expect(new CameraMotion([...objects, left], 1).angleAt(21)).toBeCloseTo(15);
 });
 
 test('lights the chevrons of the directions that objects come from', () => {
