@@ -40,7 +40,7 @@ const FOUR_SPLITS = [0.2793, 0.4771, 0.7431];
 
 /** Unity goes above it for a custom resolution only. */
 const MAX_MAP_SIZE = 4096;
-const MAX_CASCADES = 4;
+export const MAX_CASCADES = 4;
 
 /** From Unity's world to ours. */
 const MIRROR_Z = new Vector3(1, 1, -1);
@@ -57,6 +57,18 @@ interface Cascade {
   sphere: Vector4;
   /** unity_LightShadowBias */
   bias: number[];
+}
+
+/** _LightShadowData: the shadows fade out before `distance`. */
+export function lightShadowData(strength: number, distance: number, far: number) {
+  const fade = 0.2 * distance;
+  return [1 - strength, far / distance, 1 / fade, (fade - distance) / fade];
+}
+
+export function createCasterScene() {
+  const scene = new Scene();
+  scene.matrixWorldAutoUpdate = false;
+  return scene;
 }
 
 /** The shadows of the main light in one view. */
@@ -139,7 +151,6 @@ export function fitVivifyShadows(
       bias: [-light.shadow_bias / (reach + radius), 1, light.shadow_normal_bias * texel, 0],
     };
   });
-  const fade = 0.2 * distance;
   return {
     cascades,
     width,
@@ -148,7 +159,7 @@ export function fitVivifyShadows(
     strength,
     soft: light.shadows === 2 && quality.shadows >= 2,
     mask: light.culling_mask,
-    data: [1 - strength, far / distance, 1 / fade, (fade - distance) / fade],
+    data: lightShadowData(strength, distance, far),
   };
 }
 
@@ -196,11 +207,7 @@ void main() {
 /** Unity's shadow map of the main light, and its _ShadowMapTexture: how much of that light each pixel of a view gets. */
 export class VivifyShadows {
   /** The casters of each cascade. */
-  readonly scenes = Array.from({ length: MAX_CASCADES }, () => {
-    const scene = new Scene();
-    scene.matrixWorldAutoUpdate = false;
-    return scene;
-  });
+  readonly scenes = Array.from({ length: MAX_CASCADES }, createCasterScene);
   private readonly map: WebGLRenderTarget & { depthTexture: DepthTexture };
   /** By the depth texture of the view. */
   private readonly masks = new Map<Texture, WebGLRenderTarget>();

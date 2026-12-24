@@ -19,6 +19,7 @@ const light = (changes: Partial<VivifyLight> = {}): VivifyLight => ({
   shadow_strength: 1,
   shadow_bias: 0.05,
   shadow_normal_bias: 0.4,
+  shadow_near_plane: 0.2,
   shadow_custom_resolution: -1,
   culling_mask: 1,
   draw_halo: false,
@@ -97,7 +98,7 @@ describe('Vivify lights', () => {
     const lighting = new VivifyLighting();
     lighting.update(values, [instance(light({ kind: 2, render_mode: 1 }))]);
     lighting.apply(values, 0, new Matrix4());
-    expect(lighting.setPixel(values, 0)).toBe(true);
+    expect(lighting.setPixel(values, 0)).toBeDefined();
     expect([...values.fogColor]).toEqual([0, 0, 0, 0]);
     lighting.setBase(values);
     expect(values.fogColor[0]).toBe(1);

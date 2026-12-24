@@ -86,6 +86,8 @@ export interface VivifyShader {
   grabBefore?: string[];
   /** It reads _CameraDepthTexture. */
   readsDepth: boolean;
+  /** The _ShadowMapTexture of a point light: it follows the light. */
+  shadowCube?: IUniform<Texture | null>;
   /** Its unity_SpecCube0 and 1, where a prefab has a reflection probe: they follow the renderer. */
   specCubes: { uniform: IUniform<Texture>; own: Texture }[];
 }
@@ -114,6 +116,8 @@ export interface VivifyDraw {
   keywords: [name: string, on: boolean][];
   /** A ForwardAdd pass: drawn once for each per-pixel light that reaches the renderer. */
   pixelLight: boolean;
+  /** Of a ForwardAdd pass: the lights that it is for, by VivifyLight.shadows as drawn. Undefined for all. */
+  shadowKinds?: number[];
   /** A ShadowCaster pass: drawn into the camera's depth texture and the shadow maps only. */
   caster: boolean;
   /** ShadowCastingMode; a particle system and a trail have none and cast no shadow. */
@@ -153,6 +157,20 @@ void main() {
   ${uniform === '_VivifyClampOutput' ? 'if (_VivifyClampOutput) ' : ''}_fs2p_location0 = clamp(_fs2p_location0, 0.0, ${uniform === '_VivifyOutputLimit' ? uniform : '1.0'});
 }`
     : source;
+
+/** Leaves to the ForwardAdd passes without shadows the lights that no pass with a shadow map is for. */
+function splitPixelLights(draws: readonly VivifyDraw[]) {
+  const key = ({ node, slot, material, particle }: VivifyDraw) =>
+    `${String(node)}/${String(slot)}/${String(material)}/${String(particle)}`;
+  const shadowed = new Map<string, number[]>();
+  for (const draw of draws)
+    if (draw.shadowKinds !== undefined)
+      shadowed.set(key(draw), [...(shadowed.get(key(draw)) ?? []), ...draw.shadowKinds]);
+  for (const draw of draws) {
+    const taken = shadowed.get(key(draw));
+    if (draw.pixelLight && taken !== undefined) draw.shadowKinds ??= [0, 1, 2].filter((kind) => !taken.includes(kind));
+  }
+}
 
 /** The materials that animators can put into the slots of a prefab, by "node/slot". */
 function swappedMaterials(pack: VivifyPack, nodes: readonly VivifyNode[]) {
@@ -222,6 +240,8 @@ export class VivifyGpu {
   readsShadows = false;
   /** Whether a prefab has a reflection probe. */
   readonly hasProbes: boolean;
+  /** Whether a point light can have shadows and a material shows them. */
+  readonly hasPointShadows: boolean;
   /** The brightest colour that the materials of the prefabs give in the view that draws next. */
   readonly outputLimit = { value: 1 };
 
@@ -257,7 +277,8 @@ export class VivifyGpu {
   ) {
     this.hasProbes = assets.some((asset) => hasVivifyProbes(pack.prefabs[asset]));
     this.hasShadows = assets.some((asset) => hasVivifyShadows(pack.prefabs[asset] ?? []));
-    this.values = new VivifyValues(namedTextures, this.hasProbes);
+    this.hasPointShadows = pixelLights && pack.materials.some(({ add_shadows }) => add_shadows !== undefined);
+    this.values = new VivifyValues(namedTextures, this.hasProbes, this.hasPointShadows);
     this.namedTextures = new Set(namedTextures);
     this.readsDepth = pack.programs.some(readsDepthTexture);
     this.textures = new VivifyTextures(pack, renderer);
@@ -315,6 +336,7 @@ export class VivifyGpu {
         await step();
         if (this.stopped) return false;
       }
+      splitPixelLights(draws);
       if (asset.startsWith(TRAIL_KEY)) this.trailDraws.set(asset.slice(TRAIL_KEY.length), draws);
       else this.draws.set(asset, draws);
     }
@@ -369,7 +391,7 @@ export class VivifyGpu {
         // text: TextMeshPro's mesh as the converter lays it out, with the font's materials per submesh
         if (
           (kind !== 'mesh' && kind !== 'skinned' && kind !== 'text') ||
-          (castShadows === SHADOWS_ONLY && !this.hasShadows) ||
+          (castShadows === SHADOWS_ONLY && !this.hasShadows && !this.hasPointShadows) ||
           ref === null ||
           'Game' in ref
         )
@@ -381,7 +403,7 @@ export class VivifyGpu {
           for (const material of options) {
             const entry = this.pack.materials[material];
             if (entry === undefined) continue;
-            for (const { pass, index, pixelLight, caster } of this.passes(entry)) {
+            for (const { pass, index, pixelLight, shadowKinds, caster } of this.passes(entry, receivesShadows)) {
               if (castShadows === SHADOWS_ONLY && !caster) continue;
               for (const { program, keywords } of this.keywordPrograms(entry, pass, receivesShadows)) {
                 const shader = this.shader(material, index, { ...pass, program }, entry.queue);
@@ -401,6 +423,7 @@ export class VivifyGpu {
                   skinned,
                   keywords,
                   pixelLight,
+                  shadowKinds,
                   caster,
                   castShadows,
                 });
@@ -496,11 +519,19 @@ export class VivifyGpu {
     }
   }
 
-  private passes({ passes, add, caster }: VivifyMaterial) {
-    const list = passes.map((pass, index) => ({ pass, index, pixelLight: false, caster: false }));
-    if (this.pixelLights && add != null) list.push({ pass: add, index: ADD_PASS, pixelLight: true, caster: false });
+  private passes({ passes, add, add_shadows: shadows, caster }: VivifyMaterial, receivesShadows = false) {
+    const list: (Pick<VivifyDraw, 'pixelLight' | 'shadowKinds' | 'caster'> & { pass: VivifyPass; index: number })[] =
+      passes.map((pass, index) => ({ pass, index, pixelLight: false, caster: false }));
+    if (this.pixelLights && add != null) {
+      list.push({ pass: add, index: ADD_PASS, pixelLight: true, caster: false });
+      for (const [i, pass] of [shadows?.hard, shadows?.soft].entries())
+        if (receivesShadows && pass != null)
+          list.push({ pass, index: ADD_PASS, pixelLight: true, shadowKinds: [i + 1], caster: false });
+    }
     const casts =
-      (this.readsDepth || this.hasShadows) && caster != null ? this.pack.programs[caster.program] : undefined;
+      (this.readsDepth || this.hasShadows || this.hasPointShadows) && caster != null
+        ? this.pack.programs[caster.program]
+        : undefined;
     // one that reads the depth itself would read the frame before
     if (caster != null && casts !== undefined && !readsDepthTexture(casts))
       list.push({ pass: caster, index: CASTER_PASS, pixelLight: false, caster: true });
@@ -598,6 +629,7 @@ export class VivifyGpu {
     if (limited) uniforms._VivifyOutputLimit = this.outputLimit;
     const textures: VivifyShader['textures'] = [];
     let readsDepth = false;
+    let shadowCube: VivifyShader['shadowCube'];
     for (const { name, texture, sampler } of glsl.textures) {
       const input =
         geometry?.vertex_binding === texture ? 'vertex' : geometry?.index_binding === texture ? 'index' : undefined;
@@ -608,6 +640,11 @@ export class VivifyGpu {
         continue;
       }
       const slot = reflection.textures.find((candidate) => candidate.texture_binding === texture);
+      if (this.hasPointShadows && slot?.shadow === true && slot.dim === 'Cube' && slot.name === '_ShadowMapTexture') {
+        shadowCube = { value: null };
+        uniforms[name] = shadowCube;
+        continue;
+      }
       if (slot === undefined || slot.shadow || slot.kind !== 'f' || slot.dim === 'CubeArray') {
         this.problems.add(`${shader}: a kind of texture that is not supported`);
         return null;
@@ -700,6 +737,7 @@ export class VivifyGpu {
       textures,
       clampOutput: clamp,
       readsDepth,
+      shadowCube,
       specCubes: this.hasProbes && !isBlit ? textures.filter(({ name }) => /^unity_SpecCube[01]$/.test(name)) : [],
     };
   }

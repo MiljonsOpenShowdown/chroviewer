@@ -101,6 +101,8 @@ export interface VivifyMaterial {
   passes: VivifyPass[];
   /** POINT variant of the ForwardAdd pass, where the shader includes one. */
   add?: VivifyPass | null;
+  /** The same with a cube shadow map: SHADOWS_CUBE, and with SHADOWS_SOFT where a light of the map has soft shadows. */
+  add_shadows?: { hard: VivifyPass; soft: VivifyPass | null };
   /** What draws it into the camera's depth texture: its ShadowCaster pass, in an opaque queue. */
   caster?: VivifyPass | null;
   textures: { name: string; texture: number | null; scale: [number, number]; offset: [number, number] }[];
@@ -162,6 +164,7 @@ export interface VivifyLight {
   shadow_strength: number;
   shadow_bias: number;
   shadow_normal_bias: number;
+  shadow_near_plane: number;
   /** -1: from the quality settings */
   shadow_custom_resolution: number;
   culling_mask: number;
@@ -390,6 +393,15 @@ interface VivifyComponents {
   ][];
 }
 
+/** What the converter's `point_shadows` gives. */
+interface VivifyPointShadowPrograms {
+  programs: (VivifyProgram & { glsl: VivifyWebGlProgram })[];
+  /** Places in `programs`. */
+  materials: { hard: number | null; soft: number | null; caster: VivifyPass | null }[];
+  /** Where the prefabs have them; `found` is a place in `materials`. */
+  places: [prefab: string, node: number, renderer: number, slot: number, found: number][];
+}
+
 export interface VivifyPack {
   /** By the pack's program index. */
   glsl: VivifyWebGlProgram[];
@@ -478,7 +490,30 @@ function addComponents(
   });
 }
 
-export function readVivifyPack(buffer: ArrayBuffer): VivifyPack {
+function addPointShadows(
+  { programs: found, materials: own, places }: VivifyPointShadowPrograms,
+  { glsl, programs, materials, prefabs }: Pick<VivifyPack, 'glsl' | 'programs' | 'materials' | 'prefabs'>,
+) {
+  const first = programs.length;
+  for (const { glsl: source, ...program } of found) {
+    glsl.push(source);
+    programs.push(program);
+  }
+  for (const [prefab, node, renderer, slot, index] of places) {
+    const material = materials[prefabs[prefab]?.[node]?.renderers[renderer]?.materials[slot] ?? -1];
+    const { hard, soft, caster } = own[index] ?? {};
+    if (material === undefined) continue;
+    // on D3D11 the caster of a cube map is the one of the other maps
+    if (caster != null) material.caster ??= { ...caster, program: first + caster.program };
+    const { add } = material;
+    if (add == null || hard == null) continue;
+    const pass = (program: number) => ({ ...add, program: first + program });
+    material.add_shadows ??= { hard: pass(hard), soft: soft == null ? null : pass(soft) };
+  }
+}
+
+/** `pointShadows` is the JSON of the converter's `point_shadows`. */
+export function readVivifyPack(buffer: ArrayBuffer, pointShadows = ''): VivifyPack {
   const view = new DataView(buffer);
   const decoder = new TextDecoder();
   const json = (offset: number, length: number): unknown => {
@@ -528,9 +563,21 @@ export function readVivifyPack(buffer: ArrayBuffer): VivifyPack {
   } catch (error) {
     log.push(`prefab components: ${String(error)}`);
   }
+  const programs = section<VivifyProgram[]>('programs', []);
+  try {
+    if (pointShadows !== '')
+      addPointShadows(JSON.parse(pointShadows) as VivifyPointShadowPrograms, {
+        glsl,
+        programs,
+        materials: materials.materials,
+        prefabs,
+      });
+  } catch (error) {
+    log.push(`prefab components: ${String(error)}`);
+  }
   return {
     glsl,
-    programs: section<VivifyProgram[]>('programs', []),
+    programs,
     shaders: section<VivifyShader[]>('shaders', []),
     materials: materials.materials,
     materialNames: materials.material_names,

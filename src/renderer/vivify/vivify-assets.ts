@@ -100,10 +100,10 @@ async function convert(map: VivifyMap) {
   const send = (message: VivifyWorkerRequest, buffer: ArrayBuffer | null) => {
     worker.postMessage(message, buffer === null ? [] : [buffer]);
   };
-  return new Promise<ArrayBuffer>((resolve, reject) => {
+  return new Promise<{ output: ArrayBuffer; pointShadows: string }>((resolve, reject) => {
     worker.onmessage = (event: MessageEvent<VivifyWorkerResponse>) => {
       const { data } = event;
-      if (data.type === 'done') resolve(data.output);
+      if (data.type === 'done') resolve(data);
       else if (data.type === 'error') reject(new (data.download ? VivifyDownloadError : Error)(data.error));
       else
         bundle(map.bundles.android, map.request.android_crc, lost).then((android) => {
@@ -117,7 +117,7 @@ async function convert(map: VivifyMap) {
     send({ type: 'begin', windows, request: JSON.stringify({ ...map.request, windows_crc: windowsCrc }) }, windows);
   })
     .then(
-      (output) => ({ output, partial }),
+      ({ output, pointShadows }) => ({ output, pointShadows, partial }),
       (error: unknown) => {
         throw partial ? new VivifyDownloadError(String(error), { cause: error }) : error;
       },
@@ -141,9 +141,9 @@ export async function loadVivify(
     const created: CachedPack = {
       refs: 0,
       promise: convert(map)
-        .then(({ output, partial }) => {
+        .then(({ output, pointShadows, partial }) => {
           created.partial = partial;
-          return readVivifyPack(output);
+          return readVivifyPack(output, pointShadows);
         })
         .catch((error: unknown) => {
           console.warn('Vivify is off for this map:', error);

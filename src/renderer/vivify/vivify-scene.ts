@@ -4,6 +4,7 @@ import {
   CullFaceBack,
   CullFaceFront,
   DoubleSide,
+  Frustum,
   Matrix4,
   Mesh,
   Object3D,
@@ -51,6 +52,7 @@ import {
 } from './vivify-objects';
 import { hasVivifyParticles, unsupportedVivifyParticles, VivifyParticles } from './vivify-particles';
 import type { VivifyParticleSlot } from './vivify-particles-gpu';
+import { VivifyPointShadows, type VivifyPointShadow } from './vivify-point-shadows';
 import {
   hasVivifyCameras,
   placeVivifyCamera,
@@ -62,7 +64,14 @@ import {
 import { hasVivifyProbes, unsupportedVivifyProbes, VivifyProbes, type VivifyProbe } from './vivify-probes';
 import { vivifyAnimatorInputs, VivifyPropertyValues } from './vivify-property-values';
 import { vivifyRenderOrder } from './vivify-render-state';
-import { castsInto, fitVivifyShadows, GAME_SHADOWS, VivifyShadows, type VivifyShadowFrame } from './vivify-shadows';
+import {
+  castsInto,
+  fitVivifyShadows,
+  GAME_SHADOWS,
+  MAX_CASCADES,
+  VivifyShadows,
+  type VivifyShadowFrame,
+} from './vivify-shadows';
 import type { VivifySkin } from './vivify-skin';
 import { vivifyRenderTexture, type VivifyRenderTexture } from './vivify-textures';
 import { vivifyPrefabTrackPlacement } from './vivify-tracks';
@@ -90,10 +99,12 @@ interface Part extends ShaderDraw {
   skin: VivifySkin | undefined;
   /** The reflection probe of its materials in this view. */
   probe?: VivifyProbe;
+  /** The shadow map of its point light. */
+  shadowCube?: Texture | null;
   lightBounds?: Box3;
   /** Of a ForwardAdd draw: one part for each light, this one first. */
   lights?: Part[];
-  /** Of a ShadowCaster draw: one part for each cascade that it was in. */
+  /** Of a ShadowCaster draw: one part for each cascade, and then each face of a cube map, that it was in. */
   shadows?: (Part | undefined)[];
 }
 
@@ -165,6 +176,7 @@ const projection = new Matrix4();
 const probeBounds = new Box3();
 const shadowBounds = new Box3();
 const shadowClip = new Matrix4();
+const shadowFrustum = new Frustum();
 
 const reportedMaps = new WeakSet<VivifyMap>();
 const reportedAssets = new WeakSet<VivifyMap>();
@@ -295,8 +307,13 @@ export class VivifyScene {
   private shadows: VivifyShadows | null = null;
   /** The shadows of the main light in this frame; undefined without. */
   private shadow: VivifyShadowFrame | undefined;
+  private pointMaps: VivifyPointShadows | null = null;
+  /** The shadows of the point lights in this frame. */
+  private pointShadows: VivifyPointShadow[] = [];
+  /** The layers that each of these shadows is of. */
+  private shadowMasks: number[] = [];
   /** What throws them, with its place in Unity's space. */
-  private readonly casters: { part: Part; world: Matrix4; bounds: Box3 | undefined }[] = [];
+  private readonly casters: { part: Part; world: Matrix4; bounds: Box3 | undefined; layer: number }[] = [];
   private ready = false;
   private disposed = false;
   /** What is not drawn, for the report. */
@@ -626,6 +643,7 @@ export class VivifyScene {
     mesh.onBeforeRender = (renderer) => {
       this.bindGrabs(renderer, draw);
       bindProbe(part);
+      bindShadowCube(part);
       this.beginDraw(renderer, part, plans);
       if (!inShadowMap) return;
       // Unity's own bias of the casters, on top of the pass's Offset
@@ -915,12 +933,23 @@ export class VivifyScene {
       Math.trunc(sampleVivifySetting(this.map.pixelLightCount, time, this.settingProviders)?.[0] ?? 0),
     );
     this.casters.length = 0;
-    this.shadow =
-      resources.readsShadows && view?.probe !== true
-        ? this.fitShadows(camera, time, Math.max(width, height))
-        : undefined;
+    const light = resources.readsShadows && view?.probe !== true ? this.lighting.mainLight : undefined;
+    const targetSize = Math.max(width, height);
+    this.shadow = light && fitVivifyShadows(camera, light, this.shadowQuality(time), targetSize);
+    this.pointShadows =
+      resources.hasPointShadows && view?.probe !== true
+        ? (this.pointMaps ??= new VivifyPointShadows()).fit(
+            this.lighting.shadowPoints(eye),
+            { eye, projection, far: camera.far },
+            this.shadowQuality(time),
+            targetSize,
+          )
+        : [];
+    this.shadowMasks = [...(this.shadow === undefined ? [] : [this.shadow]), ...this.pointShadows].map(
+      ({ mask }) => mask,
+    );
     this.depthRead ||= this.shadow !== undefined;
-    resources.values.setShadows(this.shadow?.data);
+    resources.values.setShadows(this.shadow?.data, this.shadowMasks.length > 0);
     resources.shadowTexture = undefined;
     for (const instance of this.instances) {
       if (instance.root.visible) this.updateInstance(instance, resources, time, index, view);
@@ -956,6 +985,7 @@ export class VivifyScene {
       }
     }
     if (this.shadow !== undefined) this.writeCasters(resources, this.shadow);
+    for (const shadow of this.pointShadows) this.writePointCasters(resources, shadow);
     if (passes !== undefined && passes.length > 0) {
       resources.values.setBlit();
       this.lighting.reset(resources.values);
@@ -976,6 +1006,7 @@ export class VivifyScene {
     gl.bindBuffer(gl.UNIFORM_BUFFER, this.buffer);
     gl.bufferData(gl.UNIFORM_BUFFER, this.memory.bytes, gl.DYNAMIC_DRAW, 0, this.used);
     scene.add(this.root);
+    if (this.pointShadows.length > 0) this.pointMaps?.render(renderer, this.pointShadows);
     if (!this.depthRead) return;
     const key = view === undefined ? 'main' : 'prefab';
     const depth = this.depths.get(key) ?? new VivifyDepth();
@@ -985,51 +1016,89 @@ export class VivifyScene {
       resources.shadowTexture = this.shadows?.render(renderer, this.shadow, resources.depthTexture, camera);
   }
 
-  private fitShadows(camera: PerspectiveCamera, time: number, targetSize: number) {
-    const light = this.lighting.mainLight;
-    if (light === undefined) return undefined;
+  private shadowQuality(time: number) {
     const quality = { ...GAME_SHADOWS };
     for (const name of Object.keys(quality) as (keyof VivifyShadowSettings)[])
       quality[name] = sampleVivifySetting(this.map.shadows[name], time, this.settingProviders)?.[0] ?? quality[name];
-    return fitVivifyShadows(camera, light, quality, targetSize);
+    return quality;
   }
 
   /** Puts the casters into each cascade that they reach. Changes the view of the values. */
-  private writeCasters({ values, plans }: VivifyGpu, { cascades, tile }: VivifyShadowFrame) {
+  private writeCasters(resources: VivifyGpu, { cascades, tile, mask }: VivifyShadowFrame) {
+    const { values } = resources;
     const { scenes } = (this.shadows ??= new VivifyShadows());
     this.lighting.reset(values);
     cascades.forEach(({ view, projection, bias }, index) => {
-      const scene = scenes[index];
-      if (scene === undefined) return;
-      for (const mesh of scene.children) mesh.visible = false;
       values.setView(view, projection);
       values.shadowBias.set(bias);
       shadowClip.fromArray(values.gl.viewProjection);
-      this.sharedOffsets.fill(0);
-      const frame = this.reserveFrame(tile);
-      for (const { part, world, bounds } of this.casters) {
-        if (bounds !== undefined && !castsInto(shadowBounds.copy(bounds).applyMatrix4(shadowClip))) continue;
-        const { mesh } = part;
-        const copies = (part.shadows ??= []);
-        let copy = copies[index];
-        if (copy === undefined) {
-          copy = {
-            ...part,
-            mesh: new Mesh(mesh.geometry, mesh.material),
-            offsets: new Uint32Array(part.offsets.length),
-          };
-          this.setupPart(copy, plans, true);
-          scene.add(copy.mesh);
-          copies[index] = copy;
-        }
-        copy.mesh.visible = true;
-        copy.mesh.geometry = mesh.geometry;
-        copy.mesh.matrixWorld.copy(mesh.matrixWorld);
-        values.setObject(world);
-        this.writeBlocks(copy, plans, frame);
-      }
+      this.writeCasterView(resources, scenes[index], index, tile, mask, (bounds) =>
+        castsInto(shadowBounds.copy(bounds).applyMatrix4(shadowClip)),
+      );
     });
     values.shadowBias.fill(0);
+  }
+
+  /** The same for each face of a cube map, whose shaders put the bias on when they read it. */
+  private writePointCasters(
+    resources: VivifyGpu,
+    { source: { position: center, range, color }, first, views, projection, size, mask }: VivifyPointShadow,
+  ) {
+    const { values } = resources;
+    this.lighting.reset(values);
+    values.setPointLight(center, range, color);
+    views.forEach((view, face) => {
+      values.setView(view, projection);
+      shadowFrustum.setFromProjectionMatrix(shadowClip.fromArray(values.gl.viewProjection));
+      const index = first + face;
+      this.writeCasterView(
+        resources,
+        this.pointMaps?.scenes[index],
+        MAX_CASCADES + index,
+        size,
+        mask,
+        (bounds) => bounds.distanceToPoint(center) < range && shadowFrustum.intersectsBox(bounds),
+        true,
+      );
+    });
+  }
+
+  private writeCasterView(
+    { values, plans }: VivifyGpu,
+    scene: Scene | undefined,
+    index: number,
+    size: number,
+    mask: number,
+    reaches: (bounds: Box3) => boolean,
+    /** The view is drawn upside down. */
+    flipped = false,
+  ) {
+    if (scene === undefined) return;
+    for (const mesh of scene.children) mesh.visible = false;
+    this.sharedOffsets.fill(0);
+    const frame = this.reserveFrame(size);
+    for (const { part, world, bounds, layer } of this.casters) {
+      if (!isSeen(mask, layer) || (bounds !== undefined && !reaches(bounds))) continue;
+      const { mesh } = part;
+      const copies = (part.shadows ??= []);
+      let copy = copies[index];
+      if (copy === undefined) {
+        copy = {
+          ...part,
+          mesh: new Mesh(mesh.geometry, mesh.material),
+          offsets: new Uint32Array(part.offsets.length),
+        };
+        this.setupPart(copy, plans, true);
+        scene.add(copy.mesh);
+        copies[index] = copy;
+      }
+      copy.mesh.visible = true;
+      copy.mesh.geometry = mesh.geometry;
+      copy.mesh.matrixWorld.copy(mesh.matrixWorld);
+      if (flipped) copy.mesh.matrixWorld.elements[10] *= -1;
+      values.setObject(world);
+      this.writeBlocks(copy, plans, frame);
+    }
   }
 
   /** Whether a part that this view shows, or one of its Blits, reads the camera's depth. */
@@ -1097,10 +1166,15 @@ export class VivifyScene {
   /** Draws a ForwardAdd part once for each light of the last `lighting.apply`. */
   private drawPixelLights(part: Part, { values, plans }: VivifyGpu, layer: number) {
     const lights = (part.lights ??= [part]);
-    const { mesh } = part;
+    const { mesh, draw } = part;
     hidePart(part);
-    for (let index = 0; this.lighting.setPixel(values, index); index++) {
-      let copy = lights[index];
+    let used = 0;
+    for (let index = 0; ; index++) {
+      const light = this.lighting.setPixel(values, index);
+      if (light === undefined) break;
+      const { shadow } = light;
+      if (draw.shadowKinds?.includes(shadow === undefined ? 0 : shadow.soft ? 2 : 1) === false) continue;
+      let copy = lights[used++];
       if (copy === undefined) {
         copy = { ...part, mesh: new Mesh(mesh.geometry, mesh.material), offsets: new Uint32Array(part.offsets.length) };
         this.setupPart(copy, plans);
@@ -1112,6 +1186,7 @@ export class VivifyScene {
       copy.mesh.matrixWorld.copy(mesh.matrixWorld);
       copy.mesh.renderOrder = mesh.renderOrder;
       copy.probe = part.probe;
+      copy.shadowCube = shadow?.target.depthTexture;
       this.writeBlocks(copy, plans);
     }
     this.lighting.setBase(values, layer);
@@ -1141,7 +1216,7 @@ export class VivifyScene {
       hidePart(part);
       const layer = animation.nodes[node]?.layer ?? 0;
       mesh.visible =
-        (!draw.caster || this.depthRead) &&
+        (!draw.caster || this.depthRead || this.shadowMasks.length > 0) &&
         isSeen(view?.mask, layer) &&
         lods.hidden[node] === 0 &&
         !readsOwnTarget(part, view) &&
@@ -1192,9 +1267,9 @@ export class VivifyScene {
         firstIndex + i,
         animation.nodes[node]?.sorting,
       );
-      if (draw.caster && (draw.castShadows ?? 0) > 0 && this.shadow !== undefined && isSeen(this.shadow.mask, layer))
-        this.casters.push({ part, world, bounds: part.lightBounds && partBounds(instance, part).clone() });
-      if (draw.castShadows === SHADOWS_ONLY) {
+      if (draw.caster && (draw.castShadows ?? 0) > 0 && this.shadowMasks.some((mask) => isSeen(mask, layer)))
+        this.casters.push({ part, world, bounds: part.lightBounds && partBounds(instance, part).clone(), layer });
+      if (draw.castShadows === SHADOWS_ONLY || (draw.caster && !this.depthRead)) {
         mesh.visible = false;
         continue;
       }
@@ -1312,6 +1387,9 @@ export class VivifyScene {
     this.shadows?.dispose();
     this.shadows = null;
     this.shadow = undefined;
+    this.pointMaps?.dispose();
+    this.pointMaps = null;
+    this.pointShadows = [];
     this.casters.length = 0;
     this.particles?.dispose();
     this.particles = null;
@@ -1360,6 +1438,13 @@ function bindProbe({ draw: { shader }, probe }: Part) {
     uniform.value = texture;
     shader.material.uniformsNeedUpdate = true;
   }
+}
+
+function bindShadowCube({ draw: { shader }, shadowCube = null }: Part) {
+  const uniform = shader.shadowCube;
+  if (uniform === undefined || uniform.value === shadowCube) return;
+  uniform.value = shadowCube;
+  shader.material.uniformsNeedUpdate = true;
 }
 
 /** The state of a gameplay object at a time; false where it does not show. */

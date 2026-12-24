@@ -26,6 +26,7 @@ A plain C ABI without imports. A panic is a trap: use a new instance after one.
 - `begin(winPtr, winLen, reqPtr, reqLen) -> status`: Windows bundle and the request JSON (`bsr_vivify::pack::Request`)
 - `android_wanted() -> count`: programs that need the Android bundle
 - `finish(androidPtr, androidLen) -> status`: `0, 0` for no Android bundle
+- `point_shadows()`: after `finish`, whose result it replaces: the JSON with the programs for shadows of point lights, empty without such a light. The pack holds without it, so a trap here costs only these shadows
 - `output_ptr()`, `output_len()`: the result for status 0, a UTF-8 error text for status 1
 
 The result, little endian: u32 JSON length, the JSON, zeros to a multiple of 16, the unchanged `BSRVIVPK` pack.

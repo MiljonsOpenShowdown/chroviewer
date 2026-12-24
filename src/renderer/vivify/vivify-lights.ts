@@ -20,6 +20,7 @@ import {
 } from '../../core/vivify-data';
 import { gammaToLinear } from '../game-stage/stage-lights';
 import type { VivifyLight, VivifyNode } from './pack';
+import type { VivifyPointShadow } from './vivify-point-shadows';
 import type { VivifyValues } from './vivify-uniforms';
 
 /** A prefab instance with this frame's active nodes and world matrices (Unity's space). */
@@ -49,6 +50,8 @@ interface ActiveLight {
   spot?: { box: Box3; planes: Vector3[] };
   light: VivifyLight;
   world: Matrix4;
+  /** Of a point light, in this view. */
+  shadow?: VivifyPointShadow;
 }
 
 const transformedBounds = new Box3();
@@ -208,6 +211,18 @@ export class VivifyLighting {
     return this.main;
   }
 
+  /** The point lights that ask for shadows and can be per pixel, in the order that Unity has for something at `eye`. */
+  shadowPoints(eye: Vector3) {
+    const key = ({ importance, position, range, mode }: ActiveLight) =>
+      importance / (1 + (eye.distanceToSquared(position) * 25) / range ** 2) + (mode === 1 ? 1000 : 0);
+    return this.active
+      .filter(
+        ({ kind, light, mode }) =>
+          kind === 2 && light.shadows !== 0 && (mode === 1 || (mode !== 2 && this.pixelCount > 0)),
+      )
+      .sort((a, b) => key(b) - key(a));
+  }
+
   private group(light: ActiveLight) {
     return light === this.main ? 0 : light.kind === 1 ? 1 : light.kind === 0 ? 2 : 3;
   }
@@ -216,6 +231,7 @@ export class VivifyLighting {
     const mask = layer === undefined ? -1 : 1 << Math.min(layer, 31);
     const { lightDirection, lightColor, worldToLight } = values;
     values.fogColor.set(values.sceneFogColor);
+    values.shadowData.set(values.mainShadowData);
     const main = this.main;
     if (main !== undefined && (main.mask & mask) !== 0) {
       const { x, y, z } = main.forward;
@@ -236,16 +252,21 @@ export class VivifyLighting {
     sh.forEach((value, i) => value.set(ambientSh[i] ?? []));
   }
 
-  /** Applies one ForwardAdd light of the last `apply`; false after the last one. `setBase` puts the main light back. */
+  /** Applies and gives one ForwardAdd light of the last `apply`; none after the last one. `setBase` puts the main light back. */
   setPixel(values: VivifyValues, index: number) {
     const light = this.pixels[index];
-    if (light === undefined) return false;
+    if (light === undefined) return undefined;
     values.fogColor.fill(0);
     // the pass is the POINT variant: a directional light is a point light far away that does not fall off
     if (light.kind === 1)
       values.setPointLight(direction.copy(light.forward).multiplyScalar(-DIRECTIONAL_DISTANCE), Infinity, light.color);
     else values.setPointLight(light.position, light.range, light.color);
-    return true;
+    if (light.shadow !== undefined) {
+      values.lightPositionRange.set(light.shadow.positionRange);
+      values.lightProjectionParams.set(light.shadow.projectionParams);
+      values.shadowData.set(light.shadow.data);
+    }
+    return light;
   }
 
   /** Applies a draw's base lighting and reports whether it selects VERTEXLIGHT_ON. */
@@ -392,7 +413,7 @@ export const hasVivifyPixelLights = (nodes: readonly VivifyNode[], automatic: bo
     lights?.some((light) => (light.kind === 1 || light.kind === 2) && canBePixel(light, automatic)),
   );
 
-/** Whether a light can have a shadow map. */
+/** Whether a directional light can have a shadow map. */
 export const hasVivifyShadows = (nodes: readonly VivifyNode[]) =>
   nodes.some(({ lights }) => lights?.some(({ kind, shadows }) => kind === 1 && shadows !== 0));
 
@@ -406,10 +427,7 @@ export function unsupportedVivifyLights(nodes: readonly VivifyNode[], automatic:
       'per-pixel spot lights',
       lights.filter((light) => light.kind === 0 && canBePixel(light, automatic)).length,
     ),
-    ...count(
-      'shadows of point and spot lights',
-      lights.filter(({ kind, shadows }) => (kind === 0 || kind === 2) && shadows !== 0).length,
-    ),
+    ...count('shadows of spot lights', lights.filter(({ kind, shadows }) => kind === 0 && shadows !== 0).length),
     ...count('light halos', lights.filter(({ draw_halo }) => draw_halo).length),
   ];
 }

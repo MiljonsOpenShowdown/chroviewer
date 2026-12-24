@@ -9,6 +9,8 @@ use bsr_vivify::pack::{Blob, PackTables, PackWriter, Request};
 use bsr_vivify::{class, keep_drawable, keep_serialized, AssetBundle, ObjRef, Value};
 use serde_json::{json, Map, Value as Json};
 
+use crate::point_shadows::PointShadows;
+
 const LOD_GROUP: i32 = 205;
 const CANVAS_RENDERER: i32 = 222;
 
@@ -261,15 +263,16 @@ fn root_motion(muscle_clip: &Value) -> Result<Json, String> {
 
 impl Components {
     /// Never fails: what does not read is in `failed`.
-    pub fn read(windows: &[u8], request: &Request) -> Components {
+    pub fn read(windows: &[u8], request: &Request) -> (Components, PointShadows) {
         let mut out = Components::default();
         let bundle = match AssetBundle::parse_nodes(windows, &keep_serialized) {
             Ok(bundle) => bundle,
             Err(e) => {
                 out.failed.push(format!("Windows bundle: {e}"));
-                return out;
+                return (out, PointShadows::default());
             }
         };
+        let mut prefabs = Vec::new();
         for name in &request.prefabs {
             let Some(root) = bundle.find(name) else {
                 continue;
@@ -278,9 +281,16 @@ impl Components {
             if let Ok(prefab) = Prefab::load(&bundle, root) {
                 out.prefab(&bundle, name, &prefab);
                 out.texts(windows, &bundle, name, &prefab);
+                prefabs.push((name, prefab));
             }
         }
-        out
+        // without per-pixel lights nothing has a shadow of a point light
+        let point_shadows = if request.pixel_lights {
+            PointShadows::read(&bundle, &prefabs)
+        } else {
+            PointShadows::default()
+        };
+        (out, point_shadows)
     }
 
     /// What `read` gives; an error is noted for the object.
@@ -754,7 +764,7 @@ mod tests {
         let request =
             serde_json::from_value(json!({ "prefabs": ["a"], "materials": [], "textures": [] }))
                 .unwrap();
-        let read = Components::read(b"UnityFS\0", &request);
+        let (read, _) = Components::read(b"UnityFS\0", &request);
         let (json, bytes) = read.finish(&PackTables::default(), 6);
         let line = json["log"][0].as_str().unwrap();
         assert!(line.starts_with("prefab components: 1 not read, first Windows bundle: "));

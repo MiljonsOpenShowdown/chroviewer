@@ -7,7 +7,7 @@ export type VivifyWorkerRequest =
 
 export type VivifyWorkerResponse =
   | { type: 'android' }
-  | { type: 'done'; output: ArrayBuffer }
+  | { type: 'done'; output: ArrayBuffer; pointShadows: string }
   | { type: 'error'; error: string; download: boolean };
 
 interface Converter {
@@ -16,6 +16,7 @@ interface Converter {
   begin: (windows: number, windowsLength: number, request: number, requestLength: number) => number;
   android_wanted: () => number;
   finish: (android: number, androidLength: number) => number;
+  point_shadows: () => void;
   output_ptr: () => number;
   output_len: () => number;
 }
@@ -46,11 +47,22 @@ function check(wasm: Converter, status: number) {
   if (status !== 0) throw new Error(new TextDecoder().decode(output(wasm)));
 }
 
+/** After the pack was read: the map draws without them when this fails. */
+function pointShadows(wasm: Converter) {
+  try {
+    wasm.point_shadows();
+    return new TextDecoder().decode(output(wasm));
+  } catch (error) {
+    console.warn('Vivify: no shadows of point lights:', error);
+    return '';
+  }
+}
+
 function finish(wasm: Converter, android: ArrayBuffer | null) {
   const data = android === null ? null : new Uint8Array(android);
   check(wasm, data === null ? wasm.finish(0, 0) : wasm.finish(write(wasm, data), data.length));
   const result = output(wasm);
-  const response: VivifyWorkerResponse = { type: 'done', output: result };
+  const response: VivifyWorkerResponse = { type: 'done', output: result, pointShadows: pointShadows(wasm) };
   self.postMessage(response, { transfer: [result] });
 }
 

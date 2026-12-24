@@ -88,6 +88,10 @@ export class VivifyValues {
   /** _LightShadowData and unity_ShadowFadeCenterAndType: 0 without shadows. */
   readonly shadowData = vector();
   readonly shadowFade = vector();
+  /** _LightShadowData outside ForwardAdd. */
+  readonly mainShadowData = vector();
+  readonly lightPositionRange = vector();
+  readonly lightProjectionParams = vector();
   /** What the game sets with Shader.SetGlobal*: a material property of the same name wins. */
   readonly game = new Map(
     [...GAME_NUMBERS, '_CustomFogTextureToScreenRatio', '_GlobalBlueNoiseParams'].map((name) => [name, vector()]),
@@ -103,7 +107,11 @@ export class VivifyValues {
   private readonly work = new Matrix4();
   private readonly namedTexels: Map<string, Float32Array>;
 
-  constructor(namedTextures: readonly string[] = [], probes = false) {
+  constructor(
+    namedTextures: readonly string[] = [],
+    probes = false,
+    private readonly pointShadows = false,
+  ) {
     this.specCubes = new Map(probes ? SPEC_CUBE_VALUES.map((name) => [name, vector()]) : []);
     this.setProbe();
     this.namedTexels = new Map(namedTextures.map((name) => [`${name}_TexelSize`, vector()]));
@@ -150,11 +158,12 @@ export class VivifyValues {
     this.setProjection(projection);
   }
 
-  /** After setFrame: _LightShadowData of the view, undefined without shadows. */
-  setShadows(data: readonly number[] | undefined) {
-    this.shadowData.set(data ?? [0, 0, 0, 0]);
+  /** After setFrame: _LightShadowData of the main light, undefined without shadows, and whether any light has some. */
+  setShadows(data: readonly number[] | undefined, any: boolean) {
+    this.mainShadowData.set(data ?? [0, 0, 0, 0]);
+    this.shadowData.set(this.mainShadowData);
     this.shadowFade.fill(0);
-    if (data === undefined) return;
+    if (!any) return;
     this.shadowFade.set(this.cameraPosition);
     this.shadowFade[3] = 1;
   }
@@ -333,6 +342,10 @@ export class VivifyValues {
         return this.shadowData;
       case 'unity_ShadowFadeCenterAndType':
         return this.shadowFade;
+      case '_LightPositionRange':
+        return this.pointShadows ? this.lightPositionRange : undefined;
+      case '_LightProjectionParams':
+        return this.pointShadows ? this.lightProjectionParams : undefined;
       case 'unity_SHAr':
         return this.sh[0];
       case 'unity_SHAg':
@@ -367,6 +380,9 @@ export class VivifyValues {
       value === this.lightColor ||
       value === this.fogColor ||
       value === this.worldToLight ||
+      value === this.lightPositionRange ||
+      value === this.lightProjectionParams ||
+      (this.pointShadows && value === this.shadowData) ||
       value === this.vertexLightColors ||
       this.vertexLights.some((source) => source === value) ||
       this.sh.some((source) => source === value) ||

@@ -4,17 +4,20 @@
 mod components;
 mod geometry;
 mod glsl;
+mod point_shadows;
 
 use std::cell::RefCell;
 
 use bsr_vivify::convert::{self, Conversion};
 use bsr_vivify::pack::{Pack, Request};
 use components::Components;
+use point_shadows::PointShadows;
 use serde_json::json;
 
 #[derive(Default)]
 struct State {
     conversion: Option<(Conversion, Components)>,
+    point_shadows: PointShadows,
     output: Vec<u8>,
 }
 
@@ -74,7 +77,8 @@ pub unsafe extern "C" fn begin(
         let result = serde_json::from_slice::<Request>(request)
             .map_err(|e| format!("Vivify request: {e}"))
             .and_then(|request| {
-                let components = Components::read(win, &request);
+                let (components, point_shadows) = Components::read(win, &request);
+                state.point_shadows = point_shadows;
                 Ok((convert::begin(win, &request, &now)?, components))
             })
             .map(|conversion| state.conversion = Some(conversion));
@@ -107,6 +111,15 @@ pub unsafe extern "C" fn finish(android_ptr: *const u8, android_len: usize) -> u
             None => Err("Vivify conversion not started".to_string()),
         };
         status(state, result)
+    })
+}
+
+/// After `finish`, whose output it replaces: an error or a trap here leaves the pack as it is.
+#[no_mangle]
+pub extern "C" fn point_shadows() {
+    STATE.with_borrow_mut(|state| {
+        let shadows = std::mem::take(&mut state.point_shadows);
+        state.output = shadows.convert().into_bytes();
     })
 }
 
