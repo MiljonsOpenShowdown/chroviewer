@@ -5,14 +5,15 @@ mod components;
 mod geometry;
 mod glsl;
 mod point_shadows;
+mod tessellation;
 
 use std::cell::RefCell;
 
 use bsr_vivify::convert::{self, Conversion};
-use bsr_vivify::pack::{Pack, Request};
+use bsr_vivify::pack::{GeometryProgram, Pack, Request};
 use components::Components;
 use point_shadows::PointShadows;
-use serde_json::json;
+use serde_json::{json, Value};
 
 #[derive(Default)]
 struct State {
@@ -133,6 +134,24 @@ pub extern "C" fn output_len() -> usize {
     STATE.with_borrow(|state| state.output.len())
 }
 
+fn geometry_program(
+    vertex: &str,
+    fragment: &str,
+    compute: &str,
+    stage: GeometryProgram,
+) -> Result<Value, String> {
+    if stage.tess.is_some() {
+        let (vertex, tessellation) = tessellation::vertex(vertex, compute, stage)?;
+        let mut program = glsl::program(&vertex, fragment)?;
+        program["tessellation"] = tessellation;
+        return Ok(program);
+    }
+    let pulled = geometry::pulled(if stage.inline { vertex } else { compute });
+    let mut program = glsl::program(&geometry::vertex(vertex, compute, stage)?, fragment)?;
+    program["pulled"] = json!(pulled);
+    Ok(program)
+}
+
 /// u32 JSON length, the JSON, zeros to a multiple of 16, the unchanged pack, the blobs of the components.
 fn output(pack_bytes: Vec<u8>, components: Components) -> Result<Vec<u8>, String> {
     let mut pack = Pack::from_vec(pack_bytes.clone())?;
@@ -144,8 +163,9 @@ fn output(pack_bytes: Vec<u8>, components: Components) -> Result<Vec<u8>, String
         .map(|program| {
             let (vertex, fragment) = pack.wgsl(program);
             let translated = match program.reflection.geometry {
-                Some(geometry) => geometry::vertex(vertex, pack.compute_wgsl(program), geometry)
-                    .and_then(|vertex| glsl::program(&vertex, fragment)),
+                Some(geometry) => {
+                    geometry_program(vertex, fragment, pack.compute_wgsl(program), geometry)
+                }
                 None => glsl::program(vertex, fragment),
             };
             translated.unwrap_or_else(|error| json!({ "error": error }))

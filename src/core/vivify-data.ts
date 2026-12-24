@@ -337,6 +337,9 @@ function parseVivifyEvents(
         );
         // the game has it off
         if (category === 'renderSettings' && key === 'fog' && (value === 0 || value === false)) continue;
+        // no effect: Unity reads it for ambient light from a skybox only (see the mode below), and lens flares need a
+        // FlareLayer, which no camera of the game has
+        if (category === 'renderSettings' && /^(ambientIntensity|flareStrength|flareFadeSpeed)$/.test(key)) continue;
         // Stable Fit, the only one here
         if (category === 'qualitySettings' && key === 'shadowProjection' && value === 1) continue;
         if ((name === undefined && fogName === undefined && quality === undefined) || points.length === 0) {
@@ -530,6 +533,12 @@ function parseVivifyEvents(
       if (skybox) materials.add(skybox.toLowerCase());
     }
   }
+
+  // only a skybox reads the sun
+  const hasSkybox = events.some(
+    ({ type, data }) => type === 'SetRenderingSettings' && text(object(data.renderSettings).skybox),
+  );
+  if (!hasSkybox) unsupportedSettings.delete('renderSettings.sun');
 
   const supportedTargets = new Set(['_Main', ...namedTextures.map(({ id }) => id)]);
   for (const { source, destinations } of blits) {

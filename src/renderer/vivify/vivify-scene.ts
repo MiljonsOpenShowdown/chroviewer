@@ -49,6 +49,7 @@ import {
   VivifyTrailGeometry,
   type DrawVivifyGameplay,
   type DrawVivifyObject,
+  type VivifyObjectPose,
 } from './vivify-objects';
 import { hasVivifyParticles, unsupportedVivifyParticles, VivifyParticles } from './vivify-particles';
 import type { VivifyParticleSlot } from './vivify-particles-gpu';
@@ -82,6 +83,7 @@ import {
   writeVivifyProperty,
   type VivifyBlockPlan,
 } from './vivify-uniforms';
+import { hasVivifyVideos, unsupportedVivifyVideos, VivifyVideos } from './vivify-videos';
 
 interface ShaderDraw {
   draw: Pick<VivifyDraw, 'shader'>;
@@ -134,6 +136,11 @@ interface AssignedInstance {
   start: number;
 }
 
+interface ObjectPool {
+  entries: AssignedInstance[];
+  used: number;
+}
+
 interface AssignedTrail {
   geometry: VivifyTrailGeometry;
   properties: VivifyObjectProperties;
@@ -177,6 +184,8 @@ const probeBounds = new Box3();
 const shadowBounds = new Box3();
 const shadowClip = new Matrix4();
 const shadowFrustum = new Frustum();
+
+const pastParent = new Matrix4();
 
 const reportedMaps = new WeakSet<VivifyMap>();
 const reportedAssets = new WeakSet<VivifyMap>();
@@ -259,7 +268,7 @@ function unsupported(map: VivifyMap, pack: VivifyPack, assets: readonly string[]
     ...unsupportedVivifyProbes(nodes),
     ...unsupportedVivifyCameras(nodes),
     ...unsupportedVivifyComponents(nodes),
-    ...count('videos', nodes.filter(({ video }) => video != null).length),
+    ...unsupportedVivifyVideos(pack, assets, new Set(map.prefabs.map(({ asset }) => asset))),
     ...count('meshes of the game', renderers.filter(({ mesh }) => mesh !== null && 'Game' in mesh).length),
     ...count(
       'GrabPass on Blit materials',
@@ -281,7 +290,10 @@ export class VivifyScene {
   private readonly trailMaterials: string[];
   private readonly hasCopies: boolean;
   private assignments: VivifyAssignments | null = null;
-  private readonly objectPools = new Map<string, { entries: AssignedInstance[]; used: number }>();
+  private readonly objectPools = new Map<string, ObjectPool>();
+  /** The assigned prefabs with particle systems, and their instances in the particle module. */
+  private readonly particleAssets = new Set<string>();
+  private readonly emitting: Instance[] = [];
   private readonly activeObjects: AssignedInstance[] = [];
   private readonly trailPools = new Map<string, { entries: AssignedTrail[]; used: number }>();
   private readonly activeTrails: AssignedTrail[] = [];
@@ -292,6 +304,7 @@ export class VivifyScene {
   private instances: Instance[] = [];
   private blits: VivifyBlits | null = null;
   private particles: VivifyParticles | null = null;
+  private videos: VivifyVideos | null = null;
   private properties: VivifyPropertyValues | null = null;
   private textures: SwitchedTexture[] = [];
   /** The cameras of the prefabs; null without one. */
@@ -429,9 +442,20 @@ export class VivifyScene {
       }
       return;
     }
+    let particles: VivifyParticles | null = null;
+    if (hasVivifyParticles(pack, this.assets)) {
+      particles = await VivifyParticles.load(pack, renderer).catch((error: unknown) => {
+        console.warn('Vivify particle systems are off for this map:', error);
+        if (error instanceof VivifyDownloadError) this.onReport = undefined;
+        else this.noteFailure('Vivify particle systems are off', error);
+        return null;
+      });
+      if (this.gpu !== gpu) return;
+      this.particles = particles;
+    }
     const available = new Set(
       [...this.assignedAssets].filter((asset) =>
-        resources.draws.get(asset)?.some(({ particle }) => particle === undefined),
+        resources.draws.get(asset)?.some(({ particle }) => particle === undefined || particles !== null),
       ),
     );
     const availableTrails = this.trailMaterials.filter((asset) => (resources.trailDraws.get(asset)?.length ?? 0) > 0);
@@ -440,11 +464,26 @@ export class VivifyScene {
     const missing = unsupported(this.map, pack, this.assets);
     for (const asset of this.assignedAssets) {
       if (!available.has(asset)) missing.push(`assigned prefab ${asset} has no drawable meshes`);
-      if (hasVivifyParticles(pack, [asset])) missing.push(`particles on assigned prefab ${asset}`);
+      if (hasVivifyParticles(pack, [asset])) {
+        if (particles === null) missing.push(`particles on assigned prefab ${asset}`);
+        else this.particleAssets.add(asset);
+      }
       if (hasVivifyProbes(pack.prefabs[asset])) missing.push(`reflection probes on assigned prefab ${asset}`);
     }
     for (const asset of this.trailMaterials)
       if (!supported.has(asset)) missing.push(`assigned saber trail ${asset} has no drawable material`);
+    // only the sabers have a known past
+    const followers = this.map.assigns.some(
+      ({ asset, slot }) =>
+        asset !== null &&
+        !slot.endsWith('Saber') &&
+        this.particleAssets.has(asset) &&
+        pack.prefabs[asset]?.some(
+          ({ particle }) =>
+            (particle as { tag?: { moveWithTransform?: number } } | null | undefined)?.tag?.moveWithTransform === 1,
+        ),
+    );
+    if (followers) missing.push('world space particles of assigned notes and debris, which move with them');
     if (this.map.assigns.some(({ trail }) => (trail?.granularity ?? 0) > MAX_TRAIL_ROWS))
       missing.push(`saber trails with more than ${String(MAX_TRAIL_ROWS)} rows`);
     this.note(missing);
@@ -457,28 +496,13 @@ export class VivifyScene {
       reportedGpu.add(resources);
       reportUnsupported([...resources.problems]);
     }
-    let particles: VivifyParticles | null = null;
-    if (
-      hasVivifyParticles(
-        pack,
-        this.map.prefabs.map(({ asset }) => asset),
-      )
-    ) {
-      particles = await VivifyParticles.load(pack, renderer).catch((error: unknown) => {
-        console.warn('Vivify particle systems are off for this map:', error);
-        if (error instanceof VivifyDownloadError) this.onReport = undefined;
-        else this.noteFailure('Vivify particle systems are off', error);
-        return null;
-      });
-      if (this.gpu !== gpu) return;
-      this.particles = particles;
-    }
     const step = vivifyLoadSteps();
     const instances: Instance[] = [];
     // from here on, so that a stop of the loading releases their skins
     this.instances = instances;
     const cameraInstances: VivifyCameraInstance[] = [];
     const probeInstances: VivifyCameraInstance[] = [];
+    const videoInstances: VivifyCameraInstance[] = [];
     for (const [index, event] of this.map.prefabs.entries()) {
       const draws = resources.draws.get(event.asset) ?? [];
       const inputs = vivifyAnimatorInputs(this.map.animatorEvents, event, pack, this.settingProviders);
@@ -487,7 +511,8 @@ export class VivifyScene {
       const lit = pack.prefabs[event.asset]?.some(({ lights }) => (lights?.length ?? 0) > 0) === true;
       const hasCameras = hasVivifyCameras(pack.prefabs[event.asset]);
       const hasProbes = hasVivifyProbes(pack.prefabs[event.asset]);
-      if (draws.length > 0 || handle >= 0 || lit || hasCameras || hasProbes) {
+      const hasVideos = hasVivifyVideos(pack, pack.prefabs[event.asset]);
+      if (draws.length > 0 || handle >= 0 || lit || hasCameras || hasProbes || hasVideos) {
         const animation = new PrefabAnimation(pack, event, inputs, placeRoot);
         const instance = this.createInstance(
           animation,
@@ -506,6 +531,7 @@ export class VivifyScene {
         };
         if (hasCameras) cameraInstances.push(sampled);
         if (hasProbes) probeInstances.push(sampled);
+        if (hasVideos) videoInstances.push(sampled);
         instances.push(instance);
       }
       await step();
@@ -521,6 +547,12 @@ export class VivifyScene {
       }
     }
     this.textures = [...textures.values()];
+    // one instance of each, so that its shaders are made now and not at the first object
+    for (const asset of this.particleAssets) {
+      const slot = this.map.assigns.find((assign) => assign.asset === asset && assign.trail === undefined)?.slot;
+      const key = `${asset}#${String(slot)}#0`;
+      this.objectPools.set(key, { entries: [this.createAssigned(pack, asset, key, resources, properties)], used: 0 });
+    }
     particles?.prepare();
     if (cameraInstances.length > 0) {
       this.pictureParts = instances.flatMap((instance) =>
@@ -539,6 +571,7 @@ export class VivifyScene {
         (time) => (sampleVivifySetting(this.map.realtimeReflectionProbes, time, this.settingProviders)?.[0] ?? 0) > 0,
       );
     }
+    if (videoInstances.length > 0) this.videos = new VivifyVideos(pack, videoInstances);
     this.root.clear();
     for (const { root } of instances) this.root.add(root);
     this.buffer = gl.createBuffer();
@@ -756,6 +789,7 @@ export class VivifyScene {
     for (const { parts } of this.activeTrails) parts.forEach(hidePart);
     this.activeTrails.length = 0;
     for (const pool of this.trailPools.values()) pool.used = 0;
+    if (this.emitting.length > 0) this.particles?.invalidate();
     this.objectTime = time;
     this.objectCulling = culling;
     return this.ready && this.assignments !== null ? this.drawGameplay : undefined;
@@ -767,36 +801,75 @@ export class VivifyScene {
     if (assignments === null || gpu === null || loaded === null || properties === null) return false;
     const { assets, hide, since } = assignments.at(pose.slot, this.objectTime, pose.tracks);
     for (const { asset } of assets) {
-      let pool = this.objectPools.get(asset);
+      const emits = this.particleAssets.has(asset);
+      // 4 sequences of random particles by the object's seed, so that a seek gives the same ones
+      const variant = Math.imul(pose.seed ?? 0, 0x9e3779b9) >>> 30;
+      const key = emits ? `${asset}#${pose.slot}#${String(variant)}` : asset;
+      let pool = this.objectPools.get(key);
       if (pool === undefined) {
         pool = { entries: [], used: 0 };
-        this.objectPools.set(asset, pool);
+        this.objectPools.set(key, pool);
       }
       let assigned = pool.entries[pool.used++];
       if (assigned === undefined) {
-        const values = new VivifyObjectProperties();
-        const { resources } = gpu;
-        const animation = new PrefabAnimation(loaded.pack, { asset, time: 0, tracks: [] });
-        const instance = this.createInstance(
-          animation,
-          resources.draws.get(asset) ?? [],
-          resources,
-          -1,
-          properties,
-          null,
-          values,
-        );
-        assigned = { instance, properties: values, parent: new Matrix4(), start: 0 };
+        assigned = this.createAssigned(loaded.pack, asset, key, gpu.resources, properties);
         pool.entries.push(assigned);
-        this.root.add(instance.root);
       }
       assigned.instance.parent = vivifyObjectParent(assigned.parent, pose.matrix, pose.root);
       assigned.properties.update(pose);
       assigned.start = pose.start ?? since;
+      if (emits) this.followParticles(assigned, pose);
       this.activeObjects.push(assigned);
     }
     return hide;
   };
+
+  /** `seed`: for the random particles. */
+  private createAssigned(
+    pack: VivifyPack,
+    asset: string,
+    seed: string,
+    resources: VivifyGpu,
+    properties: VivifyPropertyValues,
+  ): AssignedInstance {
+    const values = new VivifyObjectProperties();
+    const event = { asset, time: 0, tracks: [] };
+    let handle = -1;
+    if (this.particleAssets.has(asset))
+      try {
+        handle = this.particles?.add({ ...event }, [], undefined, seed) ?? -1;
+      } catch (error) {
+        console.warn(`Vivify particles of ${asset} are off:`, error);
+      }
+    const animation = new PrefabAnimation(pack, event);
+    const instance = this.createInstance(
+      animation,
+      resources.draws.get(asset) ?? [],
+      resources,
+      handle,
+      properties,
+      null,
+      values,
+    );
+    if (handle >= 0) {
+      instance.root.visible = false;
+      this.emitting.push(instance);
+    }
+    this.root.add(instance.root);
+    return { instance, properties: values, parent: new Matrix4(), start: 0 };
+  }
+
+  private followParticles({ instance, start }: AssignedInstance, { past, root }: VivifyObjectPose) {
+    this.particles?.follow(
+      instance.particles,
+      start,
+      past &&
+        ((time) => {
+          const matrix = past(time);
+          return matrix && vivifyObjectParent(pastParent, matrix, root);
+        }),
+    );
+  }
 
   private readonly drawTrail: DrawVivifyGameplay['trail'] = (pose) => {
     if (!vivifyCullingAccepts(this.objectCulling, undefined)) return true;
@@ -824,6 +897,7 @@ export class VivifyScene {
         const geometry = new VivifyTrailGeometry(
           trail.granularity,
           draws.map((draw) => draw.geometry),
+          gpu.renderer,
         );
         const values = new VivifyObjectProperties();
         const parts = draws.map((draw): Part => {
@@ -833,7 +907,7 @@ export class VivifyScene {
           });
           const part = {
             draw,
-            mesh: new Mesh(geometry.geometry, draw.shader.material),
+            mesh: new Mesh(geometry.geometryFor(draw.geometry), draw.shader.material),
             offsets: new Uint32Array(draw.shader.blocks.length),
             animated: vivifyBlockProperties(draw.shader.blocks, resources.plans, [...values.sources, ...sources]),
             swap: undefined,
@@ -907,6 +981,8 @@ export class VivifyScene {
     if (view?.probe !== true) this.probes?.update(time);
     resources.outputLimit.value = view?.probe === true ? MAX_HALF_FLOAT : 1;
     this.properties?.update(time);
+    // not for a capture: it draws an earlier time, and the clip would seek back and forth
+    if (view === undefined && !capture) this.videos?.update(renderer, time, (i) => resources.renderTexture(i));
     if (this.cameras !== null) this.blits?.setExternalTextures(this.cameras.textures);
     const passes =
       view === undefined
@@ -1147,7 +1223,7 @@ export class VivifyScene {
   /** Simulates the particle systems; the visible parts ask for their geometry for this camera. */
   private updateParticles(camera: PerspectiveCamera, time: number) {
     if (this.particles === null) return;
-    const poses = this.instances
+    const poses = (this.emitting.length === 0 ? this.instances : [...this.instances, ...this.emitting])
       .filter(({ particles }) => particles >= 0)
       .map(({ particles, root, animation, worlds }) => ({
         instance: particles,
@@ -1222,7 +1298,7 @@ export class VivifyScene {
         !readsOwnTarget(part, view) &&
         this.isPartOn(instance, part, time);
       if (particle !== undefined) {
-        mesh.geometry = particle.geometry;
+        mesh.geometry = particle.geometryFor(draw.geometry);
         mesh.visible &&= particle.count > 0;
         if (mesh.visible) this.particles?.show(particle);
       }
@@ -1374,8 +1450,10 @@ export class VivifyScene {
     for (const { entries } of this.objectPools.values())
       for (const { instance } of entries) for (const skin of instance.skins) skinning?.release(skin);
     this.objectPools.clear();
+    this.particleAssets.clear();
+    this.emitting.length = 0;
     this.activeObjects.length = 0;
-    for (const { entries } of this.trailPools.values()) for (const { geometry } of entries) geometry.geometry.dispose();
+    for (const { entries } of this.trailPools.values()) for (const { geometry } of entries) geometry.dispose();
     this.trailPools.clear();
     this.activeTrails.length = 0;
     this.assignments = null;
@@ -1393,6 +1471,8 @@ export class VivifyScene {
     this.casters.length = 0;
     this.particles?.dispose();
     this.particles = null;
+    this.videos?.dispose();
+    this.videos = null;
     if (this.gpu === null) return;
     const { renderer, release } = this.gpu;
     this.gpu = null;

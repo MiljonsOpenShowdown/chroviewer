@@ -114,6 +114,7 @@ export class ReplayView {
   private readonly poseHead = new Object3D();
   private readonly replayLeftHand = new Object3D();
   private readonly replayRightHand = new Object3D();
+  private readonly pastHand = new Object3D();
   private readonly replayLeftOffset = new Object3D();
   private readonly replayRightOffset = new Object3D();
   private readonly replayLeftTip = new Object3D();
@@ -707,6 +708,17 @@ export class ReplayView {
         this.saberSettings.showSaberTrails && (!game || !visible) && this.vivifyTrailHidden[index] !== true;
   }
 
+  /** A hand's matrixWorld at an earlier song time, under the player track of now. */
+  private saberMatrixAt(index: 0 | 1, time: number) {
+    const sample = this.replay && sampleReplayFrames(this.replay.poses, time);
+    const parent = (index === 0 ? this.replayLeftHand : this.replayRightHand).parent;
+    if (!sample || parent === null) return undefined;
+    const part = index === 0 ? 'leftHand' : 'rightHand';
+    this.sampleTransform(this.pastHand, sample.from[part], sample.to[part], sample.amount);
+    this.pastHand.updateMatrix();
+    return this.pastHand.matrix.premultiply(parent.matrixWorld);
+  }
+
   private updateVivifySabers(draw: DrawVivifyGameplay | undefined) {
     for (const index of [0, 1] as const) {
       const hand = index === 0 ? this.replayLeftHand : this.replayRightHand;
@@ -717,6 +729,7 @@ export class ReplayView {
         draw?.object({
           slot: index === 0 ? 'leftSaber' : 'rightSaber',
           matrix: hand.matrixWorld,
+          past: (time) => this.saberMatrixAt(index, time),
           color: this.saberColors[index],
         }) === true;
       if (hidden !== this.vivifySaberHidden[index]) {

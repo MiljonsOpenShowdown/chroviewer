@@ -52,6 +52,9 @@ interface Collider {
   center: number[];
   size: number[];
   radius: number;
+  /** Of a capsule: its length with the caps, along the axis `direction`. */
+  height: number;
+  direction: number;
   mesh: { Data: { positions: Blob; triangles: Blob } } | { Builtin: number } | null;
   heightfield?: { resolution: number; spacing: number[]; heights: Blob } | null;
 }
@@ -82,6 +85,7 @@ interface Exports {
   curve: (instance: number, node: number, kind: number, values: number, length: number, flags: number) => void;
   poses: (instance: number) => number;
   set_active: (instance: number, active: number) => void;
+  set_start: (instance: number, start: number) => void;
   simulate: (time: number) => void;
   expand: (slot: number, camera: number) => void;
   slot_ptr: (slot: number, what: number) => number;
@@ -142,8 +146,6 @@ export const hasVivifyParticles = (pack: VivifyPack, assets: readonly string[]) 
 export function unsupportedVivifyParticles(nodes: readonly VivifyNode[], clips: readonly VivifyClip[]) {
   const found = new Set<string>();
   for (const node of nodes as readonly ParticleNode[]) {
-    for (const { class: kind, enabled, trigger } of node.colliders ?? [])
-      if (enabled && !trigger && kind === 136) found.add('capsule colliders');
     const field = node.force_field;
     if (field?.enabled) {
       const params = field.params as Record<string, unknown>;
@@ -315,6 +317,36 @@ function sampleProperty(
   return undefined;
 }
 
+/** PhysX has a capsule shape, bsr-particles has none: triangles stand in. `direction`: its axis, 0 x to 2 z. */
+function capsule(center: number[], radius: number, height: number, direction: number) {
+  const SIDES = 12;
+  const ARCS = 3;
+  const RINGS = 2 * ARCS + 2;
+  const r = Math.abs(radius);
+  const half = Math.max(Math.abs(height) / 2 - r, 0);
+  const positions: number[] = [];
+  const indices: number[] = [];
+  for (let ring = 0; ring < RINGS; ring++) {
+    // from the bottom pole to the top one, the equator twice
+    const top = ring > ARCS;
+    const angle = ((ring - Number(top)) / ARCS - 1) * (Math.PI / 2);
+    for (let side = 0; side < SIDES; side++) {
+      const around = (side / SIDES) * 2 * Math.PI;
+      const point = [0, 0, 0];
+      point[direction] = Math.sin(angle) * r + (top ? half : -half);
+      point[(direction + 1) % 3] = Math.cos(angle) * Math.cos(around) * r;
+      point[(direction + 2) % 3] = Math.cos(angle) * Math.sin(around) * r;
+      positions.push(...point.map((value, axis) => value + (center[axis] ?? 0)));
+      if (ring === RINGS - 1) continue;
+      const here = ring * SIDES + side;
+      const next = ring * SIDES + ((side + 1) % SIDES);
+      // wound outwards
+      indices.push(here, next, next + SIDES, here, next + SIDES, here + SIDES);
+    }
+  }
+  return { kind: 'tris', positions, indices };
+}
+
 const position = new Vector3();
 const rotation = new Quaternion();
 const scale = new Vector3();
@@ -357,6 +389,8 @@ interface ParticleInstance {
   systems: { node: number; trail: boolean; rate: number }[];
   slots: Map<string, VivifyParticleSlot>;
   cache: Map<number, Float32Array | null>;
+  /** A gameplay object's: `past` starts at 0, the start is that of the object that uses it now. */
+  follow?: { parent?: (time: number) => Matrix4 | undefined };
 }
 
 /** An instance's state of this frame. */
@@ -437,14 +471,20 @@ export class VivifyParticles {
   }
 
   /** The index of a new instance, or -1 for a prefab without particle systems, force fields and colliders. */
-  add(event: VivifyPrefabEvent, inputs: VivifyParamInput[] = [], placeRoot?: VivifyRootPlacement) {
+  add(
+    event: VivifyPrefabEvent,
+    inputs: VivifyParamInput[] = [],
+    placeRoot?: VivifyRootPlacement,
+    /** What the random seeds of systems with autoRandomSeed come from. */
+    seed = `${event.asset}#${String(this.instances.length)}`,
+  ) {
     const nodes = (this.pack.prefabs[event.asset] ?? []) as ParticleNode[];
     // the particles of every instance see the fields and colliders of all of them
     const takesPart = ({ particle, force_field: field, colliders = [] }: ParticleNode) =>
       particle != null || field?.enabled === true || colliders.some(({ enabled, trigger }) => enabled && !trigger);
     if (!nodes.some(takesPart)) return -1;
     const input = {
-      seed: `${event.asset}#${String(this.instances.length)}`,
+      seed,
       start: event.time,
       nodes: nodes.map((node) => ({
         name: node.name,
@@ -472,6 +512,26 @@ export class VivifyParticles {
     this.animate(handle, nodes, event, systems, inputs);
     this.time = Number.NaN;
     return handle;
+  }
+
+  /** Before `update`: the next one simulates even at the same time, for objects that come and go. */
+  invalidate() {
+    this.time = Number.NaN;
+  }
+
+  /**
+   * Gives an instance that was added at time 0 to a gameplay object with this spawn time. `parent`: the object's
+   * matrix at a past time in Unity's space; without one, what a system left behind moves with the object.
+   */
+  follow(handle: number, start: number, parent?: (time: number) => Matrix4 | undefined) {
+    const instance = this.instances[handle];
+    if (instance === undefined) return;
+    instance.follow = { parent };
+    // the past belongs to this frame's object; the module keeps what it has read for its own window
+    instance.cache.clear();
+    if (instance.event.time === start) return;
+    instance.event.time = start;
+    this.wasm.set_start(handle, start);
   }
 
   private animate(
@@ -533,11 +593,13 @@ export class VivifyParticles {
     }
   }
 
-  private collider({ class: kind, enabled, trigger, center, size, radius, mesh, heightfield }: Collider): object[] {
+  private collider(collider: Collider): object[] {
+    const { class: kind, enabled, trigger, center, size, radius, height, direction, mesh, heightfield } = collider;
     // a trigger never stops particles
     if (!enabled || trigger) return [];
     if (kind === 65) return [{ kind: 'box', center, size }];
     if (kind === 135) return [{ kind: 'sphere', center, radius }];
+    if (kind === 136) return [capsule(center, radius, height, direction)];
     if (kind === 154 && heightfield != null) {
       const { resolution, spacing, heights } = heightfield;
       return [{ kind: 'heights', resolution, spacing, heights: [...this.pack.floats(heights)] }];
@@ -614,6 +676,7 @@ export class VivifyParticles {
       this.time = Number.NaN;
     }
     slot.addInputs(template);
+    this.gpu.addStage(slot, template);
     return slot;
   }
 
@@ -625,15 +688,20 @@ export class VivifyParticles {
   private history(handle: number, node: number, time: number, out: number) {
     const instance = this.instances[handle];
     if (instance === undefined) return 0;
-    const { cache, past, emitters } = instance;
+    const { cache, past, emitters, follow, event } = instance;
     let poses = cache.get(time);
     if (poses === undefined) {
       if (cache.size >= HISTORY_CACHE) cache.clear();
       poses = null;
-      if (past.sample(time)) {
+      const parent = follow?.parent?.(time);
+      // a gameplay object without a known past has none
+      if ((follow === undefined || parent !== undefined) && past.sample(follow ? time - event.time : time)) {
         poses = new Float32Array(emitters.length * NODE_FLOATS);
-        for (const [i, emitter] of emitters.entries())
-          writePose(poses, i * NODE_FLOATS, past, emitter, worldOf(past, emitter), past.active[emitter] === 1);
+        for (const [i, emitter] of emitters.entries()) {
+          const world = worldOf(past, emitter);
+          if (parent !== undefined) world.premultiply(parent);
+          writePose(poses, i * NODE_FLOATS, past, emitter, world, past.active[emitter] === 1);
+        }
       }
       cache.set(time, poses);
     }

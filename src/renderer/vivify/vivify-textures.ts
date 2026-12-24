@@ -317,6 +317,12 @@ export class VivifyTextures {
     return source !== undefined && textureDim(source) === 'Cube' ? this.load(source, index) : null;
   }
 
+  /** A RenderTexture that a material shows; undefined before one does. */
+  renderTexture(index: number) {
+    const texture = this.bundled.get(index);
+    return texture == null ? undefined : vivifyRenderTexture(texture);
+  }
+
   private load(source: VivifyTexture, index: number) {
     let texture = this.bundled.get(index);
     if (texture === undefined) {

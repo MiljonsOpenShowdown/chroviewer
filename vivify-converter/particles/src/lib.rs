@@ -331,6 +331,12 @@ pub unsafe extern "C" fn curve(
     })
 }
 
+/// A gameplay object's instance counts from the spawn of the object that uses it.
+#[no_mangle]
+pub extern "C" fn set_start(instance: u32, start: f64) {
+    with(|state| state.instances[instance as usize].start = start)
+}
+
 /// The poses of an instance's nodes for the next `simulate`.
 #[no_mangle]
 pub extern "C" fn poses(instance: u32) -> *mut f32 {

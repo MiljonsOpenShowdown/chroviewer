@@ -7,9 +7,6 @@ pub(crate) const FIRST_INDEX: &str = "    let first = gout[0];\n    let base = b
 pub(crate) const ADJUSTED_INDICES: &str = "    let first = 0u;\n    let base = 0i;";
 
 pub fn vertex(vertex: &str, compute: &str, stage: GeometryProgram) -> Result<String, String> {
-    if stage.tess.is_some() {
-        return Err("tessellation stage is not drawn".into());
-    }
     let draw_storage = storage(stage.draw_binding, "read", "gout", "u32");
     let source = if stage.inline {
         let draw = replace(vertex, &draw_storage, "")?;
@@ -92,7 +89,19 @@ pub(crate) fn wrap_register_rows(source: &str, name: &str) -> Result<String, Str
     rewrite_indices(&source, name, |index| format!("{name}[{index}].words"))
 }
 
-fn rewrite_indices(
+/// The words of a mesh vertex that the stage reads.
+pub fn pulled(source: &str) -> Vec<u32> {
+    let mut words: Vec<u32> = source
+        .split("gvb[o + ")
+        .skip(1)
+        .filter_map(|tail| tail.split_once("u]")?.0.parse().ok())
+        .collect();
+    words.sort_unstable();
+    words.dedup();
+    words
+}
+
+pub(crate) fn rewrite_indices(
     source: &str,
     name: &str,
     rewrite: impl Fn(&str) -> String,

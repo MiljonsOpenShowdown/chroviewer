@@ -2,6 +2,15 @@
 import { BufferGeometry, GLBufferAttribute, Matrix4, Sphere, type WebGLRenderer } from 'three';
 
 import type { VivifyPack, VivifySkinnedRenderer } from './pack';
+import {
+  setVivifyPlaces,
+  VIVIFY_MESH_PLACES,
+  vivifyMeshInput,
+  vivifyRowWord,
+  vivifyStageInputs,
+  vivifyWordRows,
+  VivifyWords,
+} from './vivify-pulled-vertices';
 import { VivifyShapes } from './vivify-shapes';
 
 /** Floats per vertex of the pack: position, normal and tangent come first. */
@@ -98,6 +107,8 @@ export class VivifySkin {
   readonly feedback: WebGLTransformFeedback;
   readonly vertexArray: WebGLVertexArrayObject;
   private readonly shapes: { values: VivifyShapes; buffer: WebGLBuffer } | null = null;
+  /** The buffers again, each from the start of a row, for the shaders with a geometry stage. */
+  private words: VivifyWords | null = null;
   users = 0;
   private pose: object | undefined;
   private readonly buffers: WebGLBuffer[];
@@ -110,6 +121,7 @@ export class VivifySkin {
     private readonly skinned: VivifySkinnedRenderer,
     node: number,
     pack: Pick<VivifyPack, 'floats'>,
+    private readonly renderer: Pick<WebGLRenderer, 'getContext' | 'state'>,
   ) {
     this.root = skinned.root ?? node;
     this.vertexArray = mesh.vertexArray;
@@ -146,13 +158,51 @@ export class VivifySkin {
   geometry(shared: BufferGeometry) {
     const known = this.geometries.get(shared);
     if (known !== undefined) return known;
-    const geometry = new BufferGeometry();
+    const inputs = vivifyStageInputs.get(shared);
+    const geometry = inputs === undefined ? new BufferGeometry() : shared.clone();
     geometry.setIndex(shared.index);
     for (const [name, attribute] of Object.entries(shared.attributes))
       geometry.setAttribute(name, (this.attributes.get(name) as typeof attribute | undefined) ?? attribute);
     geometry.boundingSphere = new Sphere();
     this.geometries.set(shared, geometry);
+    if (inputs === undefined) return geometry;
+    if (this.words === null) {
+      this.words = new VivifyWords(this.renderer);
+      // the next update writes them
+      this.pose = undefined;
+      this.bones.fill(NaN);
+    }
+    const rows = this.rows();
+    if (!this.words.reserve(rows[MOVED.length] ?? 0)) geometry.setDrawRange(0, 0);
+    const places = setVivifyPlaces(
+      VIVIFY_MESH_PLACES.slice(),
+      (location) => {
+        const size = MOVED[location]?.[1];
+        if (size === undefined) return { ...vivifyMeshInput(location), mesh: true };
+        return { offset: vivifyRowWord(rows[location] ?? 0), stride: size, size };
+      },
+      () => undefined,
+    );
+    vivifyStageInputs.set(geometry, { ...inputs, vertex: this.words.texture, mesh: inputs.vertex, places });
     return geometry;
+  }
+
+  /** The first row of each buffer in the words, and the row after the last. */
+  private rows() {
+    const rows = [0];
+    for (const [, size] of MOVED) rows.push((rows.at(-1) ?? 0) + vivifyWordRows(this.mesh.vertexCount * size));
+    return rows;
+  }
+
+  /** After the feedback of a new pose. */
+  writeWords() {
+    const { words } = this;
+    if (words === null || words.texture.sourceTexture === null) return;
+    const rows = this.rows();
+    MOVED.forEach(([, size], i) => {
+      const buffer = this.buffers[i];
+      if (buffer !== undefined) words.write(buffer, this.mesh.vertexCount * size, rows[i]);
+    });
   }
 
   /**
@@ -201,6 +251,7 @@ export class VivifySkin {
       geometry.dispose();
     }
     this.geometries.clear();
+    this.words?.dispose();
     for (const buffer of this.buffers) this.gl.deleteBuffer(buffer);
     if (this.shapes !== null) {
       this.gl.deleteBuffer(this.shapes.buffer);
@@ -233,7 +284,7 @@ export class VivifySkinning {
     let skin = key === null ? undefined : this.shared.get(key);
     if (skin === undefined) {
       this.program ??= createProgram(this.gl);
-      skin = new VivifySkin(this.gl, this.mesh(skinned.mesh), skinned, node, this.pack);
+      skin = new VivifySkin(this.gl, this.mesh(skinned.mesh), skinned, node, this.pack, this.renderer);
       if (key !== null) this.shared.set(key, skin);
     }
     skin.users += 1;
@@ -279,6 +330,7 @@ export class VivifySkinning {
     gl.bindTransformFeedback(gl.TRANSFORM_FEEDBACK, null);
     gl.disable(gl.RASTERIZER_DISCARD);
     gl.bindVertexArray(previous);
+    for (const skin of queue) skin.writeWords();
     queue.length = 0;
   }
 

@@ -27,6 +27,7 @@ import { createVivifyFalloff, hasVivifyShadows } from './vivify-lights';
 import { VIVIFY_OBJECT_PROPERTIES } from './vivify-objects';
 import { hasVivifyProbes } from './vivify-probes';
 import type { VivifyPropertyValues } from './vivify-property-values';
+import { pulledVertexShader, VIVIFY_MESH_PLACES } from './vivify-pulled-vertices';
 import { CULL_FRONT, LAST_OPAQUE_QUEUE, vivifyRenderState } from './vivify-render-state';
 import { VivifyShaderGeometry, type VivifyGeometryUniforms } from './vivify-shader-geometry';
 import { VivifySkinning } from './vivify-skin';
@@ -282,7 +283,7 @@ export class VivifyGpu {
     this.namedTextures = new Set(namedTextures);
     this.readsDepth = pack.programs.some(readsDepthTexture);
     this.textures = new VivifyTextures(pack, renderer);
-    this.shaderGeometry = new VivifyShaderGeometry(pack, renderer);
+    this.shaderGeometry = new VivifyShaderGeometry(pack, renderer, this.problems);
     this.skinning = new VivifySkinning(renderer, pack);
     this.animated = new Set([
       ...animatedNames(pack),
@@ -379,6 +380,10 @@ export class VivifyGpu {
     return this.textures.cubemap(texture) ?? undefined;
   }
 
+  renderTexture(index: number) {
+    return this.textures.renderTexture(index);
+  }
+
   private collect(asset: string) {
     const nodes = this.pack.prefabs[asset] ?? [];
     const swaps = swappedMaterials(this.pack, nodes);
@@ -406,7 +411,7 @@ export class VivifyGpu {
             for (const { pass, index, pixelLight, shadowKinds, caster } of this.passes(entry, receivesShadows)) {
               if (castShadows === SHADOWS_ONLY && !caster) continue;
               for (const { program, keywords } of this.keywordPrograms(entry, pass, receivesShadows)) {
-                const shader = this.shader(material, index, { ...pass, program }, entry.queue);
+                const shader = this.shader(material, index, { ...pass, program }, entry.queue, skinned !== null);
                 if (shader === null) continue;
                 const inputs = this.pack.programs[program]?.reflection.inputs ?? [];
                 this.meshInputs.set(mesh, [...(this.meshInputs.get(mesh) ?? []), ...inputs]);
@@ -450,7 +455,7 @@ export class VivifyGpu {
           if (entry === undefined) continue;
           for (const { pass, index, pixelLight, caster } of this.passes(entry)) {
             for (const { program, keywords } of this.keywordPrograms(entry, pass)) {
-              const shader = this.shader(material, index, { ...pass, program }, entry.queue);
+              const shader = this.shader(material, index, { ...pass, program }, entry.queue, true);
               if (shader === null) continue;
               const inputs = this.pack.programs[program]?.reflection.inputs ?? [];
               if (inputs.some(({ kind }) => kind === 'i' || kind === 'u')) {
@@ -490,7 +495,7 @@ export class VivifyGpu {
       const draws: PendingDraw[] = [];
       for (const { pass, index, pixelLight, caster } of this.passes(entry)) {
         for (const { program, keywords } of this.keywordPrograms(entry, pass)) {
-          const shader = this.shader(material, index, { ...pass, program }, entry.queue);
+          const shader = this.shader(material, index, { ...pass, program }, entry.queue, true);
           if (shader === null) continue;
           const inputs = this.pack.programs[program]?.reflection.inputs ?? [];
           if (inputs.some(({ kind }) => kind === 'i' || kind === 'u')) {
@@ -586,11 +591,13 @@ export class VivifyGpu {
     this.blitQuad = createVivifyGeometries(blitMesh(), inputs)[0] ?? this.blitQuad;
   }
 
-  private shader(material: number, passIndex: number, pass: VivifyPass, queue: number) {
-    const key = `${String(material)}/${String(passIndex)}/${String(pass.program)}`;
+  /** `moving`: the vertices are not those of a mesh, which only matters to a geometry stage. */
+  private shader(material: number, passIndex: number, pass: VivifyPass, queue: number, moving = false) {
+    const pulled = moving && this.pack.programs[pass.program]?.reflection.geometry != null;
+    const key = `${String(material)}/${String(passIndex)}/${String(pass.program)}${pulled ? '/pulled' : ''}`;
     let shader = this.shaders.get(key);
     if (shader === undefined) {
-      shader = this.createShader(material, pass, queue, this.written.textures);
+      shader = this.createShader(material, pass, queue, this.written.textures, false, pulled);
       if (shader !== null) {
         shader.grabBefore = this.pack.materials[material]?.grabs
           ?.filter(({ before }) => before === passIndex)
@@ -607,6 +614,7 @@ export class VivifyGpu {
     queue: number,
     writes: VivifyBlitMaterial['textures'] = [],
     isBlit = false,
+    pulled = false,
   ): VivifyShader | null {
     const glsl = this.pack.glsl[program];
     const entry = this.pack.programs[program];
@@ -627,6 +635,7 @@ export class VivifyGpu {
     const limited = !isBlit && this.hasProbes;
     if (clamp !== undefined) uniforms._VivifyClampOutput = clamp;
     if (limited) uniforms._VivifyOutputLimit = this.outputLimit;
+    let vertexShader = glsl.vertex;
     const textures: VivifyShader['textures'] = [];
     let readsDepth = false;
     let shadowCube: VivifyShader['shadowCube'];
@@ -637,6 +646,16 @@ export class VivifyGpu {
         const uniform = { value: null };
         geometryUniforms[input] = uniform;
         uniforms[name] = uniform;
+        if (pulled && input === 'vertex') {
+          const source = pulledVertexShader(vertexShader, name);
+          if (source === undefined) {
+            this.problems.add(`${shader}: geometry stage without a known way to read the vertices`);
+            return null;
+          }
+          vertexShader = source;
+          uniforms.vivifyMesh = geometryUniforms.mesh = { value: null };
+          uniforms.vivifyPlaces = geometryUniforms.places = { value: VIVIFY_MESH_PLACES };
+        }
         continue;
       }
       const slot = reflection.textures.find((candidate) => candidate.texture_binding === texture);
@@ -713,7 +732,7 @@ export class VivifyGpu {
     const raw = new RawShaderMaterial({
       name: shader,
       glslVersion: GLSL3,
-      vertexShader: invariant + withoutVersion(glsl.vertex),
+      vertexShader: invariant + withoutVersion(vertexShader),
       fragmentShader: clampOutput(
         withoutVersion(glsl.fragment),
         isBlit ? '_VivifyClampOutput' : limited ? '_VivifyOutputLimit' : undefined,
@@ -730,7 +749,7 @@ export class VivifyGpu {
     }
     return {
       material: raw,
-      geometry: geometry ?? undefined,
+      geometry: geometry === null ? undefined : { ...geometry, tessellation: glsl.tessellation, pulled: glsl.pulled },
       blocks,
       cullFront: state.cull === CULL_FRONT,
       colorMask: partial ? [(mask & 8) !== 0, (mask & 4) !== 0, (mask & 2) !== 0, (mask & 1) !== 0] : null,
@@ -786,8 +805,11 @@ export class VivifyGpu {
     trail: boolean,
   ) {
     try {
-      if (draw.skinned !== null || draw.particle !== undefined || trail)
-        throw new Error('geometry stage on a skinned mesh, particle system or trail');
+      if (
+        (draw.particle !== undefined || trail) &&
+        (program.tessellation !== undefined || program.primitive_vertices !== 3)
+      )
+        throw new Error('tessellation, or a geometry stage without triangles, on a particle system or trail');
       return this.shaderGeometry.create(mesh, submesh, program);
     } catch (error) {
       this.problems.add(`${draw.shader.material.name}: ${error instanceof Error ? error.message : String(error)}`);

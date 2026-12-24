@@ -76,6 +76,7 @@ test('world-space particles use the track parent at birth, during playback and s
     controllers: [],
     clips: [],
     avatars: [],
+    videos: [],
     log: [],
     bytes: () => new Uint8Array(),
     floats: () => new Float32Array(),

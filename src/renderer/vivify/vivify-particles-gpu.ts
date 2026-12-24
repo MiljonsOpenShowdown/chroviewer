@@ -12,6 +12,14 @@ import {
   type WebGLRenderer,
 } from 'three';
 
+import {
+  setVivifyPlaces,
+  type VivifyPulledInput,
+  VivifyPulledTriangles,
+  vivifyStageInputs,
+  vivifyWordLocation,
+} from './vivify-pulled-vertices';
+
 // the shader inputs of the pack's layout, as `_p2vs_location` numbers; TEXCOORD0 to 7 follow the colour
 const POSITION = 0;
 const NORMAL = 1;
@@ -52,6 +60,8 @@ interface Layout {
   index: GLBufferAttribute;
   /** Null for trails. */
   program: Program | null;
+  /** By location: the inputs in the vertices. */
+  places: Map<number, VivifyPulledInput>;
 }
 
 /** What the module gives for a slot, see `Slot` in expand.rs. Views of its memory. */
@@ -79,6 +89,8 @@ export class VivifyParticleSlot {
   indexed = new Uint32Array();
   /** The attribute names of the shaders by location. */
   readonly inputs = new Map<number, string>();
+  /** The same triangles for the shaders with a geometry stage. */
+  stage: VivifyPulledTriangles | null = null;
 
   constructor(
     gl: WebGL2RenderingContext,
@@ -100,6 +112,11 @@ export class VivifyParticleSlot {
       // the particle vertices are floats; an integer attribute is that of another user of the template
       if (!(attribute.array instanceof Int32Array) && !Number.isNaN(location)) this.inputs.set(location, name);
     }
+  }
+
+  /** The geometry for a shader that `template` is for. */
+  geometryFor(template: BufferGeometry) {
+    return this.stage?.geometry(template) ?? this.geometry;
   }
 }
 
@@ -159,6 +176,21 @@ export class VivifyParticleGpu {
     }
   }
 
+  /** Adds the inputs of a shader with a geometry stage, given as the geometry of a mesh for it. */
+  addStage(slot: VivifyParticleSlot, template: BufferGeometry) {
+    const inputs = vivifyStageInputs.get(template);
+    if (inputs === undefined) return;
+    for (const word of inputs.words) {
+      const location = vivifyWordLocation(word);
+      slot.inputs.set(location, `_p2vs_location${String(location)}`);
+    }
+    if (slot.stage === null) {
+      slot.stage = new VivifyPulledTriangles(this.renderer);
+      slot.indexed = new Uint32Array();
+    }
+    slot.stage.geometry(template);
+  }
+
   /** Makes what the slot needs before its first draw. */
   prepare(slot: VivifyParticleSlot) {
     slot.layout ??= this.createLayout(slot);
@@ -185,6 +217,7 @@ export class VivifyParticleGpu {
     for (const slot of released) {
       slot.vertexBytes = 0;
       slot.indexed = new Uint32Array();
+      slot.stage?.release();
       gl.bindBuffer(gl.ARRAY_BUFFER, slot.vertices);
       gl.bufferData(gl.ARRAY_BUFFER, 0, gl.DYNAMIC_COPY);
       gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, slot.indices);
@@ -192,10 +225,11 @@ export class VivifyParticleGpu {
     }
     released.length = 0;
 
-    const draws = queue.map((slot) => ({ slot, layout: this.prepare(slot), ...read(slot) }));
+    const draws = queue.map((slot) => ({ slot, layout: this.prepare(slot), bytes: 0, ...read(slot) }));
     queue.length = 0;
     let recordBytes = 0;
-    for (const { slot, layout, floats, counts, order } of draws) {
+    for (const draw of draws) {
+      const { slot, layout, floats, counts, order } = draw;
       this.writeIndices(slot, order);
       const { shapes, geometry } = slot;
       const single = shapes.length === 1 ? shapes[0] : undefined;
@@ -206,6 +240,7 @@ export class VivifyParticleGpu {
       layout.index.count = sum(({ indices }) => indices.length);
       geometry.setDrawRange(0, layout.index.count);
       const bytes = sum(({ vertexCount }) => vertexCount) * layout.stride * 4;
+      draw.bytes = bytes;
       gl.bindBuffer(gl.ARRAY_BUFFER, slot.vertices);
       if (bytes > slot.vertexBytes) {
         slot.vertexBytes = Math.max(bytes, Math.ceil(slot.vertexBytes * 1.5));
@@ -232,6 +267,15 @@ export class VivifyParticleGpu {
       gl.bindBufferBase(gl.TRANSFORM_FEEDBACK_BUFFER, 0, null);
       gl.bindTransformFeedback(gl.TRANSFORM_FEEDBACK, null);
       gl.disable(gl.RASTERIZER_DISCARD);
+    }
+    for (const { slot, layout, bytes } of draws) {
+      if (slot.stage === null) continue;
+      setVivifyPlaces(
+        slot.stage.places,
+        (location) => layout.places.get(location),
+        (location) => (location === NORMAL ? this.back.array : location === TANGENT ? this.right.array : undefined),
+      );
+      slot.stage.setVertices(slot.vertices, bytes / 4, Math.floor(layout.index.count / 3));
     }
     gl.bindVertexArray(previous);
   }
@@ -311,6 +355,7 @@ export class VivifyParticleGpu {
     const { gl } = this;
     gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, slot.indices);
     gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, out, gl.DYNAMIC_DRAW, 0, total);
+    slot.stage?.setIndices(out, total);
   }
 
   private createLayout(slot: VivifyParticleSlot): Layout {
@@ -344,6 +389,7 @@ export class VivifyParticleGpu {
     ]);
     let offset = 0;
     const attributes = new Map<number, InterleavedBufferAttribute>();
+    const places = new Map<number, VivifyPulledInput>();
     for (const { location, size } of outputs) {
       attributes.set(
         location,
@@ -351,6 +397,7 @@ export class VivifyParticleGpu {
           ? new InterleavedBufferAttribute(bytes, 4, offset * 4, true)
           : new InterleavedBufferAttribute(floats, size, offset),
       );
+      places.set(location, { offset, stride, size, packed: location === COLOR });
       offset += size;
     }
     for (const [location, name] of inputs)
@@ -363,7 +410,7 @@ export class VivifyParticleGpu {
           outputs.map(({ location }) => location),
           streams,
         );
-    return { stride, index, program };
+    return { stride, index, program, places };
   }
 
   private program(outputs: number[], streams: readonly number[]) {
@@ -387,8 +434,9 @@ export class VivifyParticleGpu {
 
   dispose(slots: readonly VivifyParticleSlot[]) {
     const { gl } = this;
-    for (const { geometry, vertices, indices } of slots) {
+    for (const { geometry, stage, vertices, indices } of slots) {
       geometry.dispose();
+      stage?.dispose();
       gl.deleteBuffer(vertices);
       gl.deleteBuffer(indices);
     }

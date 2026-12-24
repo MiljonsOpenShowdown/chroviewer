@@ -82,8 +82,11 @@ const NAMES = new Map([
 export function unsupportedVivifyComponents(nodes: readonly VivifyNode[]) {
   const counts = new Map<string, number>();
   const add = (name: string) => counts.set(name, (counts.get(name) ?? 0) + 1);
+  // only a camera with a FlareLayer (124) draws lens flares, and the game's cameras have none
+  const flares = nodes.some(({ other }) => other?.includes(124));
   for (const { other, graphic, lod } of nodes) {
-    for (const id of other ?? []) if (!SILENT.has(id)) add(NAMES.get(id) ?? `Unity component ${String(id)}`);
+    for (const id of other ?? [])
+      if (!SILENT.has(id) && (id !== 123 || flares)) add(NAMES.get(id) ?? `Unity component ${String(id)}`);
     if (graphic !== undefined) add(`UI ${graphic}`);
     if (lod?.fades === true) add('LOD cross-fades');
   }

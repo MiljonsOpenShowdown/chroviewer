@@ -14,6 +14,21 @@ interface VivifyGlslProgram {
   fragment: string;
   blocks: { name: string; binding: number; stage: 'vertex' | 'fragment' }[];
   textures: { name: string; texture: number; sampler: number | null }[];
+  tessellation?: VivifyTessellation;
+  /** The words of a mesh vertex that a geometry stage reads. */
+  pulled?: number[];
+}
+
+/** An instance of the draw is a patch. */
+export interface VivifyTessellation {
+  /** D3D11's partitioning: 1 integer, 2 power of two, 3 fractional odd, 4 fractional even. */
+  mode: number;
+  /** The most segments per edge that the shader asks for. */
+  segments: number;
+  /** Vertices per triangle of a patch. */
+  vertices: number;
+  /** Whether these are a triangle strip. */
+  strip: boolean;
 }
 
 type VivifyWebGlProgram = VivifyGlslProgram | { error: string };
@@ -32,6 +47,8 @@ export interface VivifyGeometryProgram {
   vertices_per_triangle: number;
   vertex_binding: number;
   index_binding: number;
+  tessellation?: VivifyTessellation;
+  pulled?: number[];
 }
 
 export interface VivifyProgram {
@@ -368,6 +385,19 @@ export interface VivifyAvatar {
   twist?: { arm: number; forearm: number; upper_leg: number; leg: number };
 }
 
+/** A VideoClip: the encoded file as the bundle stores it. */
+interface VivifyVideoClip {
+  name: string;
+  data: VivifyBlob;
+  /** The file's extension, lower case */
+  container: string;
+  width: number;
+  height: number;
+  frame_rate: number;
+  frame_count: number;
+  srgb: boolean;
+}
+
 /** What our converter adds to the pack, by the pack's indices. */
 interface VivifyComponents {
   log: string[];
@@ -416,6 +446,7 @@ export interface VivifyPack {
   controllers: VivifyController[];
   clips: VivifyClip[];
   avatars: VivifyAvatar[];
+  videos: VivifyVideoClip[];
   log: string[];
   /** Views into the converter's buffer, no copies. */
   bytes: (blob: VivifyBlob) => Uint8Array<ArrayBuffer>;
@@ -532,7 +563,11 @@ export function readVivifyPack(buffer: ArrayBuffer, pointShadows = ''): VivifyPa
   if (version !== VERSION)
     throw new Error(`Vivify pack version ${String(version)}, the viewer reads ${String(VERSION)}`);
   const headLength = view.getUint32(packAt + 12, true);
-  const head = json(packAt + 16, headLength) as { sections: Record<string, VivifyBlob>; log: string[] };
+  const head = json(packAt + 16, headLength) as {
+    sections: Record<string, VivifyBlob>;
+    log: string[];
+    videos?: VivifyVideoClip[];
+  };
   const dataAt = packAt + align(16 + headLength);
   const section = <T>(name: string, empty: T): T => {
     const blob = head.sections[name];
@@ -588,6 +623,7 @@ export function readVivifyPack(buffer: ArrayBuffer, pointShadows = ''): VivifyPa
     controllers: animation.controllers,
     clips: animation.clips,
     avatars: animation.avatars,
+    videos: head.videos ?? [],
     log,
     bytes: ({ offset, len }) => new Uint8Array(buffer, dataAt + offset, len),
     // the writer aligns float blobs to 4 bytes

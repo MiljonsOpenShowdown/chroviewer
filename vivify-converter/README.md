@@ -51,5 +51,5 @@ The programs expect the values the BeatLeader-Replayer engine gives them (`crate
 
 ## Limits
 
-- Programs with a geometry or tessellation stage have no WebGL2 program
+- Geometry and tessellation stages run in the vertex shader: `src/geometry.rs` (one draw vertex per possible output corner) and `src/tessellation.rs` (one instance per patch, triangle domain only). The viewer limits the segments per edge
 - GLSL ES 3.00 cannot ask for the number of mip levels. The converter computes the full chain from the texture size, which is too high for a texture with fewer levels. The known shaders (Poiyomi's reflection probe size check) read only width and height of the same call

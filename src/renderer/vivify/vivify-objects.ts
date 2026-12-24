@@ -1,9 +1,10 @@
 // Ported from BeatLeader-Replayer (GPL-3.0-or-later), crates/bsr-engine/src/{vivify/skins/objects.rs,objects/ext_input.rs}, changed for WebGL2/three.js
-import { BufferAttribute, BufferGeometry, Color, DynamicDrawUsage, Matrix4, Vector3 } from 'three';
+import { BufferAttribute, BufferGeometry, Color, DynamicDrawUsage, Matrix4, Vector3, type WebGLRenderer } from 'three';
 
 import type { Rgb } from '../../core/colors';
 import type { VivifyObjectSlot, VivifyTrail } from '../../core/vivify-assign';
 import { buildSaberTrail, saberTrailIndices, type TrailRequest } from '../game-objects/saber-trail';
+import { setVivifyPlaces, VivifyPulledTriangles, vivifyStageInputs } from './vivify-pulled-vertices';
 import type { VivifyPropertySource } from './vivify-uniforms';
 
 export interface VivifyObjectPose {
@@ -14,6 +15,8 @@ export interface VivifyObjectPose {
   matrix: Matrix4;
   /** Song seconds at spawn or cut. Sabers use the assignment time. */
   start?: number;
+  /** `matrix` at an earlier song time, for particles that stay behind; undefined where it is not known. */
+  past?: (time: number) => Matrix4 | undefined;
   color: Rgb;
   dissolve?: number;
   seed?: number;
@@ -93,6 +96,14 @@ function random(seed: number) {
 const trailVertex = new Vector3();
 const trailColor = new Color();
 
+/** Floats per vertex for a geometry stage, and its inputs by location. */
+const STAGE_STRIDE = 9;
+const STAGE_INPUTS = new Map([
+  [0, { offset: 0, stride: STAGE_STRIDE, size: 3 }],
+  [4, { offset: 3, stride: STAGE_STRIDE, size: 2 }],
+  [3, { offset: 5, stride: STAGE_STRIDE, size: 4 }],
+]);
+
 /** The followed trail in Unity world space, laid out for the attributes of its map shader. */
 export class VivifyTrailGeometry {
   readonly geometry = new BufferGeometry();
@@ -102,8 +113,14 @@ export class VivifyTrailGeometry {
   private readonly position: BufferAttribute | undefined;
   private readonly uv: BufferAttribute | undefined;
   private readonly color: BufferAttribute | undefined;
+  /** The same for the shaders with a geometry stage: position, uv and colour per vertex. */
+  private readonly stage: { triangles: VivifyPulledTriangles; vertices: Float32Array; count: number } | undefined;
 
-  constructor(rows: number, templates: Iterable<BufferGeometry>) {
+  constructor(
+    rows: number,
+    templates: readonly BufferGeometry[],
+    renderer?: Pick<WebGLRenderer, 'getContext' | 'state'>,
+  ) {
     const vertices = rows * 3;
     this.positions = new Float32Array(vertices * 3);
     this.uvs = new Float32Array(vertices * 2);
@@ -125,7 +142,27 @@ export class VivifyTrailGeometry {
     this.position = this.geometry.getAttribute('_p2vs_location0') as BufferAttribute | undefined;
     this.color = this.geometry.getAttribute('_p2vs_location3') as BufferAttribute | undefined;
     this.uv = this.geometry.getAttribute('_p2vs_location4') as BufferAttribute | undefined;
-    this.geometry.setIndex(saberTrailIndices(rows));
+    const indices = saberTrailIndices(rows);
+    this.geometry.setIndex(indices);
+    if (renderer === undefined || !templates.some((template) => vivifyStageInputs.has(template))) return;
+    const triangles = new VivifyPulledTriangles(renderer);
+    triangles.setIndices(Uint32Array.from(indices), indices.length);
+    setVivifyPlaces(
+      triangles.places,
+      (location) => STAGE_INPUTS.get(location),
+      (location) => (location === 2 ? [1, 0, 0, 1] : undefined),
+    );
+    this.stage = { triangles, vertices: new Float32Array(vertices * STAGE_STRIDE), count: indices.length / 3 };
+  }
+
+  /** The geometry for a shader that `template` is for. */
+  geometryFor(template: BufferGeometry) {
+    return this.stage?.triangles.geometry(template) ?? this.geometry;
+  }
+
+  dispose() {
+    this.geometry.dispose();
+    this.stage?.triangles.dispose();
   }
 
   update(time: number, { bottom, top, duration, samplingFrequency }: VivifyTrail, pose: VivifyTrailPose) {
@@ -159,6 +196,20 @@ export class VivifyTrailGeometry {
         this.colors[vertex * 4 + 3] ?? 0,
       );
       this.uv?.setXY(vertex, this.uvs[vertex * 2] ?? 0, this.uvs[vertex * 2 + 1] ?? 0);
+      this.stage?.vertices.set(
+        [
+          trailVertex.x,
+          trailVertex.y,
+          -trailVertex.z,
+          ...this.uvs.subarray(vertex * 2, vertex * 2 + 2),
+          ...this.colors.subarray(vertex * 4, vertex * 4 + 4),
+        ],
+        vertex * STAGE_STRIDE,
+      );
+    }
+    if (this.stage !== undefined) {
+      const { triangles, vertices, count } = this.stage;
+      triangles.setVertices(new Uint32Array(vertices.buffer), vertices.length, count);
     }
     for (const attribute of [this.position, this.uv, this.color])
       if (attribute !== undefined) attribute.needsUpdate = true;
