@@ -399,8 +399,9 @@ function segment(points: readonly (DynamicPoint & { time: number; easing?: strin
   if (first === undefined || last === undefined) return undefined;
   const firstTime = first.time;
   const lastTime = last.time;
-  if (time <= firstTime) return { left: 0, right: 0, amount: 0 };
+  // the end goes first, as in the mod: points that are all at one time end at the last of them
   if (time >= lastTime) return { left: points.length - 1, right: points.length - 1, amount: 0 };
+  if (time <= firstTime) return { left: 0, right: 0, amount: 0 };
   let low = 1;
   let high = points.length;
   while (low < high) {
