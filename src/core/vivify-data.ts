@@ -85,6 +85,17 @@ export type VivifyAmbientSettings = Partial<Record<'mode' | 'sky' | 'equator' | 
 /** RenderSettings.fogColor, fogDensity, fogStartDistance and fogEndDistance, each in time order. */
 export type VivifyFogSettings = Partial<Record<'color' | 'density' | 'start' | 'end', VivifySetting[]>>;
 
+/** By the name of the QualitySettings value, each in time order. */
+export type VivifyShadowSettings = Record<
+  | 'shadows'
+  | 'shadowResolution'
+  | 'shadowCascades'
+  | 'shadowDistance'
+  | 'shadowNearPlaneOffset'
+  | 'shadowCascade2Split',
+  VivifySetting[]
+>;
+
 /** bsr_vivify::pack::Request */
 interface VivifyRequest {
   prefabs: string[];
@@ -125,6 +136,7 @@ export interface VivifyMap {
   pixelLightCount: VivifySetting[];
   /** Realtime reflection probes are on above 0. */
   realtimeReflectionProbes: VivifySetting[];
+  shadows: VivifyShadowSettings;
   /** Rendering settings that are not applied. */
   unsupportedSettings: string[];
   /** Events that are not applied. */
@@ -267,7 +279,19 @@ function parseVivifyEvents(
   const keywords = new Map<string, [string, string]>();
   const pixelLightCount: VivifySetting[] = [];
   const realtimeReflectionProbes: VivifySetting[] = [];
-  const qualitySettings: Partial<Record<string, VivifySetting[]>> = { pixelLightCount, realtimeReflectionProbes };
+  const shadows: VivifyShadowSettings = {
+    shadows: [],
+    shadowResolution: [],
+    shadowCascades: [],
+    shadowDistance: [],
+    shadowNearPlaneOffset: [],
+    shadowCascade2Split: [],
+  };
+  const qualitySettings: Partial<Record<string, VivifySetting[]>> = {
+    pixelLightCount,
+    realtimeReflectionProbes,
+    ...shadows,
+  };
   const ambient: VivifyAmbientSettings = {};
   const fog: VivifyFogSettings = {};
   const unsupportedSettings = new Set<string>();
@@ -313,6 +337,8 @@ function parseVivifyEvents(
         );
         // the game has it off
         if (category === 'renderSettings' && key === 'fog' && (value === 0 || value === false)) continue;
+        // Stable Fit, the only one here
+        if (category === 'qualitySettings' && key === 'shadowProjection' && value === 1) continue;
         if ((name === undefined && fogName === undefined && quality === undefined) || points.length === 0) {
           unsupportedSettings.add(`${category}.${key}`);
           continue;
@@ -524,6 +550,7 @@ function parseVivifyEvents(
     keywords: [...keywords].sort(([left], [right]) => (left < right ? -1 : 1)).map(([, pair]) => pair),
     pixelLightCount,
     realtimeReflectionProbes,
+    shadows,
     ambient,
     fog,
     unsupportedSettings: [...unsupportedSettings].sort(),
@@ -568,6 +595,7 @@ export function createVivifyMap(
     fog: events.fog,
     pixelLightCount: events.pixelLightCount,
     realtimeReflectionProbes: events.realtimeReflectionProbes,
+    shadows: events.shadows,
     unsupportedSettings: events.unsupportedSettings,
     unsupportedEvents: events.unsupportedEvents,
     namedTextures: events.namedTextures,

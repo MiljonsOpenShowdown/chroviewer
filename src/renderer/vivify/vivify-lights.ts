@@ -47,6 +47,8 @@ interface ActiveLight {
   mask: number;
   importance: number;
   spot?: { box: Box3; planes: Vector3[] };
+  light: VivifyLight;
+  world: Matrix4;
 }
 
 const transformedBounds = new Box3();
@@ -187,6 +189,8 @@ export class VivifyLighting {
             importance,
             color: [gammaToLinear(r * intensity), gammaToLinear(g * intensity), gammaToLinear(b * intensity), 1],
             spot: kind === 0 ? spotBounds(world, position, forward, range, angle) : undefined,
+            light,
+            world,
           };
           this.active.push(entry);
           if (kind === 1 && mode !== 2 && (this.main === undefined || importance > this.main.importance))
@@ -197,6 +201,11 @@ export class VivifyLighting {
     this.active.sort((a, b) => this.group(a) - this.group(b));
     this.pixels.length = 0;
     this.reset(values);
+  }
+
+  /** The brightest directional light, the only one whose shadows are drawn. */
+  get mainLight(): { light: VivifyLight; world: Matrix4 } | undefined {
+    return this.main;
   }
 
   private group(light: ActiveLight) {
@@ -383,6 +392,10 @@ export const hasVivifyPixelLights = (nodes: readonly VivifyNode[], automatic: bo
     lights?.some((light) => (light.kind === 1 || light.kind === 2) && canBePixel(light, automatic)),
   );
 
+/** Whether a light can have a shadow map. */
+export const hasVivifyShadows = (nodes: readonly VivifyNode[]) =>
+  nodes.some(({ lights }) => lights?.some(({ kind, shadows }) => kind === 1 && shadows !== 0));
+
 /** What the lights of a map's prefabs ask for that is not drawn. */
 export function unsupportedVivifyLights(nodes: readonly VivifyNode[], automatic: boolean) {
   const lights = nodes.flatMap((node) => node.lights ?? []);
@@ -393,7 +406,10 @@ export function unsupportedVivifyLights(nodes: readonly VivifyNode[], automatic:
       'per-pixel spot lights',
       lights.filter((light) => light.kind === 0 && canBePixel(light, automatic)).length,
     ),
-    ...count('light shadows', lights.filter(({ shadows }) => shadows !== 0).length),
+    ...count(
+      'shadows of point and spot lights',
+      lights.filter(({ kind, shadows }) => (kind === 0 || kind === 2) && shadows !== 0).length,
+    ),
     ...count('light halos', lights.filter(({ draw_halo }) => draw_halo).length),
   ];
 }

@@ -143,6 +143,7 @@ interface VivifyRenderer {
   skinned: VivifySkinnedRenderer | null;
   /** ShadowCastingMode: 0 Off, 1 On, 2 TwoSided, 3 ShadowsOnly */
   cast_shadows: number;
+  receive_shadows: boolean;
 }
 
 /** A Light as serialized: the colour in gamma space, the intensity its multiplier. */
@@ -156,8 +157,13 @@ export interface VivifyLight {
   spot_angle: number;
   /** LightRenderMode: 0 auto, 1 per pixel, 2 per vertex */
   render_mode: number;
-  /** LightShadows: 0 none */
+  /** LightShadows: 0 none, 1 hard, 2 soft */
   shadows: number;
+  shadow_strength: number;
+  shadow_bias: number;
+  shadow_normal_bias: number;
+  /** -1: from the quality settings */
+  shadow_custom_resolution: number;
   culling_mask: number;
   draw_halo: boolean;
 }

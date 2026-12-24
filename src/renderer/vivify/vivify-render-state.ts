@@ -101,7 +101,7 @@ const CULL_OFF = 0;
 export const CULL_FRONT = 1;
 
 /** Unity draws the queues above this one back to front. */
-const LAST_OPAQUE_QUEUE = 2500;
+export const LAST_OPAQUE_QUEUE = 2500;
 
 export function vivifyRenderState(
   { blend, zwrite, ztest, cull, offset, stencil }: VivifyPass['state'],

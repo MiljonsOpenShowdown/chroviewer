@@ -220,7 +220,7 @@ export class VivifyProbes {
     position.setFromMatrixPosition(instance.worlds[node] ?? new Matrix4());
     const { culling_mask, near, far } = settings;
     const [r, g, b] = settings.background;
-    // three.js multiplies the clear colour by its alpha, which no material reads from a probe
+    // three.js multiplies the clear colour by its alpha, which is 0 in Unity's default
     const background: ReflectionProbe['background'] = [r, g, b, 1];
     return FACES.map((_, face): VivifyPrefabCamera => {
       const camera: VivifyPrefabCamera['camera'] = {

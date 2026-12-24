@@ -83,6 +83,11 @@ export class VivifyValues {
   readonly fogColor = vector();
   readonly sceneFogColor = vector();
   readonly fogParams = vector();
+  /** unity_LightShadowBias: 0 outside a shadow map, for the camera's depth has no bias. */
+  readonly shadowBias = vector();
+  /** _LightShadowData and unity_ShadowFadeCenterAndType: 0 without shadows. */
+  readonly shadowData = vector();
+  readonly shadowFade = vector();
   /** What the game sets with Shader.SetGlobal*: a material property of the same name wins. */
   readonly game = new Map(
     [...GAME_NUMBERS, '_CustomFogTextureToScreenRatio', '_GlobalBlueNoiseParams'].map((name) => [name, vector()]),
@@ -116,12 +121,10 @@ export class VivifyValues {
   setFrame(camera: PerspectiveCamera, time: number, width: number, height: number) {
     const { work, viewMatrix } = this;
     const { near, far, projectionMatrix } = camera;
-    viewMatrix.multiplyMatrices(camera.matrixWorldInverse, MIRROR_Z).toArray(this.view);
-    work.copy(viewMatrix).invert().toArray(this.viewInverse);
+    this.setView(camera.matrixWorldInverse, projectionMatrix);
     for (let i = 0; i < 3; i++) this.cameraPosition[i] = this.viewInverse[12 + i] ?? 0;
     work.multiplyMatrices(MIRROR_Z, viewMatrix).toArray(this.cameraView);
     work.invert().toArray(this.cameraViewInverse);
-    this.setProjection(projectionMatrix);
     this.cameraProjection.set(this.gl.projection);
     this.cameraProjectionInverse.set(this.gl.projectionInverse);
 
@@ -138,6 +141,22 @@ export class VivifyValues {
     if (projectionMatrix.elements[15] === 1) set(this.orthoParams, 1 / scaleX, 1 / scaleY, 0, 1);
     else this.orthoParams.fill(0);
     this.setScreenSize(width, height);
+  }
+
+  /** The matrices to draw with, from our world. What describes the camera itself stays. */
+  setView(worldToView: Matrix4, projection: Matrix4) {
+    this.viewMatrix.multiplyMatrices(worldToView, MIRROR_Z).toArray(this.view);
+    this.work.copy(this.viewMatrix).invert().toArray(this.viewInverse);
+    this.setProjection(projection);
+  }
+
+  /** After setFrame: _LightShadowData of the view, undefined without shadows. */
+  setShadows(data: readonly number[] | undefined) {
+    this.shadowData.set(data ?? [0, 0, 0, 0]);
+    this.shadowFade.fill(0);
+    if (data === undefined) return;
+    this.shadowFade.set(this.cameraPosition);
+    this.shadowFade[3] = 1;
   }
 
   setScreenSize(width: number, height: number) {
@@ -308,6 +327,12 @@ export class VivifyValues {
         return this.fogColor;
       case 'unity_FogParams':
         return this.fogParams;
+      case 'unity_LightShadowBias':
+        return this.shadowBias;
+      case '_LightShadowData':
+        return this.shadowData;
+      case 'unity_ShadowFadeCenterAndType':
+        return this.shadowFade;
       case 'unity_SHAr':
         return this.sh[0];
       case 'unity_SHAg':
@@ -363,8 +388,6 @@ const CONSTANTS: Partial<Record<string, Vector>> = {
   // a fixed frame time, so that a frame depends on the song time only
   unity_DeltaTime: [1 / 60, 60, 1 / 60, 60],
   unity_LODFade: HDR_DECODE,
-  // the ShadowCaster passes draw the camera's depth, which has no bias
-  unity_LightShadowBias: [0, 0, 0, 0],
   unity_StereoScaleOffset: HDR_DECODE,
   unity_SpecCube0_HDR: HDR_DECODE,
   unity_SpecCube1_HDR: HDR_DECODE,

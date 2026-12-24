@@ -3,6 +3,7 @@ import {
   Box3,
   CullFaceBack,
   CullFaceFront,
+  DoubleSide,
   Matrix4,
   Mesh,
   Object3D,
@@ -17,7 +18,12 @@ import {
 import type { PointSampleContext } from '../../core/animation/point-definition';
 import { VivifyAssignments } from '../../core/vivify-assign';
 import { vivifyCullingAccepts, type VivifyCulling } from '../../core/vivify-camera';
-import { sampleVivifySetting, type VivifyMap, type VivifyProviders } from '../../core/vivify-data';
+import {
+  sampleVivifySetting,
+  type VivifyMap,
+  type VivifyProviders,
+  type VivifyShadowSettings,
+} from '../../core/vivify-data';
 import type { FogUniforms } from '../bloomfog/pipeline';
 import { DEPTH_TEXTURE_LAYER } from '../mirror/planar-mirror';
 import type { VivifyPack } from './pack';
@@ -27,7 +33,7 @@ import { readsMissingScreen, unsupportedVivifyScreenTextures, vivifyBlitMaterial
 import { VivifyCameras } from './vivify-cameras';
 import { unsupportedVivifyComponents, VivifyLods } from './vivify-components';
 import { VivifyDepth } from './vivify-depth';
-import { acquireVivifyGpu, vivifyLoadSteps, type VivifyDraw, type VivifyGpu } from './vivify-gpu';
+import { acquireVivifyGpu, SHADOWS_ONLY, vivifyLoadSteps, type VivifyDraw, type VivifyGpu } from './vivify-gpu';
 import { vivifyGrabName, VivifyGrabs } from './vivify-grabs';
 import {
   hasVivifyPixelLights,
@@ -56,6 +62,7 @@ import {
 import { hasVivifyProbes, unsupportedVivifyProbes, VivifyProbes, type VivifyProbe } from './vivify-probes';
 import { vivifyAnimatorInputs, VivifyPropertyValues } from './vivify-property-values';
 import { vivifyRenderOrder } from './vivify-render-state';
+import { castsInto, fitVivifyShadows, GAME_SHADOWS, VivifyShadows, type VivifyShadowFrame } from './vivify-shadows';
 import type { VivifySkin } from './vivify-skin';
 import { vivifyRenderTexture, type VivifyRenderTexture } from './vivify-textures';
 import { vivifyPrefabTrackPlacement } from './vivify-tracks';
@@ -86,6 +93,8 @@ interface Part extends ShaderDraw {
   lightBounds?: Box3;
   /** Of a ForwardAdd draw: one part for each light, this one first. */
   lights?: Part[];
+  /** Of a ShadowCaster draw: one part for each cascade that it was in. */
+  shadows?: (Part | undefined)[];
 }
 
 interface Instance {
@@ -140,6 +149,8 @@ export interface VivifyCameraView {
 const FRAME_BLOCK_SIZE = 16;
 const MAX_TRAIL_ROWS = 4096;
 const MAX_HALF_FLOAT = 65504;
+/** ShadowCastingMode of a renderer whose back faces cast too. */
+const TWO_SIDED = 2;
 /** The game's layer of the sabers. */
 const SABER_LAYER = 12;
 
@@ -152,6 +163,8 @@ const identity = new Matrix4();
 const cameraWorld = new Matrix4();
 const projection = new Matrix4();
 const probeBounds = new Box3();
+const shadowBounds = new Box3();
+const shadowClip = new Matrix4();
 
 const reportedMaps = new WeakSet<VivifyMap>();
 const reportedAssets = new WeakSet<VivifyMap>();
@@ -279,6 +292,11 @@ export class VivifyScene {
   private readonly depths = new Map<'main' | 'prefab', VivifyDepth>();
   /** Whether something in this frame reads the camera's depth. */
   private depthRead = false;
+  private shadows: VivifyShadows | null = null;
+  /** The shadows of the main light in this frame; undefined without. */
+  private shadow: VivifyShadowFrame | undefined;
+  /** What throws them, with its place in Unity's space. */
+  private readonly casters: { part: Part; world: Matrix4; bounds: Box3 | undefined }[] = [];
   private ready = false;
   private disposed = false;
   /** What is not drawn, for the report. */
@@ -599,17 +617,31 @@ export class VivifyScene {
     };
   }
 
-  private setupPart(part: Part, plans: VivifyBlockPlan[]) {
+  private setupPart(part: Part, plans: VivifyBlockPlan[], inShadowMap = false) {
     const { mesh, draw } = part;
+    const { material } = draw.shader;
+    const { side } = material;
     mesh.frustumCulled = false;
     if (draw.caster) mesh.layers.set(DEPTH_TEXTURE_LAYER);
     mesh.onBeforeRender = (renderer) => {
       this.bindGrabs(renderer, draw);
       bindProbe(part);
       this.beginDraw(renderer, part, plans);
+      if (!inShadowMap) return;
+      // Unity's own bias of the casters, on top of the pass's Offset
+      material.polygonOffset = true;
+      material.polygonOffsetFactor += 1;
+      material.polygonOffsetUnits += 1;
+      if (draw.castShadows === TWO_SIDED) material.side = DoubleSide;
     };
-    if (draw.shader.cullFront || draw.shader.colorMask !== null)
-      mesh.onAfterRender = (renderer) => endDraw(renderer, draw);
+    if (draw.shader.cullFront || draw.shader.colorMask !== null || inShadowMap)
+      mesh.onAfterRender = (renderer) => {
+        endDraw(renderer, draw);
+        if (!inShadowMap) return;
+        material.polygonOffsetFactor -= 1;
+        material.polygonOffsetUnits -= 1;
+        material.side = side;
+      };
   }
 
   private bindGrabs(renderer: WebGLRenderer, draw: VivifyDraw) {
@@ -882,6 +914,14 @@ export class VivifyScene {
         : [...this.instances, ...this.activeObjects.map(({ instance }) => instance)],
       Math.trunc(sampleVivifySetting(this.map.pixelLightCount, time, this.settingProviders)?.[0] ?? 0),
     );
+    this.casters.length = 0;
+    this.shadow =
+      resources.readsShadows && view?.probe !== true
+        ? this.fitShadows(camera, time, Math.max(width, height))
+        : undefined;
+    this.depthRead ||= this.shadow !== undefined;
+    resources.values.setShadows(this.shadow?.data);
+    resources.shadowTexture = undefined;
     for (const instance of this.instances) {
       if (instance.root.visible) this.updateInstance(instance, resources, time, index, view);
       index += instance.parts.length;
@@ -915,6 +955,7 @@ export class VivifyScene {
         }
       }
     }
+    if (this.shadow !== undefined) this.writeCasters(resources, this.shadow);
     if (passes !== undefined && passes.length > 0) {
       resources.values.setBlit();
       this.lighting.reset(resources.values);
@@ -940,6 +981,55 @@ export class VivifyScene {
     const depth = this.depths.get(key) ?? new VivifyDepth();
     this.depths.set(key, depth);
     resources.depthTexture = depth.render(renderer, scene, camera, width, height, this.root);
+    if (this.shadow !== undefined && this.casters.length > 0)
+      resources.shadowTexture = this.shadows?.render(renderer, this.shadow, resources.depthTexture, camera);
+  }
+
+  private fitShadows(camera: PerspectiveCamera, time: number, targetSize: number) {
+    const light = this.lighting.mainLight;
+    if (light === undefined) return undefined;
+    const quality = { ...GAME_SHADOWS };
+    for (const name of Object.keys(quality) as (keyof VivifyShadowSettings)[])
+      quality[name] = sampleVivifySetting(this.map.shadows[name], time, this.settingProviders)?.[0] ?? quality[name];
+    return fitVivifyShadows(camera, light, quality, targetSize);
+  }
+
+  /** Puts the casters into each cascade that they reach. Changes the view of the values. */
+  private writeCasters({ values, plans }: VivifyGpu, { cascades, tile }: VivifyShadowFrame) {
+    const { scenes } = (this.shadows ??= new VivifyShadows());
+    this.lighting.reset(values);
+    cascades.forEach(({ view, projection, bias }, index) => {
+      const scene = scenes[index];
+      if (scene === undefined) return;
+      for (const mesh of scene.children) mesh.visible = false;
+      values.setView(view, projection);
+      values.shadowBias.set(bias);
+      shadowClip.fromArray(values.gl.viewProjection);
+      this.sharedOffsets.fill(0);
+      const frame = this.reserveFrame(tile);
+      for (const { part, world, bounds } of this.casters) {
+        if (bounds !== undefined && !castsInto(shadowBounds.copy(bounds).applyMatrix4(shadowClip))) continue;
+        const { mesh } = part;
+        const copies = (part.shadows ??= []);
+        let copy = copies[index];
+        if (copy === undefined) {
+          copy = {
+            ...part,
+            mesh: new Mesh(mesh.geometry, mesh.material),
+            offsets: new Uint32Array(part.offsets.length),
+          };
+          this.setupPart(copy, plans, true);
+          scene.add(copy.mesh);
+          copies[index] = copy;
+        }
+        copy.mesh.visible = true;
+        copy.mesh.geometry = mesh.geometry;
+        copy.mesh.matrixWorld.copy(mesh.matrixWorld);
+        values.setObject(world);
+        this.writeBlocks(copy, plans, frame);
+      }
+    });
+    values.shadowBias.fill(0);
   }
 
   /** Whether a part that this view shows, or one of its Blits, reads the camera's depth. */
@@ -1102,6 +1192,12 @@ export class VivifyScene {
         firstIndex + i,
         animation.nodes[node]?.sorting,
       );
+      if (draw.caster && (draw.castShadows ?? 0) > 0 && this.shadow !== undefined && isSeen(this.shadow.mask, layer))
+        this.casters.push({ part, world, bounds: part.lightBounds && partBounds(instance, part).clone() });
+      if (draw.castShadows === SHADOWS_ONLY) {
+        mesh.visible = false;
+        continue;
+      }
       if (draw.shader.specCubes.length > 0) this.setProbe(instance, part, values, view);
       if (draw.pixelLight) this.drawPixelLights(part, resources, layer);
       else this.writeBlocks(part, plans);
@@ -1213,6 +1309,10 @@ export class VivifyScene {
     this.blits = null;
     for (const depth of this.depths.values()) depth.dispose();
     this.depths.clear();
+    this.shadows?.dispose();
+    this.shadows = null;
+    this.shadow = undefined;
+    this.casters.length = 0;
     this.particles?.dispose();
     this.particles = null;
     if (this.gpu === null) return;
