@@ -242,14 +242,22 @@ const DEFAULT_COLORS: Partial<Record<string, readonly [rgba: number[], srgb: boo
   bump: [[127, 127, 255, 255], false],
 };
 
-function createDefault(dim: TextureSlot['dim'], name: string): Texture {
-  if (dim === 'D2') {
-    const [rgba, srgb] = DEFAULT_COLORS[name] ?? [[0, 0, 0, 0], true];
+/** `name` is undefined for a slot that is not a property of the shader. */
+function createDefault(dim: TextureSlot['dim'], name: string | undefined): Texture {
+  const onePixel = ([rgba, srgb]: readonly [rgba: number[], srgb: boolean]) => {
     const texture = new DataTexture(new Uint8Array(rgba), 1, 1);
     texture.colorSpace = srgb ? SRGBColorSpace : NoColorSpace;
     return texture;
+  };
+  if (dim === 'D2') return onePixel(DEFAULT_COLORS[name ?? ''] ?? [[0, 0, 0, 0], true]);
+  if (dim === 'Cube') {
+    // Unity fills an empty cube property with gray if it names no built-in colour, but not an engine global
+    const color: readonly [number[], boolean] =
+      name === undefined ? [[0, 0, 0, 0], false] : (DEFAULT_COLORS[name] ?? [[127, 127, 127, 127], true]);
+    const cube = new CubeTexture(Array.from({ length: 6 }, () => onePixel(color)));
+    cube.colorSpace = color[1] ? SRGBColorSpace : NoColorSpace;
+    return cube;
   }
-  if (dim === 'Cube') return new CubeTexture(Array.from({ length: 6 }, () => new DataTexture(new Uint8Array(4), 1, 1)));
   const white = new Uint8Array(4).fill(255);
   return dim === 'D3' ? new Data3DTexture(white, 1, 1, 1) : new DataArrayTexture(white, 1, 1, 1);
 }
@@ -325,11 +333,13 @@ export class VivifyTextures {
       if (texture !== null) return texture;
     }
     const shader = this.pack.shaders[this.pack.materials[material]?.shader ?? -1];
-    const color = slot.dim === 'D2' ? shader?.props.find(({ name }) => name === slot.name)?.default_texture : undefined;
-    const key = `${slot.dim} ${color ?? ''}`;
+    const prop =
+      slot.dim === 'D2' || slot.dim === 'Cube' ? shader?.props.find(({ name }) => name === slot.name) : undefined;
+    const color = prop === undefined ? undefined : (prop.default_texture ?? '');
+    const key = `${slot.dim} ${color ?? '-'}`;
     let texture = this.defaults.get(key);
     if (texture === undefined) {
-      texture = setSampling(createDefault(slot.dim, color ?? ''), DEFAULT_SAMPLING, false);
+      texture = setSampling(createDefault(slot.dim, color), DEFAULT_SAMPLING, false);
       this.defaults.set(key, texture);
       this.all.add(texture);
     }
