@@ -28,9 +28,10 @@ import { POST_BLOOM_VERT } from '../post-bloom/shaders';
 import { compileFor } from '../warm-up';
 import type { VivifyLight } from './pack';
 
-/** The QualitySettings of the game: hard shadows, High, one cascade. */
+/** The game's QualitySettings: High, one cascade. Shadows are off in 1.29.1 to 1.40.8, which Vivify maps are made for,
+ * and hard only from 1.41.1. */
 export const GAME_SHADOWS: Record<keyof VivifyShadowSettings, number> = {
-  shadows: 1,
+  shadows: 0,
   shadowResolution: 2,
   shadowCascades: 1,
   shadowDistance: 30,
