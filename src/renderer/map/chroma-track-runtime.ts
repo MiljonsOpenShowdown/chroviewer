@@ -24,7 +24,7 @@ import type {
   ChromaVectorPoint,
 } from '../../core/chroma-environment';
 import type { NoodleBeatmapData } from '../../core/noodle-data';
-import { sampleNoodleParent } from '../../core/noodle-runtime';
+import { decomposeTransform, sampleNoodleParent } from '../../core/noodle-runtime';
 import type {
   EnvironmentChromaTubeTarget,
   EnvironmentLightSegment,
@@ -481,7 +481,7 @@ export class ChromaTrackRuntime {
     if (space.frame !== this.frame) {
       space.frame = this.frame;
       parent.updateWorldMatrix(true, false);
-      parent.matrixWorld.decompose(this.parentPosition, space.inverseRotation, this.parentScale);
+      decomposeTransform(parent.matrixWorld, this.parentPosition, space.inverseRotation, this.parentScale);
       space.inverseRotation.invert();
       space.inverseMatrix.copy(parent.matrixWorld).invert();
     }
@@ -594,7 +594,7 @@ export class ChromaTrackRuntime {
       this.parentMatrixInverse.copy(target.parent.matrixWorld).invert();
       target.matrix.premultiply(this.parentMatrixInverse);
     }
-    target.matrix.decompose(target.position, target.quaternion, target.scale);
+    decomposeTransform(target.matrix, target.position, target.quaternion, target.scale);
     target.updateMatrix();
     target.updateWorldMatrix(false, true);
   }

@@ -129,9 +129,11 @@ test('reads what the events write into materials', () => {
   const x = (time: number) => sampleVivifySetting(writes?.get('_X')?.values, time)?.[0];
   expect([1, 2, 3, 4, 9].map(x)).toEqual([undefined, 0, 2, 8, 8]);
   expect(writes?.get('_Color')?.type).toBe('Color');
-  expect(sampleVivifySetting(writes?.get('_Color')?.values, 5)).toEqual([1, 0, 0, 1]);
+  expect(sampleVivifySetting(writes?.get('_Color')?.values, 1)).toEqual([1, 0, 0, 1]);
+  const providers = { context: { baseProvider: () => [0, 1, 0, 1] }, songBpm: 60 };
+  expect(sampleVivifySetting(writes?.get('_Color')?.values, 5, providers)).toEqual([0, 1, 0, 1]);
   expect(writes?.get('_Tex')?.textures).toEqual([{ time: 0, name: 't.png' }]);
-  expect(map.unsupportedEvents).toEqual(['material properties from base providers (1)']);
+  expect(map.unsupportedEvents).toEqual([]);
 });
 
 test('reads the prefabs on the BPM clock and names the request', () => {
@@ -176,6 +178,6 @@ test('reads the prefabs on the BPM clock and names the request', () => {
     textures: ['assets/t.png'],
     windows_crc: 5,
     android_crc: null,
-    pixel_lights: false,
+    pixel_lights: true,
   });
 });

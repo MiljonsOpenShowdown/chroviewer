@@ -6,14 +6,17 @@ import {
   Group,
   Light,
   Mesh,
+  type Object3D,
   PerspectiveCamera,
   Scene,
+  Texture,
   Vector2,
   Vector3,
   type WebGLRenderer,
+  type WebGLRenderTarget,
 } from 'three';
 
-import { HeckBaseProviderRuntime } from '../core/animation/base-provider';
+import { HeckBaseProviderRuntime, HeckWindowBaseProviders } from '../core/animation/base-provider';
 import { secondsToSongBpmTime, songBpmTimeToSeconds } from '../core/beatmap/bpm';
 import type { InfoColorScheme } from '../core/beatmap/info';
 import type { ChromaEnvironmentData } from '../core/chroma-environment';
@@ -74,9 +77,14 @@ import { hudTextSyncing } from './replay/hud/primitives';
 import { ReplayOrthographicOverlay } from './replay/orthographic-overlay';
 import { ReplayView } from './replay/replay-view';
 import type { VivifyCameraFrame } from './vivify/vivify-cameras';
+import type { VivifyPrefabCamera } from './vivify/vivify-prefab-cameras';
 import type { VivifyScene } from './vivify/vivify-scene';
+import type { VivifyRenderTexture } from './vivify/vivify-textures';
 
 const GAME_LOOK_CAMERA_FAR = 20000;
+
+/** The layers of the game's objects in Unity. */
+const UNITY_LAYERS = { hud: 5, notes: 8, debris: 9, sabers: 12, environment: 14, cutParticles: 16 };
 
 /** One player of a multi-player scene (see MapView.setReplayPlayers). */
 export interface ReplayPlayerView {
@@ -117,6 +125,10 @@ export class MapView implements RenderView {
     0.1,
     GAMEPLAY_CAMERA_FAR,
   );
+  /** For the Camera components of Vivify prefabs. */
+  private readonly prefabCamera = new PerspectiveCamera();
+  /** A texture without an image, which is black. */
+  private readonly noReflection = new Texture();
   private readonly projectedPoint = new Vector3();
   private readonly playerCameraRoot = new Group();
   private readonly playerCameraHead = new Group();
@@ -126,6 +138,14 @@ export class MapView implements RenderView {
     (name, beat) => this.baseProvider(name, beat),
     (beat) => songBpmTimeToSeconds(beat, this.data?.songBpm ?? 120),
   );
+
+  // Reads any beat in any order, so .sN is worked out from a window and not from the state in baseProviders
+  private readonly vivifyProviders = new HeckWindowBaseProviders(
+    (name, beat) => this.baseProvider(name, beat),
+    (beat) => songBpmTimeToSeconds(beat, this.data?.songBpm ?? 120),
+    (seconds) => secondsToSongBpmTime(seconds, this.data?.songBpm ?? 120),
+  );
+  private samplingPlayerTracks = false;
 
   private readonly pipeline: BloomfogPipeline;
   private readonly postBloom: PostBloomPipeline;
@@ -155,6 +175,7 @@ export class MapView implements RenderView {
   private readonly environmentLights = new EnvironmentLightRuntime();
   private environment: LoadedEnvironment | null = null;
   private environmentMirrorConsumers: Mesh[] = [];
+  private environmentMeshes: { mesh: Mesh; layer: number }[] = [];
   private playerPlatformNodes: Array<{ node: Group; visible: boolean }> = [];
   private environmentRequest: {
     id: string;
@@ -221,6 +242,8 @@ export class MapView implements RenderView {
     this.camera.layers.enable(MAIN_ONLY_LAYER);
     this.camera.layers.enable(SCREEN_DISPLACEMENT_LAYER);
     this.camera.layers.enable(AFTER_SCREEN_DISPLACEMENT_LAYER);
+    this.prefabCamera.layers.enable(MAIN_ONLY_LAYER);
+    this.prefabCamera.layers.enable(AFTER_SCREEN_DISPLACEMENT_LAYER);
     this.playerCameraHead.add(this.camera);
     this.playerCameraRoot.add(this.playerCameraHead);
     this.scene.add(this.playerCameraRoot);
@@ -367,6 +390,13 @@ export class MapView implements RenderView {
     environment.setWorldSmokeVisible(this.worldSmoke);
     environment.setWorldParticlesVisible(this.worldParticles);
     this.environmentMirrorConsumers = collectMirrorConsumers(environment.root);
+    this.environmentMeshes = [];
+    environment.root.traverse((mesh) => {
+      if (!(mesh instanceof Mesh)) return;
+      const layer: unknown = mesh.userData.environmentLayer;
+      this.environmentMeshes.push({ mesh, layer: typeof layer === 'number' ? layer : UNITY_LAYERS.environment });
+    });
+    this.vivify?.prefabCameras?.forget();
     this.scene.add(environment.root);
     this.environmentLights.setEnvironment(environment);
     this.replayView.setHudLayout(hudLayoutFor(id));
@@ -877,7 +907,8 @@ export class MapView implements RenderView {
   private async loadVivify(data: MapRenderData, map: VivifyMap) {
     const module = await Result.tryPromise(() => import('./vivify/vivify-scene'));
     if (module.isErr()) console.warn('Vivify is off for this map:', module.error);
-    else if (this.data === data && this.vivify === null) this.vivify = new module.value.VivifyScene(map);
+    else if (this.data === data && this.vivify === null)
+      this.vivify = new module.value.VivifyScene(map, this.vivifyProviders, this.pipeline.fogUniforms);
   }
 
   private updateVideoScreen() {
@@ -938,7 +969,24 @@ export class MapView implements RenderView {
       if (name === 'baseNoteJumpStartBeatOffset') return [data.noteStartBeatOffset ?? 0];
       if (name === 'baseJumpDistance') return [movement?.jumpDistance ?? 0];
     }
-    return this.replayView.baseProvider(name, seconds);
+    return this.replayView.baseProvider(name, seconds, this.playerTracks(name, beat), data?.leftHanded);
+  }
+
+  /** The Noodle player tracks that carry the head or hand a base provider reads. */
+  private playerTracks(name: string, beat: number) {
+    const data = this.data;
+    const hand = /^base(Head|LeftHand|RightHand)/.exec(name)?.[1];
+    // a player track that reads the player gets the pose without the tracks
+    if (data === null || hand === undefined || this.samplingPlayerTracks) return undefined;
+    const track = (target: string) =>
+      sampleNoodlePlayerTrack(data.noodle, target, beat, this.vivifyProviders, data.leftHanded);
+    const part = hand === 'Head' ? 'head' : hand === 'LeftHand' ? 'leftHand' : 'rightHand';
+    this.samplingPlayerTracks = true;
+    try {
+      return { root: track('Root'), [part]: track(hand) };
+    } finally {
+      this.samplingPlayerTracks = false;
+    }
   }
 
   private playerHeightAt(time: number) {
@@ -954,8 +1002,10 @@ export class MapView implements RenderView {
     return data.replayHeights[low - 1]?.height ?? data.initialPlayerHeight;
   }
 
-  private update(now: number, orthographic: boolean, culling?: VivifyCulling | null) {
+  /** `past`: another moment than the one on the screen, which leaves no trace in what runs with the playback. */
+  private update(now: number, orthographic: boolean, culling?: VivifyCulling | null, past = false) {
     const data = this.data;
+    const providers = past ? this.vivifyProviders : this.baseProviders;
     if (this.environment !== null) {
       const wanted = data !== null && this.environment.spectrum !== undefined;
       const songAudio = this.songAudioSource?.(wanted) ?? null;
@@ -963,7 +1013,7 @@ export class MapView implements RenderView {
         this.songAudio = songAudio;
         this.environmentLights.setSongAudio(songAudio?.samples ?? null, songAudio?.rate ?? 0);
       }
-      const fog = this.environmentLights.update(now, this.baseProviders);
+      const fog = this.environmentLights.update(now, providers);
       this.updateFogParams(now, fog);
       this.videoScreen?.setAlpha(this.environmentLights.lightAlpha(this.videoScreen.lightId));
       if (!this.playerPlatformVisible) this.applyPlayerPlatformVisibility();
@@ -980,27 +1030,132 @@ export class MapView implements RenderView {
     this.playerCameraHead.position.set(0, 0, 0);
     this.playerCameraHead.quaternion.identity();
     this.playerCameraHead.scale.set(1, 1, 1);
-    const rootTrack = sampleNoodlePlayerTrack(data.noodle, 'Root', now, this.baseProviders, data.leftHanded);
-    const headTrack = sampleNoodlePlayerTrack(data.noodle, 'Head', now, this.baseProviders, data.leftHanded);
+    const rootTrack = sampleNoodlePlayerTrack(data.noodle, 'Root', now, providers, data.leftHanded);
+    const headTrack = sampleNoodlePlayerTrack(data.noodle, 'Head', now, providers, data.leftHanded);
     if (!this.replayView.hasReplay || this.replayView.cameraMode === 'static') {
       this.noodlePlayerTransform.apply(this.playerCameraRoot, rootTrack, data.leftHanded);
       this.noodlePlayerTransform.apply(this.playerCameraHead, headTrack, data.leftHanded);
     }
-    const noodle = this.replayView.hasReplay
-      ? {
-          root: rootTrack,
-          head: headTrack,
-          leftHand: sampleNoodlePlayerTrack(data.noodle, 'LeftHand', now, this.baseProviders, data.leftHanded),
-          rightHand: sampleNoodlePlayerTrack(data.noodle, 'RightHand', now, this.baseProviders, data.leftHanded),
-        }
-      : undefined;
-    this.replayView.update(replayTime, noodle, data.leftHanded, objects);
-    // Every player follows the same player tracks, sampled once above
-    for (const view of this.renderOnlyViews) view.update(replayTime, noodle, data.leftHanded, objects);
-    this.mapObjects.update(now, this.replayView, this.baseProviders, objects?.object, culling);
+    const noodle =
+      this.replayView.hasReplay && !past
+        ? {
+            root: rootTrack,
+            head: headTrack,
+            leftHand: sampleNoodlePlayerTrack(data.noodle, 'LeftHand', now, this.baseProviders, data.leftHanded),
+            rightHand: sampleNoodlePlayerTrack(data.noodle, 'RightHand', now, this.baseProviders, data.leftHanded),
+          }
+        : undefined;
+    // The trails of the replay grow with the playback, so a past moment is drawn without the players
+    if (!past) {
+      this.replayView.update(replayTime, noodle, data.leftHanded, objects);
+      // Every player follows the same player tracks, sampled once above
+      for (const view of this.renderOnlyViews) view.update(replayTime, noodle, data.leftHanded, objects);
+    }
+    this.mapObjects.update(now, this.replayView, providers, objects?.object, culling);
     if (!this.effectsRoot.visible) return;
     this.cutEffects.update(replayTime);
     this.noteDebris.update(replayTime, objects?.object, data.vivifyDebrisNotes);
+  }
+
+  /** Puts the scene at a beat, with the matrices and lights that every camera needs. */
+  private prepareScene(now: number, orthographic: boolean, culling?: VivifyCulling | null, past = false) {
+    this.update(now, orthographic, culling, past);
+    if (this.look === 'game' && this.camera.far !== GAME_LOOK_CAMERA_FAR) {
+      this.camera.far = GAME_LOOK_CAMERA_FAR;
+      this.camera.updateProjectionMatrix();
+    }
+    this.scene.updateMatrixWorld();
+    if (this.environment?.applyConstraints() === true) this.scene.updateMatrixWorld();
+    this.environment?.syncInstancedMeshes();
+    if (this.environment !== null) this.environmentLights.updateWorldLights(now);
+    this.pipeline.gameFrame?.nextFrame(this.environmentLights.songTime.value);
+    if (this.readGradientTint !== null) this.pipeline.setGradientTint(this.readGradientTint());
+  }
+
+  /** Draws the RenderTextures that show in this frame. The scene is at `now` before and after it. */
+  private renderPrefabPictures(
+    renderer: WebGLRenderer,
+    vivify: VivifyScene,
+    now: number,
+    time: number,
+    songBpm: number,
+    mainCulling: VivifyCulling | null | undefined,
+  ) {
+    const cameras = vivify.prefabCameras;
+    const plan = cameras?.plan(time) ?? [];
+    let at = time;
+    let culling = mainCulling ?? null;
+    for (const picture of plan) {
+      const { texture } = picture;
+      if (picture.cameras.length > 0 && (picture.time !== at || culling !== null)) {
+        at = picture.time;
+        culling = null;
+        this.prepareScene(at === time ? now : secondsToSongBpmTime(at, songBpm), false, null, at !== time);
+      }
+      this.renderPrefabCameras(renderer, vivify, at, picture.cameras, texture.target, at !== time, texture);
+      cameras?.drawn(picture);
+    }
+    if (plan.length > 0) cameras?.trim(plan);
+    if (at !== time || culling !== (mainCulling ?? null)) this.prepareScene(now, false, mainCulling);
+  }
+
+  /** Draws Camera components as the game does: no sky, bloom fog, reflections or main effect. */
+  private renderPrefabCameras(
+    renderer: WebGLRenderer,
+    vivify: VivifyScene,
+    time: number,
+    cameras: VivifyPrefabCamera[],
+    { width, height }: Pick<WebGLRenderTarget, 'width' | 'height'>,
+    past: boolean,
+    texture?: VivifyRenderTexture,
+    area?: Parameters<MapView['renderViewport']>[1],
+  ) {
+    const camera = this.prefabCamera;
+    const reflection = this.mirror.reflectionTexture.value;
+    this.mirror.reflectionTexture.value = this.noReflection;
+    if (this.screenDisplacementEffects) this.mapObjects.setScreenDisplacementEffects(false);
+    try {
+      this.pipeline.withoutPrePass(() => {
+        this.postBloom.renderCameras(
+          renderer,
+          cameras,
+          { target: texture?.target, area, depthOnly: texture?.depthOnly, width, height },
+          (entry, viewWidth, viewHeight) => {
+            const mask = entry.camera.culling_mask;
+            const hidden = this.hideFromPrefabCamera(mask, past);
+            try {
+              vivify.placePrefabCamera(camera, entry, time, viewWidth / viewHeight, this.camera.fov);
+              const view = { mask, texture, height };
+              vivify.attach(this.scene, renderer, camera, time, viewWidth, viewHeight, false, null, view);
+              vivify.grabs?.beginPass();
+              renderer.render(this.scene, camera);
+            } finally {
+              vivify.detach();
+              for (const object of hidden) object.visible = true;
+            }
+          },
+        );
+      });
+    } finally {
+      if (this.screenDisplacementEffects) this.mapObjects.setScreenDisplacementEffects(true);
+      this.mirror.reflectionTexture.value = reflection;
+    }
+  }
+
+  private hideFromPrefabCamera(mask: number, past: boolean) {
+    const sees = (layer: number) => ((mask >>> layer) & 1) === 1;
+    const { hud, notes, debris, sabers, cutParticles } = UNITY_LAYERS;
+    const hidden: Object3D[] = [this.skybox, this.mirror.mesh];
+    for (const { mesh, layer } of this.environmentMeshes) if (!sees(layer)) hidden.push(mesh);
+    if (!sees(hud) || past) hidden.push(this.replayView.hudRoot);
+    if (!sees(sabers) || past)
+      hidden.push(this.replayView.root, ...this.renderOnlyViews.map((replayView) => replayView.root));
+    if (!sees(notes)) hidden.push(this.mapRoot);
+    if (!sees(debris)) hidden.push(this.noteDebris.root);
+    if (!sees(cutParticles)) hidden.push(this.cutEffects.root);
+    const shown = hidden.filter(({ visible }) => visible);
+    for (const object of shown) object.visible = false;
+    return shown;
   }
 
   render(renderer: WebGLRenderer) {
@@ -1049,18 +1204,10 @@ export class MapView implements RenderView {
     const cameras = vivify?.cameras;
     const settings = cameras?.mainSettings(songTime);
     const mainCulling = mainOrthographic === null ? settings?.culling : undefined;
-    this.update(now, mainOrthographic !== null, mainCulling);
-    if (this.look === 'game' && this.camera.far !== GAME_LOOK_CAMERA_FAR) {
-      this.camera.far = GAME_LOOK_CAMERA_FAR;
-      this.camera.updateProjectionMatrix();
-    }
-    this.scene.updateMatrixWorld();
-    if (this.environment?.applyConstraints() === true) this.scene.updateMatrixWorld();
-    this.environment?.syncInstancedMeshes();
-    if (this.environment !== null) this.environmentLights.updateWorldLights(now);
+    this.prepareScene(now, mainOrthographic !== null, mainCulling);
+    if (vivify !== null && data !== null && mainOrthographic === null)
+      this.renderPrefabPictures(renderer, vivify, now, songTime, data.songBpm, mainCulling);
     const gameFrame = this.pipeline.gameFrame;
-    gameFrame?.nextFrame(this.environmentLights.songTime.value);
-    if (this.readGradientTint !== null) this.pipeline.setGradientTint(this.readGradientTint());
     if (mainOrthographic !== null) {
       if (gameFrame !== null) {
         const { x, y } = renderer.getDrawingBufferSize(this.drawingBufferSize);
@@ -1107,6 +1254,11 @@ export class MapView implements RenderView {
     }
     this.renderCameraFrame(renderer, vivify, songTime, width, height, captureTime !== undefined, settings, output);
     if (captureTime !== undefined) return;
+    const headset = vivify?.prefabCameras?.headset(songTime) ?? [];
+    if (vivify !== null && headset.length > 0) {
+      if (mainCulling != null) this.prepareScene(now, false);
+      this.renderPrefabCameras(renderer, vivify, songTime, headset, { width, height }, false, undefined, output);
+    }
     if (this.orthoCameraEnabled && this.replayView.hasReplay && !isForcedLightshowMode(this.lightshowMode)) {
       const element = this.orthoOverlayElement();
       if (element !== null) {
@@ -1158,9 +1310,9 @@ export class MapView implements RenderView {
           extra === undefined ? vivify?.screenEffects : null,
           hud,
           capture && extra === undefined,
-        settings === undefined && vivify?.grabs === undefined
-          ? undefined
-          : { settings, target: extra?.color, depth: extra?.depth, grabs: vivify?.grabs },
+          settings === undefined && vivify?.grabs === undefined
+            ? undefined
+            : { settings, target: extra?.color, depth: extra?.depth, grabs: vivify?.grabs },
         );
       if (settings?.bloomPrePass === false) this.pipeline.withoutPrePass(render);
       else render();
@@ -1257,6 +1409,7 @@ export class MapView implements RenderView {
     this.noteDebris.dispose();
     this.replayOrthographicOverlay.dispose();
     this.mainOrthographic?.dispose();
+    this.noReflection.dispose();
     this.skybox.material.dispose();
     this.mirror.mesh.material.dispose();
     this.skybox.geometry.dispose();

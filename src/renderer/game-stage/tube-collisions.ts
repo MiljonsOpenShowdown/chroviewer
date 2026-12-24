@@ -3,6 +3,7 @@
 // hit, their reflections and the marks at the hit points
 import { Quaternion, Vector3, type Object3D, type ShaderMaterial } from 'three';
 
+import { decomposeTransform } from '../../core/noodle-runtime';
 import { evaluateAnimationCurve } from '../environment/animation-curve';
 import { componentAt, referenceKey, shaderMaterialsForMpbController } from '../environment/environment-component-utils';
 import type { EnvironmentLighting, EnvironmentParametricTarget } from '../environment/environment-lighting';
@@ -117,7 +118,7 @@ export function buildTubeCollisions(
     position.copy(point);
     quaternion.copy(rotation);
     if (node.parent !== null) {
-      node.parent.matrixWorld.decompose(parentPosition, parentRotation, parentScale);
+      decomposeTransform(node.parent.matrixWorld, parentPosition, parentRotation, parentScale);
       node.parent.worldToLocal(position);
       quaternion.premultiply(parentRotation.invert()).normalize();
     }
@@ -147,7 +148,7 @@ export function buildTubeCollisions(
     point.copy(origin).addScaledVector(direction, hit.distance);
     rotation.copy(hitPoint.restRotation);
     if (transform.parent !== null) {
-      transform.parent.matrixWorld.decompose(parentPosition, parentRotation, parentScale);
+      decomposeTransform(transform.parent.matrixWorld, parentPosition, parentRotation, parentScale);
       rotation.premultiply(parentRotation);
     }
     forward.set(0, 0, -1).applyQuaternion(rotation);

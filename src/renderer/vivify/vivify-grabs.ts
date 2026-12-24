@@ -23,14 +23,19 @@ export class VivifyGrabs {
     const key = vivifyGrabName(name);
     let capture = this.captures.get(key);
     if (name !== '' && capture?.frame === this.frame) return;
-    if (capture === undefined || capture.target.texture.type !== source.texture.type ||
-        capture.target.texture.format !== source.texture.format || capture.target.texture.colorSpace !== source.texture.colorSpace) {
+    if (
+      capture === undefined ||
+      capture.target.texture.type !== source.texture.type ||
+      capture.target.texture.format !== source.texture.format ||
+      capture.target.texture.colorSpace !== source.texture.colorSpace
+    ) {
       capture?.target.dispose();
       const { colorSpace, format, type } = source.texture;
-      capture = {
-        target: new WebGLRenderTarget(source.width, source.height, { colorSpace, format, type, depthBuffer: false }),
-        frame: -1,
-      };
+      // a multisampled source only blits to the same format; the options' types are narrower than a texture's
+      const target = new WebGLRenderTarget(source.width, source.height, { type, depthBuffer: false });
+      target.texture.colorSpace = colorSpace;
+      target.texture.format = format;
+      capture = { target, frame: -1 };
       this.captures.set(key, capture);
     }
     const { width, height } = source;

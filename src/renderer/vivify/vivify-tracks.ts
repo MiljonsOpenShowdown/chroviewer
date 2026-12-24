@@ -1,9 +1,15 @@
 // Ported from BeatLeader-Replayer (GPL-3.0-or-later), crates/bsr-game/src/vivify/mod.rs prefab_root, changed for WebGL2/three.js
 import { Matrix4, Quaternion, Vector3 } from 'three';
 
+import type { PointSampleContext } from '../../core/animation/point-definition';
 import { secondsToSongBpmTime } from '../../core/beatmap/bpm';
 import type { NoodleBeatmapData } from '../../core/noodle-data';
-import { lastNoodleTrackUpdate, sampleNoodlePrefabParent, sampleNoodleTrack } from '../../core/noodle-runtime';
+import {
+  decomposeTransform,
+  lastNoodleTrackUpdate,
+  sampleNoodlePrefabParent,
+  sampleNoodleTrack,
+} from '../../core/noodle-runtime';
 import type { VivifyMap, VivifyPrefabEvent } from '../../core/vivify-data';
 import type { VivifyRootPlacement } from './prefab-animation';
 
@@ -18,7 +24,12 @@ interface VivifyRootPose {
 const LANE = 0.6;
 
 /** The tracks' values now, combined as TransformController does: positions add, rotations and scales multiply. */
-function trackValues(noodle: NoodleBeatmapData, tracks: readonly string[], beat: number) {
+function trackValues(
+  noodle: NoodleBeatmapData,
+  tracks: readonly string[],
+  beat: number,
+  context: PointSampleContext | undefined,
+) {
   const unit = noodle.version === 2 ? LANE : 1;
   let position: Vector3 | undefined;
   let localPosition: Vector3 | undefined;
@@ -26,7 +37,7 @@ function trackValues(noodle: NoodleBeatmapData, tracks: readonly string[], beat:
   let localRotation: Quaternion | undefined;
   let scale: Vector3 | undefined;
   for (const track of tracks) {
-    const value = sampleNoodleTrack(noodle, track, beat);
+    const value = sampleNoodleTrack(noodle, track, beat, context);
     if (value.position !== undefined)
       position = (position ?? new Vector3()).add(new Vector3(...value.position).multiplyScalar(unit));
     if (value.localPosition !== undefined)
@@ -50,12 +61,13 @@ export function vivifyTrackRoot(
   beat: number,
   spawn: number,
   rest: VivifyRootPose,
+  context?: PointSampleContext,
 ) {
-  const parent = sampleNoodlePrefabParent(noodle, tracks, beat, spawn);
+  const parent = sampleNoodlePrefabParent(noodle, tracks, beat, spawn, context);
   const currentParent = parent?.matrixAt(beat);
   const updateBeat =
     parent === undefined ? beat : Math.max(parent.attachment, lastNoodleTrackUpdate(noodle, tracks, beat));
-  const values = trackValues(noodle, tracks, updateBeat);
+  const values = trackValues(noodle, tracks, updateBeat, context);
   const parentWhenWritten =
     parent === undefined || updateBeat === beat
       ? currentParent
@@ -69,7 +81,7 @@ export function vivifyTrackRoot(
       .invert()
       .multiply(new Matrix4().compose(rest.position, rest.rotation, rest.scale));
     start = { position: new Vector3(), rotation: new Quaternion(), scale: new Vector3() };
-    under.decompose(start.position, start.rotation, start.scale);
+    decomposeTransform(under, start.position, start.rotation, start.scale);
   }
   let position = values.localPosition;
   let rotation = values.localRotation;
@@ -82,7 +94,7 @@ export function vivifyTrackRoot(
     rotation = values.rotation;
     if (parentWhenWritten !== undefined) {
       const turn = new Quaternion();
-      parentWhenWritten.decompose(new Vector3(), turn, new Vector3());
+      decomposeTransform(parentWhenWritten, new Vector3(), turn, new Vector3());
       rotation.premultiply(turn.invert());
     }
   }
@@ -98,16 +110,18 @@ export function vivifyTrackRoot(
 export function vivifyPrefabTrackPlacement(
   { noodle, songBpm }: Pick<VivifyMap, 'noodle' | 'songBpm'>,
   { tracks, time }: VivifyPrefabEvent,
+  context?: PointSampleContext,
 ): VivifyRootPlacement | undefined {
   if (tracks.length === 0) return undefined;
   const spawn = secondsToSongBpmTime(time, songBpm);
   return (pose, seconds) => {
     const beat = secondsToSongBpmTime(seconds, songBpm);
-    const placed = vivifyTrackRoot(noodle, tracks, beat, spawn, {
+    const rest = {
       position: new Vector3().fromArray(pose.position),
       rotation: new Quaternion().fromArray(pose.rotation),
       scale: new Vector3().fromArray(pose.scale),
-    });
+    };
+    const placed = vivifyTrackRoot(noodle, tracks, beat, spawn, rest, context);
     placed.position.toArray(pose.position);
     placed.rotation.toArray(pose.rotation);
     placed.scale.toArray(pose.scale);

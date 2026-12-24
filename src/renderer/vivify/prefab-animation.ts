@@ -11,6 +11,7 @@ import {
   type VivifyParamInput,
 } from './animator-plan';
 import type { VivifyController, VivifyLight, VivifyNode, VivifyPack } from './pack';
+import { BODY, HUMAN_VALUES, VivifyHumanoid, VivifyRootMotion } from './vivify-humanoid';
 
 interface AnimatedMaterialProperty {
   node: number;
@@ -44,6 +45,14 @@ interface Pose {
   /** LIGHT_CURVES per node; a mask bit per value that is animated now */
   lights: Float32Array;
   lightMasks: Uint8Array;
+  /** CAMERA_CURVES per node, with masks as for the lights */
+  cameras: Float32Array;
+  cameraMasks: Uint8Array;
+  /** The blend shape weights of all renderers */
+  shapes: Float32Array;
+  /** The human values of the animator that is applied now; the flag is 1 where a clip writes them. */
+  human: Float32Array;
+  humanSet: Uint8Array;
 }
 
 /** The position, rotation (x y z w) and scale of the prefab's root, to be set before the animators run. */
@@ -64,13 +73,37 @@ const LIGHT_CURVES = [
   'm_Enabled',
 ];
 
-type Kind = 'position' | 'rotation' | 'scale' | 'euler' | 'active' | 'material' | 'slot' | 'renderer' | 'light';
+/** The animated Camera properties, as the pack names them. */
+const CAMERA_CURVES = ['orthographic size', 'field of view', 'near clip plane', 'far clip plane'];
+
+interface CameraValues {
+  ortho_size: number;
+  fov: number;
+  near: number;
+  far: number;
+}
+
+const cameraValues = ({ ortho_size: size, fov, near, far }: CameraValues) => [size, fov, near, far];
+
+type Kind =
+  | 'camera'
+  | 'position'
+  | 'rotation'
+  | 'scale'
+  | 'euler'
+  | 'active'
+  | 'material'
+  | 'slot'
+  | 'renderer'
+  | 'light'
+  | 'shape'
+  | 'human';
 
 interface Binding {
   kind: Kind;
   node: number;
   component: number;
-  /** material property or slot index */
+  /** material property, slot, blend shape or human value index */
   target: number;
   keys: Float32Array;
   pptr: (number | null)[];
@@ -81,6 +114,9 @@ interface AnimatorBinding {
   plan: AnimatorPlan;
   /** by clip index */
   clips: Map<number, Binding[]>;
+  humanoid: VivifyHumanoid | null;
+  /** by clip index, of the clips that move the body */
+  roots: Map<number, VivifyRootMotion>;
 }
 
 const DEGREES = 180 / Math.PI;
@@ -136,6 +172,21 @@ function normalize(rotation: Float32Array, node: number) {
   else for (let c = 0; c < 4; c++) rotation[i + c] = at(rotation, i + c) / length;
 }
 
+/** The sign-aligned sum of the rotations at an index, not normalized. */
+function blendRotation(
+  out: Float32Array,
+  a: Float32Array,
+  b: Float32Array,
+  index: number,
+  weightA: number,
+  weightB: number,
+) {
+  let dot = 0;
+  for (let i = index; i < index + 4; i++) dot += at(a, i) * at(b, i);
+  const signed = dot < 0 ? -weightB : weightB;
+  for (let i = index; i < index + 4; i++) out[i] = at(a, i) * weightA + at(b, i) * signed;
+}
+
 function bakeEulers(pose: Pose) {
   for (let node = 0; node < pose.eulerSet.length; node++) {
     if (pose.eulerSet[node] === 0) continue;
@@ -145,7 +196,7 @@ function bakeEulers(pose: Pose) {
   }
 }
 
-function createPose(nodes: number, materials: number, slots: number): Pose {
+function createPose(nodes: number, materials: number, slots: number, shapes: number): Pose {
   return {
     position: new Float32Array(nodes * 3),
     rotation: new Float32Array(nodes * 4),
@@ -159,8 +210,17 @@ function createPose(nodes: number, materials: number, slots: number): Pose {
     slots: new Int32Array(slots),
     lights: new Float32Array(nodes * LIGHT_CURVES.length),
     lightMasks: new Uint8Array(nodes),
+    shapes: new Float32Array(shapes),
+    cameras: new Float32Array(nodes * CAMERA_CURVES.length),
+    cameraMasks: new Uint8Array(nodes),
+    human: new Float32Array(HUMAN_VALUES),
+    humanSet: new Uint8Array(1),
   };
 }
+
+/** The channels of the blend shapes of a node's renderer. */
+const blendShapes = (node: VivifyNode | undefined) =>
+  node?.renderers.find(({ skinned }) => skinned?.shapes)?.skinned?.shapes?.channels ?? [];
 
 function copyPose(to: Pose, from: Pose) {
   to.position.set(from.position);
@@ -174,6 +234,11 @@ function copyPose(to: Pose, from: Pose) {
   to.slots.set(from.slots);
   to.lights.set(from.lights);
   to.lightMasks.set(from.lightMasks);
+  to.shapes.set(from.shapes);
+  to.cameras.set(from.cameras);
+  to.cameraMasks.set(from.cameraMasks);
+  to.human.set(from.human);
+  to.humanSet.set(from.humanSet);
   for (const [i, values] of from.materialValues.entries()) to.materialValues[i]?.set(values);
 }
 
@@ -196,6 +261,8 @@ export class PrefabAnimation {
   readonly rendererEnabled: Int8Array;
   readonly materials: AnimatedMaterialProperty[] = [];
   readonly materialSlots: AnimatedMaterialSlot[] = [];
+  /** By node: the weights of the blend shapes of its renderer, one per channel */
+  readonly shapeWeights: (Float32Array | undefined)[];
 
   private readonly rest: Pose;
   private readonly pose: Pose;
@@ -210,6 +277,8 @@ export class PrefabAnimation {
   ];
   private readonly start: number;
   private readonly end: number;
+  /** By node: where its blend shapes start in a pose. */
+  private readonly shapeStarts: number[] = [];
 
   constructor(
     private readonly pack: VivifyPack,
@@ -223,22 +292,33 @@ export class PrefabAnimation {
     const horizon = Math.min(this.end - this.start, MAX_HORIZON);
     const materials = new Map<string, number>();
     const slots = new Map<string, number>();
+    let shapes = 0;
     for (const node of this.nodes) {
-      const { animator } = node;
+      this.shapeStarts.push(shapes);
+      shapes += blendShapes(node).length;
+    }
+    for (const [i, { animator }] of this.nodes.entries()) {
       if (animator === null || !animator.enabled || animator.controller === null) continue;
       const controller = pack.controllers[animator.controller];
       if (controller === undefined) continue;
       const paths = new Map(animator.paths);
+      const avatar = animator.avatar === null ? undefined : pack.avatars[animator.avatar];
+      const humanoid = avatar === undefined ? null : new VivifyHumanoid(avatar, this.nodes, i, paths);
       const clips = new Map<number, Binding[]>();
+      const roots = new Map<number, VivifyRootMotion>();
       for (const state of controller.layers.flatMap((layer) => layer.states)) {
         if (state.clip === null || clips.has(state.clip)) continue;
-        clips.set(state.clip, this.bind(state.clip, paths, materials, slots));
+        const bindings = this.bind(state.clip, paths, materials, slots);
+        clips.set(state.clip, bindings);
+        if (humanoid !== null && bindings.some(({ kind, target }) => kind === 'human' && target < BODY + 7))
+          roots.set(state.clip, this.rootMotion(state.clip, bindings, humanoid, animator.apply_root_motion ?? false));
       }
-      this.animators.push({ controller, clips, plan: new AnimatorPlan(controller, pack.clips, inputs, horizon) });
+      const plan = new AnimatorPlan(controller, pack.clips, inputs, horizon);
+      this.animators.push({ controller, clips, plan, humanoid, roots });
     }
 
     const count = this.nodes.length;
-    const create = () => createPose(count, this.materials.length, this.materialSlots.length);
+    const create = () => createPose(count, this.materials.length, this.materialSlots.length, shapes);
     this.rest = create();
     this.pose = create();
     this.fadeA = create();
@@ -251,6 +331,13 @@ export class PrefabAnimation {
       normalize(this.rest.rotation, i);
       this.rest.scale.set(node.scale, i * 3);
       this.rest.activeSelf[i] = Number(node.active);
+      const weights = node.renderers.find(({ skinned }) => skinned?.shapes)?.skinned?.shape_weights;
+      this.rest.shapes.set(weights?.slice(0, blendShapes(node).length) ?? [], this.shapeStarts[i]);
+    });
+    this.shapeWeights = this.nodes.map((node, i) => {
+      const { length } = blendShapes(node);
+      const start = at(this.shapeStarts, i);
+      return length === 0 ? undefined : this.pose.shapes.subarray(start, start + length);
     });
     // TransformData.Apply on the root (no parent: world = local)
     if (count > 0) {
@@ -313,6 +400,16 @@ export class PrefabAnimation {
     };
   }
 
+  /** A Camera of a node with what the animators write into it. */
+  camera<T extends CameraValues>(node: number, own: T): T {
+    const mask = at(this.pose.cameraMasks, node);
+    if (mask === 0) return own;
+    const [size = 0, fov = 0, near = 0, far = 0] = cameraValues(own).map((value, i) =>
+      (mask >> i) & 1 ? at(this.pose.cameras, node * CAMERA_CURVES.length + i) : value,
+    );
+    return { ...own, ortho_size: size, fov, near, far };
+  }
+
   private bind(
     clipIndex: number,
     paths: Map<number, number>,
@@ -343,13 +440,23 @@ export class PrefabAnimation {
         }
         return binding('slot', index);
       }
+      if ('BlendShape' in target) {
+        const index = blendShapes(this.nodes[node]).findIndex(({ hash }) => hash === target.BlendShape);
+        return index < 0 ? [] : binding('shape', at(this.shapeStarts, node) + index);
+      }
       const color = 'MaterialColor' in target;
       const name = 'MaterialColor' in target ? target.MaterialColor : 'Material' in target ? target.Material : null;
       if ('Light' in target) {
         const index = LIGHT_CURVES.indexOf(target.Light);
         return index < 0 || !this.nodes[node]?.lights?.length ? [] : binding('light', index);
       }
-      // humanoid and camera curves are not played
+      // a clip's own root motion curves (below BODY) are not played
+      if ('Human' in target)
+        return target.Human >= BODY && target.Human < HUMAN_VALUES ? binding('human', target.Human) : [];
+      if ('Camera' in target) {
+        const index = CAMERA_CURVES.indexOf(target.Camera);
+        return index < 0 || this.nodes[node]?.camera == null ? [] : binding('camera', index);
+      }
       if (name === null || component >= 4) return [];
       const key = `${String(node)}/${name}`;
       let index = materials.get(key);
@@ -360,6 +467,16 @@ export class PrefabAnimation {
       }
       return binding('material', index);
     });
+  }
+
+  private rootMotion(clipIndex: number, bindings: Binding[], humanoid: VivifyHumanoid, applied: boolean) {
+    const clip = this.pack.clips[clipIndex];
+    const valuesAt = (time: number) => {
+      const values = humanoid.rest.slice();
+      for (const { kind, target, keys } of bindings) if (kind === 'human') values[target] = evalCurve(keys, time);
+      return values;
+    };
+    return new VivifyRootMotion(valuesAt(clip?.start ?? 0), valuesAt(clip?.stop ?? 0), applied, clip?.root_motion);
   }
 
   private materialDefault(node: number, name: string, color: boolean): readonly number[] | undefined {
@@ -376,7 +493,10 @@ export class PrefabAnimation {
     return undefined;
   }
 
-  private apply({ controller, plan, clips }: AnimatorBinding, elapsed: number) {
+  private apply(animator: AnimatorBinding, elapsed: number) {
+    const { controller, plan, humanoid } = animator;
+    this.pose.humanSet[0] = 0;
+    if (humanoid !== null) this.pose.human.set(humanoid.rest);
     for (let l = 0; l < controller.layers.length; l++) {
       const layer = controller.layers[l];
       if (layer === undefined || layer.weight <= 0) continue;
@@ -389,20 +509,24 @@ export class PrefabAnimation {
         bakeEulers(this.pose);
         copyPose(this.fadeA, this.pose);
         copyPose(this.fadeB, this.pose);
-        this.applyMotion(clips, layer.states[a.state], a.normalized, this.fadeA);
-        this.applyMotion(clips, layer.states[b.state], b.normalized, this.fadeB);
+        this.applyMotion(animator, layer.states[a.state], a.normalized, this.fadeA);
+        this.applyMotion(animator, layer.states[b.state], b.normalized, this.fadeB);
         bakeEulers(this.fadeA);
         bakeEulers(this.fadeB);
         this.blend(a.weight / (a.weight + b.weight), b.weight / (a.weight + b.weight));
       } else if (first || second) {
         const motion = first ? a : b;
-        this.applyMotion(clips, layer.states[motion.state], motion.normalized, this.pose);
+        this.applyMotion(animator, layer.states[motion.state], motion.normalized, this.pose);
       }
+    }
+    if (humanoid !== null && this.pose.humanSet[0] === 1) {
+      bakeEulers(this.pose);
+      humanoid.apply(this.pose.human, this.pose);
     }
   }
 
   private applyMotion(
-    clips: Map<number, Binding[]>,
+    { clips, roots }: AnimatorBinding,
     state: VivifyController['layers'][number]['states'][number] | undefined,
     normalized: number,
     pose: Pose,
@@ -450,12 +574,25 @@ export class PrefabAnimation {
           pose.lights[node * LIGHT_CURVES.length + target] = value;
           pose.lightMasks[node] = at(pose.lightMasks, node) | (1 << target);
           break;
+        case 'camera':
+          pose.cameras[node * CAMERA_CURVES.length + target] = value;
+          pose.cameraMasks[node] = at(pose.cameraMasks, node) | (1 << target);
+          break;
+        case 'shape':
+          pose.shapes[target] = value;
+          break;
         case 'slot': {
           const material = pptr[Math.max(Math.round(value), 0)];
           if (material != null) pose.slots[target] = material;
+          break;
         }
+        case 'human':
+          pose.human[target] = value;
+          pose.humanSet[0] = 1;
       }
     }
+    const looped = state.looped || clip.looped;
+    roots.get(state.clip)?.apply(pose.human, looped ? Math.max(Math.floor(normalized + state.cycle_offset), 0) : 0);
   }
 
   /** Unity's blend of two states: weighted values, rotations as sign-aligned normalized sums. */
@@ -466,12 +603,7 @@ export class PrefabAnimation {
       pose.scale[i] = at(a.scale, i) * weightA + at(b.scale, i) * weightB;
     }
     for (let i = 0; i < this.nodes.length; i++) {
-      const q = i * 4;
-      let dot = 0;
-      for (let c = 0; c < 4; c++) dot += at(a.rotation, q + c) * at(b.rotation, q + c);
-      const signed = dot < 0 ? -weightB : weightB;
-      for (let c = 0; c < 4; c++)
-        pose.rotation[q + c] = at(a.rotation, q + c) * weightA + at(b.rotation, q + c) * signed;
+      blendRotation(pose.rotation, a.rotation, b.rotation, i * 4, weightA, weightB);
       normalize(pose.rotation, i);
       pose.activeSelf[i] = Number(at(a.activeSelf, i) * weightA + at(b.activeSelf, i) * weightB > 0.5);
       const enabledA = at(a.rendererEnabled, i);
@@ -516,6 +648,26 @@ export class PrefabAnimation {
         const valueB = (maskB >> c) & 1 ? at(b.lights, i) : (values[c] ?? 0);
         pose.lights[i] = valueA * weightA + valueB * weightB;
       }
+    }
+    for (let node = 0; node < this.nodes.length; node++) {
+      const maskA = at(a.cameraMasks, node);
+      const maskB = at(b.cameraMasks, node);
+      const own = this.nodes[node]?.camera;
+      pose.cameraMasks[node] = maskA | maskB;
+      if ((maskA | maskB) === 0 || own == null) continue;
+      cameraValues(own as CameraValues).forEach((value, c) => {
+        const i = node * CAMERA_CURVES.length + c;
+        const valueA = (maskA >> c) & 1 ? at(a.cameras, i) : value;
+        const valueB = (maskB >> c) & 1 ? at(b.cameras, i) : value;
+        pose.cameras[i] = valueA * weightA + valueB * weightB;
+      });
+    }
+    for (let i = 0; i < pose.shapes.length; i++) pose.shapes[i] = at(a.shapes, i) * weightA + at(b.shapes, i) * weightB;
+    pose.humanSet[0] = at(a.humanSet, 0) | at(b.humanSet, 0);
+    if (pose.humanSet[0] === 1) {
+      for (let i = 0; i < HUMAN_VALUES; i++) pose.human[i] = at(a.human, i) * weightA + at(b.human, i) * weightB;
+      blendRotation(pose.human, a.human, b.human, 3, weightA, weightB);
+      blendRotation(pose.human, a.human, b.human, BODY + 3, weightA, weightB);
     }
     // the heavier state's material, where it sets one
     for (let i = 0; i < this.materialSlots.length; i++) {

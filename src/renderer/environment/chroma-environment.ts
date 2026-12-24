@@ -19,6 +19,7 @@ import type {
   ChromaMaterial,
   ChromaVector,
 } from '../../core/chroma-environment';
+import { decomposeTransform } from '../../core/noodle-runtime';
 import { chromaMaterialPresetKey } from './chroma-material-assets';
 import { referenceKey } from './environment-component-utils';
 import type {
@@ -220,7 +221,7 @@ function setWorldRotation(data: EnvironmentData, index: number, rotation: Chroma
   const local = new Quaternion().fromArray(mapRotation(rotation));
   if (object.parent >= 0) {
     const parent = new Quaternion();
-    objectWorldMatrix(data, object.parent).decompose(new Vector3(), parent, new Vector3());
+    decomposeTransform(objectWorldMatrix(data, object.parent), new Vector3(), parent, new Vector3());
     local.premultiply(parent.invert());
   }
   object.rotation = [local.x, local.y, local.z, local.w];

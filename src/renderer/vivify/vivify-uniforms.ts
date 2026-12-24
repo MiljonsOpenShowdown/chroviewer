@@ -1,6 +1,7 @@
 // Ported from BeatLeader-Replayer (GPL-3.0-or-later), crates/bsr-engine/src/vivify/uniforms/, changed for WebGL2/three.js
 import { Matrix4, type PerspectiveCamera } from 'three';
 
+import type { FogUniforms } from '../bloomfog/pipeline';
 import { gammaToLinear } from '../game-stage/stage-lights';
 import type { VivifyBlockMember, VivifyPack } from './pack';
 
@@ -15,6 +16,13 @@ const D3D_CLIP = new Matrix4().set(1, 0, 0, 0, 0, -1, 0, 0, 0, 0, -0.5, 0.5, 0, 
 
 /** GL.LoadOrtho: x and y from 0 to 1 fill the target. */
 const BLIT_PROJECTION = new Matrix4().set(2, 0, 0, -1, 0, 2, 0, -1, 0, 0, 0, 0, 0, 0, 0, 1);
+
+const GAME_NUMBERS = [
+  '_CustomFogOffset',
+  '_CustomFogAttenuation',
+  '_CustomFogHeightFogStartY',
+  '_CustomFogHeightFogHeight',
+] as const;
 
 const matrix = () => new Float32Array(16);
 const vector = () => new Float32Array(4);
@@ -49,6 +57,7 @@ export class VivifyValues {
   readonly cosTime = vector();
   readonly cameraPosition = vector();
   readonly screenParams = vector();
+  readonly orthoParams = vector();
   readonly screenTexelSize = vector();
   readonly worldTransformParams = vector();
   readonly lightDirection = vector();
@@ -63,6 +72,14 @@ export class VivifyValues {
   /** unity_SHAr, SHAg, SHAb, SHBr, SHBg, SHBb, SHC */
   readonly sh = Array.from({ length: 7 }, vector);
   readonly ambientSh = Array.from({ length: 7 }, vector);
+  /** unity_FogColor of the current draw, and what it is outside ForwardAdd. */
+  readonly fogColor = vector();
+  readonly sceneFogColor = vector();
+  readonly fogParams = vector();
+  /** What the game sets with Shader.SetGlobal*: a material property of the same name wins. */
+  readonly game = new Map(
+    [...GAME_NUMBERS, '_CustomFogTextureToScreenRatio', '_GlobalBlueNoiseParams'].map((name) => [name, vector()]),
+  );
   readonly gl = clipValues();
   readonly d3d = clipValues();
 
@@ -106,12 +123,24 @@ export class VivifyValues {
     set(this.time, time / 20, time, time * 2, time * 3);
     set(this.sinTime, Math.sin(time / 8), Math.sin(time / 4), Math.sin(time / 2), Math.sin(time));
     set(this.cosTime, Math.cos(time / 8), Math.cos(time / 4), Math.cos(time / 2), Math.cos(time));
+    const [scaleX, , , , , scaleY] = projectionMatrix.elements;
+    if (projectionMatrix.elements[15] === 1) set(this.orthoParams, 1 / scaleX, 1 / scaleY, 0, 1);
+    else this.orthoParams.fill(0);
     this.setScreenSize(width, height);
   }
 
   setScreenSize(width: number, height: number) {
     set(this.screenParams, width, height, 1 + 1 / width, 1 + 1 / height);
     set(this.screenTexelSize, 1 / width, 1 / height, width, height);
+  }
+
+  /** After setFrame: the bloom fog and the dither of the view. */
+  setGameValues(fog: FogUniforms) {
+    for (const name of GAME_NUMBERS) this.game.get(name)?.fill(fog[name].value, 0, 1);
+    this.game.get('_CustomFogTextureToScreenRatio')?.set(fog._CustomFogTextureToScreenRatio.value.toArray());
+    const noise = fog._GameBlueNoiseTex?.value.image as { width: number; height: number } | undefined;
+    const [width = 0, height = 0] = this.screenParams;
+    if (noise !== undefined) this.game.get('_GlobalBlueNoiseParams')?.set([width / noise.width, height / noise.height]);
   }
 
   private setProjection(projection: Matrix4) {
@@ -149,7 +178,8 @@ export class VivifyValues {
     const inverseRange = 1 / Math.max(range, 1e-4);
     set(this.lightDirection, position.x, position.y, position.z, 1);
     this.lightColor.set(color);
-    this.work.makeScale(inverseRange, inverseRange, inverseRange)
+    this.work
+      .makeScale(inverseRange, inverseRange, inverseRange)
       .setPosition(-position.x * inverseRange, -position.y * inverseRange, -position.z * inverseRange)
       .toArray(this.worldToLight);
   }
@@ -221,6 +251,8 @@ export class VivifyValues {
         return this.cameraPosition;
       case '_ProjectionParams':
         return clip.projectionParams;
+      case 'unity_OrthoParams':
+        return this.orthoParams;
       case '_ScreenParams':
         return this.screenParams;
       case '_ZBufferParams':
@@ -247,6 +279,10 @@ export class VivifyValues {
         return this.ambientEquator;
       case 'unity_AmbientGround':
         return this.ambientGround;
+      case 'unity_FogColor':
+        return this.fogColor;
+      case 'unity_FogParams':
+        return this.fogParams;
       case 'unity_SHAr':
         return this.sh[0];
       case 'unity_SHAg':
@@ -279,6 +315,7 @@ export class VivifyValues {
       value === this.worldTransformParams ||
       value === this.lightDirection ||
       value === this.lightColor ||
+      value === this.fogColor ||
       value === this.worldToLight ||
       value === this.vertexLightColors ||
       this.vertexLights.some((source) => source === value) ||
@@ -313,12 +350,24 @@ const CONSTANTS: Partial<Record<string, Vector>> = {
   unity_SpecCube0_BoxMax: [0, 0, 0, 1],
   unity_SpecCube1_BoxMin: [0, 0, 0, 1],
   unity_SpecCube1_BoxMax: [0, 0, 0, 1],
-  // a perspective camera, one eye, no instancing
-  unity_OrthoParams: [0, 0, 0, 0],
+  // one eye, no instancing
   unity_StereoEyeIndex: [0, 0, 0, 0],
   _StereoActiveEye: [0, 0, 0, 0],
   unity_BaseInstanceID: [0, 0, 0, 0],
+  _StereoCameraEyeOffset: [0, 0, 0, 0],
+  // the RenderSettings of every scene of the game
+  unity_IndirectSpecColor: [0, 0, 0, 1],
 };
+
+/** The names that Unity or the game (Shader.SetGlobal* in its HMRendering and Main) gives a value. */
+const ENGINE_NAMES =
+  /^(unity_|glstate_|_(LightMatrix0|LightShadowData|LightSplits(Near|Far)|LightPositionRange|LightProjectionParams|DirectionalLight(Directions|Positions|Radii|Colors)|PointLight(Positions|Colors)|ActiveLineLightsCount|LineLight(Points|Dirs|DirLengths|Colors)|GlobalRandomValue|GlobalLightTintColor|ReflectionProbe(BoundsMin|BoundsMax|Position)|TrackLaneYPosition|SpawnRotation|SongTime|SpectrogramData)$)|_TexelSize$/;
+
+/** 0 in Unity without a probe volume and without box projection. */
+const ENGINE_ZEROS = /^unity_(ProbeVolume|SpecCube[01]_ProbePosition$)/;
+
+/** Whether an unresolved uniform has a value in the game; a name that nobody sets is 0 there too. */
+export const vivifyMissesValue = (name: string) => ENGINE_NAMES.test(name) && !ENGINE_ZEROS.test(name);
 
 const linear = ([r, g, b, a]: Vector): Vector => [gammaToLinear(r), gammaToLinear(g), gammaToLinear(b), a];
 
@@ -469,7 +518,7 @@ export function planVivifyBlock(
     const columns = name.startsWith('hlslcc_mtx4x4');
     if (columns || member.components === 16) {
       const source = values.matrix(columns ? name.slice(13) : name, d3d);
-      if (source === undefined) plan.unresolved.push(name);
+      if (source === undefined) plan.unresolved.push(columns ? name.slice(13) : name);
       else
         memberWords(member, size, columns ? 16 : 64).forEach((word, i) => {
           copy(member, word, source, columns ? (i % 4) * 4 : 0, columns ? 4 : 16);
@@ -478,14 +527,15 @@ export function planVivifyBlock(
     }
     const components = memberComponents(member);
     const words = memberWords(member, size, 16);
-    const source = values.vector(name, d3d);
+    const own = materialValue(pack, material, name);
+    const source = values.vector(name, d3d) ?? (own === undefined ? values.game.get(name) : undefined);
     if (source !== undefined) {
       words.forEach((word, i) => copy(member, word, source, name === 'unity_LightColor' ? i * 4 : 0, components));
       continue;
     }
     const decodes = name.endsWith('_HDR') && reflection?.textures.some((texture) => texture.name === name.slice(0, -4));
     const constant = CONSTANTS[name] ?? (decodes === true ? HDR_DECODE : undefined);
-    const value = constant ?? materialValue(pack, material, name);
+    const value = constant ?? own;
     if (value === undefined) plan.unresolved.push(name);
     if (constant === undefined && animated.has(name))
       plan.properties.set(name, { member, value: value ?? [0, 0, 0, 0] });

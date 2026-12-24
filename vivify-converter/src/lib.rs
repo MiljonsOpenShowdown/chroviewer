@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Vivify map bundles to a BSRVIVPK pack plus GLSL ES 3.00 programs, over a plain C ABI.
 
+mod components;
 mod geometry;
 mod glsl;
 
@@ -8,11 +9,12 @@ use std::cell::RefCell;
 
 use bsr_vivify::convert::{self, Conversion};
 use bsr_vivify::pack::{Pack, Request};
+use components::Components;
 use serde_json::json;
 
 #[derive(Default)]
 struct State {
-    conversion: Option<Conversion>,
+    conversion: Option<(Conversion, Components)>,
     output: Vec<u8>,
 }
 
@@ -71,7 +73,10 @@ pub unsafe extern "C" fn begin(
         *state = State::default();
         let result = serde_json::from_slice::<Request>(request)
             .map_err(|e| format!("Vivify request: {e}"))
-            .and_then(|request| convert::begin(win, &request, &now))
+            .and_then(|request| {
+                let components = Components::read(win, &request);
+                Ok((convert::begin(win, &request, &now)?, components))
+            })
             .map(|conversion| state.conversion = Some(conversion));
         status(state, result)
     })
@@ -83,7 +88,7 @@ pub extern "C" fn android_wanted() -> u32 {
         state
             .conversion
             .as_ref()
-            .map_or(0, |c| c.android_wanted() as u32)
+            .map_or(0, |(c, _)| c.android_wanted() as u32)
     })
 }
 
@@ -94,9 +99,10 @@ pub unsafe extern "C" fn finish(android_ptr: *const u8, android_len: usize) -> u
     let android = input(android_ptr, android_len);
     STATE.with_borrow_mut(|state| {
         let result = match state.conversion.take() {
-            Some(conversion) => {
+            Some((conversion, components)) => {
                 let android = (!android.is_empty()).then_some(android);
-                output(conversion.finish(android, &now)).map(|bytes| state.output = bytes)
+                output(conversion.finish(android, &now), components)
+                    .map(|bytes| state.output = bytes)
             }
             None => Err("Vivify conversion not started".to_string()),
         };
@@ -114,8 +120,8 @@ pub extern "C" fn output_len() -> usize {
     STATE.with_borrow(|state| state.output.len())
 }
 
-/// u32 JSON length, the JSON, zeros to a multiple of 16, the unchanged pack.
-fn output(pack_bytes: Vec<u8>) -> Result<Vec<u8>, String> {
+/// u32 JSON length, the JSON, zeros to a multiple of 16, the unchanged pack, the blobs of the components.
+fn output(pack_bytes: Vec<u8>, components: Components) -> Result<Vec<u8>, String> {
     let mut pack = Pack::from_vec(pack_bytes.clone())?;
     pack.load_all()?;
     let programs: Vec<_> = pack
@@ -132,12 +138,16 @@ fn output(pack_bytes: Vec<u8>) -> Result<Vec<u8>, String> {
             translated.unwrap_or_else(|error| json!({ "error": error }))
         })
         .collect();
-    let header = json!({ "programs": programs }).to_string();
+    let head_len = u32::from_le_bytes(pack_bytes[12..16].try_into().unwrap()) as usize;
+    let data_len = pack_bytes.len() - (16 + head_len).next_multiple_of(16);
+    let (components, blobs) = components.finish(&pack.tables, data_len);
+    let header = json!({ "programs": programs, "components": components }).to_string();
     let pack_at = (4 + header.len()).next_multiple_of(16);
-    let mut out = Vec::with_capacity(pack_at + pack_bytes.len());
+    let mut out = Vec::with_capacity(pack_at + pack_bytes.len() + blobs.len());
     out.extend_from_slice(&(header.len() as u32).to_le_bytes());
     out.extend_from_slice(header.as_bytes());
     out.resize(pack_at, 0);
     out.extend_from_slice(&pack_bytes);
+    out.extend_from_slice(&blobs);
     Ok(out)
 }

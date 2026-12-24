@@ -10,20 +10,30 @@ import {
   Quaternion,
   type Scene,
   Vector3,
+  type Texture,
   type WebGLRenderer,
 } from 'three';
 
+import type { PointSampleContext } from '../../core/animation/point-definition';
 import { VivifyAssignments } from '../../core/vivify-assign';
 import { vivifyCullingAccepts, type VivifyCulling } from '../../core/vivify-camera';
-import type { VivifyMap } from '../../core/vivify-data';
+import { sampleVivifySetting, type VivifyMap, type VivifyProviders } from '../../core/vivify-data';
+import type { FogUniforms } from '../bloomfog/pipeline';
 import type { VivifyPack } from './pack';
 import { PrefabAnimation } from './prefab-animation';
 import { loadVivify } from './vivify-assets';
 import { readsMissingScreen, unsupportedVivifyScreenTextures, vivifyBlitMaterials, VivifyBlits } from './vivify-blits';
 import { VivifyCameras } from './vivify-cameras';
-import { vivifyGrabName, VivifyGrabs } from './vivify-grabs';
+import { unsupportedVivifyComponents, VivifyLods } from './vivify-components';
 import { acquireVivifyGpu, vivifyLoadSteps, type VivifyDraw, type VivifyGpu } from './vivify-gpu';
-import { setVivifyAmbient, unsupportedVivifyLights, VivifyLighting } from './vivify-lights';
+import { vivifyGrabName, VivifyGrabs } from './vivify-grabs';
+import {
+  hasVivifyPixelLights,
+  setVivifyAmbient,
+  setVivifyFog,
+  unsupportedVivifyLights,
+  VivifyLighting,
+} from './vivify-lights';
 import {
   vivifyObjectParent,
   VivifyObjectProperties,
@@ -37,9 +47,18 @@ import {
   VivifyParticles,
   type VivifyParticleSlot,
 } from './vivify-particles';
+import {
+  hasVivifyCameras,
+  placeVivifyCamera,
+  unsupportedVivifyCameras,
+  VivifyPrefabCameras,
+  type VivifyCameraInstance,
+  type VivifyPrefabCamera,
+} from './vivify-prefab-cameras';
 import { vivifyAnimatorInputs, VivifyPropertyValues } from './vivify-property-values';
 import { vivifyRenderOrder } from './vivify-render-state';
-import { VivifySkin } from './vivify-skin';
+import type { VivifySkin } from './vivify-skin';
+import { vivifyRenderTexture, type VivifyRenderTexture } from './vivify-textures';
 import { vivifyPrefabTrackPlacement } from './vivify-tracks';
 import {
   vivifyBlockMemory,
@@ -64,17 +83,25 @@ interface Part extends ShaderDraw {
   particle: VivifyParticleSlot | undefined;
   skin: VivifySkin | undefined;
   lightBounds?: Box3;
+  /** Of a ForwardAdd draw: one part for each light, this one first. */
+  lights?: Part[];
 }
 
 interface Instance {
   animation: PrefabAnimation;
   tracks?: readonly string[];
+  /** The song time that the animation, the matrices and the bones hold, and whether it shows then. */
+  sampled?: number;
+  shown?: boolean;
   root: Object3D;
   worlds: Matrix4[];
   parts: Part[];
   /** Its index in the particle module, -1 for none. */
   particles: number;
   skins: VivifySkin[];
+  /** Another object when a matrix of an instance with skins changed. */
+  pose: object;
+  lods: VivifyLods;
   /** The parent of an assigned gameplay object. */
   parent: Matrix4 | undefined;
 }
@@ -98,15 +125,28 @@ interface SwitchedTexture {
   texture: VivifyDraw['shader']['textures'][number];
 }
 
+/** A prefab's camera, for which a frame is attached. */
+export interface VivifyCameraView {
+  mask: number;
+  /** What it draws into, which it cannot see; undefined for the headset. */
+  texture?: VivifyRenderTexture;
+  /** The height of the whole target; the camera can fill a part of it. */
+  height: number;
+}
+
 const FRAME_BLOCK_SIZE = 16;
 const MAX_TRAIL_ROWS = 4096;
+/** The game's layer of the sabers. */
+const SABER_LAYER = 12;
 
 const position = new Vector3();
+const previousWorld = new Matrix4();
 const rotation = new Quaternion();
 const scale = new Vector3();
 const eye = new Vector3();
 const identity = new Matrix4();
 const cameraWorld = new Matrix4();
+const projection = new Matrix4();
 
 const reportedMaps = new WeakSet<VivifyMap>();
 const reportedAssets = new WeakSet<VivifyMap>();
@@ -125,15 +165,33 @@ function unsupportedMovement(map: VivifyMap, pack: VivifyPack) {
     asset === null ? [] : [...(map.materialWrites.get(asset)?.values() ?? [])],
   );
   return [
-    ...count('humanoid animation curves', targets.filter((t) => typeof t !== 'string' && 'Human' in t).length),
+    ...count('other animation curves', targets.filter((t) => typeof t !== 'string' && 'Other' in t).length),
     ...count(
-      'camera or other animation curves',
-      targets.filter((t) => typeof t !== 'string' && ('Camera' in t || 'Other' in t)).length,
+      'root motion curves of humanoid clips',
+      Object.values(pack.prefabs).some((nodes) => nodes.some(({ animator }) => animator?.apply_root_motion === true))
+        ? targets.filter((t) => typeof t !== 'string' && 'Human' in t && t.Human < 7).length
+        : 0,
     ),
     ...count('animator events without a prefab', map.animatorEvents.filter(({ id }) => !ids.has(id)).length),
     ...count('global keywords', [...map.globalWrites.values()].filter(({ type }) => type === 'Keyword').length),
     ...count('keywords of post-processing materials', onBlits.filter(({ type }) => type === 'Keyword').length),
   ];
+}
+
+/** Unity's automatic lights are pixel lights when the pixel light count is above 0. */
+const automaticPixelLights = (map: VivifyMap) =>
+  map.pixelLightCount.some(({ points }) =>
+    points.some(({ value, expression }) => value[0] > 0 || expression !== undefined),
+  );
+
+const isSeen = (mask: number | undefined, layer: number) => mask === undefined || ((mask >>> layer) & 1) === 1;
+
+const showsPicture = ({ own, written }: SwitchedTexture['texture']) =>
+  [own, ...written.values()].some((texture) => vivifyRenderTexture(texture) !== undefined);
+
+function hidePart({ mesh, lights }: Part) {
+  mesh.visible = false;
+  for (const { mesh } of lights ?? []) mesh.visible = false;
 }
 
 /** What a map asks for that is not drawn yet. */
@@ -167,15 +225,16 @@ function unsupported(map: VivifyMap, pack: VivifyPack, assets: readonly string[]
       pack.materials.filter(({ passes }, i) => materials.has(i) && passes.some(missingScreen)).length,
     ),
     ...unsupportedVivifyParticles(nodes, pack.clips),
-    ...unsupportedVivifyLights(nodes),
+    ...unsupportedVivifyLights(nodes, automaticPixelLights(map)),
     ...count('reflection probes', nodes.filter(({ probe }) => probe != null).length),
-    ...count('cameras', nodes.filter(({ camera }) => camera != null).length),
+    ...unsupportedVivifyCameras(nodes),
+    ...unsupportedVivifyComponents(nodes),
     ...count('videos', nodes.filter(({ video }) => video != null).length),
-    ...count('text', renderers.filter(({ kind }) => kind === 'text').length),
     ...count('meshes of the game', renderers.filter(({ mesh }) => mesh !== null && 'Game' in mesh).length),
-    ...count('GrabPass on Blit materials', [...blits].filter((asset) =>
-      (pack.materials[pack.materialNames[asset] ?? -1]?.grabs?.length ?? 0) > 0,
-    ).length),
+    ...count(
+      'GrabPass on Blit materials',
+      [...blits].filter((asset) => (pack.materials[pack.materialNames[asset] ?? -1]?.grabs?.length ?? 0) > 0).length,
+    ),
   ];
 }
 
@@ -205,6 +264,10 @@ export class VivifyScene {
   private particles: VivifyParticles | null = null;
   private properties: VivifyPropertyValues | null = null;
   private textures: SwitchedTexture[] = [];
+  /** The cameras of the prefabs; null without one. */
+  prefabCameras: VivifyPrefabCameras | null = null;
+  /** The parts that can show a RenderTexture. */
+  private pictureParts: { instance: Instance; part: Part }[] = [];
   private ready = false;
   private disposed = false;
 
@@ -215,7 +278,14 @@ export class VivifyScene {
   /** By plan: the offset of a shared block in this frame, 0 for not written yet. */
   private sharedOffsets = new Uint32Array();
 
-  constructor(private readonly map: VivifyMap) {
+  private readonly settingProviders: VivifyProviders | undefined;
+
+  constructor(
+    private readonly map: VivifyMap,
+    private readonly providers?: PointSampleContext,
+    private readonly fog?: FogUniforms,
+  ) {
+    this.settingProviders = providers && { context: providers, songBpm: map.songBpm };
     this.cameras = map.cameras.length > 0 || map.cameraWrites.has('_Main') ? new VivifyCameras(map) : null;
     this.assignedAssets = new Set(
       map.assigns.flatMap(({ asset, trail }) => (asset !== null && trail === undefined ? [asset] : [])),
@@ -248,11 +318,17 @@ export class VivifyScene {
   }
 
   private async prepare(renderer: WebGLRenderer, pack: VivifyPack) {
-    const properties = new VivifyPropertyValues(this.map, pack);
+    const properties = new VivifyPropertyValues(this.map, pack, this.settingProviders);
     this.properties = properties;
     const blits = vivifyBlitMaterials(this.map);
-    const grabNames = new Set(pack.materials.flatMap(({ grabs }) => (grabs ?? []).map(({ name }) => vivifyGrabName(name))));
-    const namedTextures = new Set([...this.map.namedTextures.map(({ id }) => id), ...this.map.screenTextures, ...grabNames]);
+    const grabNames = new Set(
+      pack.materials.flatMap(({ grabs }) => (grabs ?? []).map(({ name }) => vivifyGrabName(name))),
+    );
+    const namedTextures = new Set([
+      ...this.map.namedTextures.map(({ id }) => id),
+      ...this.map.screenTextures,
+      ...grabNames,
+    ]);
     const { gpu: resources, release } = acquireVivifyGpu(
       renderer,
       pack,
@@ -262,6 +338,10 @@ export class VivifyScene {
       this.assignedAssets.size > 0,
       this.trailMaterials,
       [...namedTextures].sort(),
+      hasVivifyPixelLights(
+        this.assets.flatMap((asset) => pack.prefabs[asset] ?? []),
+        automaticPixelLights(this.map),
+      ),
     );
     const gpu = { renderer, resources, release };
     this.gpu = gpu;
@@ -308,22 +388,39 @@ export class VivifyScene {
     }
     const step = vivifyLoadSteps();
     const instances: Instance[] = [];
-    for (const event of this.map.prefabs) {
+    // from here on, so that a stop of the loading releases their skins
+    this.instances = instances;
+    const cameraInstances: VivifyCameraInstance[] = [];
+    for (const [index, event] of this.map.prefabs.entries()) {
       const draws = resources.draws.get(event.asset) ?? [];
-      const inputs = vivifyAnimatorInputs(this.map.animatorEvents, event, pack);
-      const placeRoot = vivifyPrefabTrackPlacement(this.map, event);
+      const inputs = vivifyAnimatorInputs(this.map.animatorEvents, event, pack, this.settingProviders);
+      const placeRoot = vivifyPrefabTrackPlacement(this.map, event, this.providers);
       const handle = particles?.add(event, inputs, placeRoot) ?? -1;
-      if (draws.length > 0 || handle >= 0) {
+      const lit = pack.prefabs[event.asset]?.some(({ lights }) => (lights?.length ?? 0) > 0) === true;
+      if (draws.length > 0 || handle >= 0 || lit || hasVivifyCameras(pack.prefabs[event.asset])) {
         const animation = new PrefabAnimation(pack, event, inputs, placeRoot);
-        const instance = this.createInstance(pack, animation, draws, resources, handle, properties);
+        const instance = this.createInstance(
+          animation,
+          draws,
+          resources,
+          handle,
+          properties,
+          `${String(index)}/${event.asset}`,
+        );
         instance.tracks = event.tracks;
+        if (hasVivifyCameras(animation.nodes))
+          cameraInstances.push({
+            animation,
+            worlds: instance.worlds,
+            span: [event.time, event.destroyed ?? Infinity],
+            sample: (time) => this.sample(instance, time),
+          });
         instances.push(instance);
       }
       await step();
       if (this.gpu !== gpu) return;
     }
     const gl = renderer.getContext() as WebGL2RenderingContext;
-    this.instances = instances;
     const textures = new Map<object, SwitchedTexture>();
     for (const draw of [...resources.draws.values(), ...resources.trailDraws.values()].flat()) {
       for (const texture of draw.shader.textures) {
@@ -333,6 +430,16 @@ export class VivifyScene {
       }
     }
     this.textures = [...textures.values()];
+    if (cameraInstances.length > 0) {
+      this.pictureParts = instances.flatMap((instance) =>
+        instance.parts
+          .filter(({ draw }) => draw.shader.textures.some(showsPicture))
+          .map((part) => ({ instance, part })),
+      );
+      this.prefabCameras = new VivifyPrefabCameras(pack, cameraInstances, (time, mask) =>
+        this.picturesSeen(time, mask),
+      );
+    }
     this.root.clear();
     for (const { root } of instances) this.root.add(root);
     this.buffer = gl.createBuffer();
@@ -352,17 +459,19 @@ export class VivifyScene {
       },
       grabs: this.grabs,
       grabNames: this.grabNames,
+      providers: this.settingProviders,
     });
     this.ready = true;
   }
 
   private createInstance(
-    pack: VivifyPack,
     animation: PrefabAnimation,
     draws: VivifyDraw[],
-    { plans }: VivifyGpu,
+    { plans, skinning }: VivifyGpu,
     particles: number,
     properties: VivifyPropertyValues,
+    /** The views that give the same one share the skins; null for skins of this instance only. */
+    shareKey: string | null,
     objectProperties?: VivifyObjectProperties,
   ): Instance {
     const root = new Object3D();
@@ -387,7 +496,7 @@ export class VivifyScene {
       let skin: VivifySkin | undefined;
       if (skinned !== null) {
         const key = `${String(node)}/${String(skinned.mesh)}`;
-        skin = skins.get(key) ?? new VivifySkin(pack, skinned, node);
+        skin = skins.get(key) ?? skinning.acquire(skinned, node, shareKey && `${shareKey}/${key}`);
         skins.set(key, skin);
       }
       const bounds = skinned?.bounds;
@@ -420,6 +529,8 @@ export class VivifyScene {
       parts,
       particles,
       skins: [...skins.values()],
+      pose: {},
+      lods: new VivifyLods(animation.nodes),
       parent: undefined,
     };
   }
@@ -450,12 +561,63 @@ export class VivifyScene {
     }
   }
 
+  /** The state of an instance at a time; false where the prefab does not exist. */
+  private sample(instance: Instance, time: number) {
+    if (instance.sampled !== time) {
+      instance.sampled = time;
+      instance.shown = instance.animation.sample(time);
+      if (instance.shown) placeInstance(instance);
+    }
+    return instance.shown === true;
+  }
+
+  /** Whether the part of a sampled instance is on, as far as that does not depend on the lights. */
+  private isPartOn({ animation }: Instance, { draw, swap }: Part, time: number) {
+    const { node } = draw;
+    const enabled = animation.rendererEnabled[node] ?? -1;
+    const swapped = swap?.material ?? -1;
+    return (
+      animation.active[node] === 1 &&
+      (enabled === -1 ? draw.rendererEnabled : enabled === 1) &&
+      (swapped === -1 ? draw.ownMaterial : swapped === draw.material) &&
+      draw.keywords.every(
+        ([name, on]) => name === 'VERTEXLIGHT_ON' || this.properties?.keyword(draw.material, name, time) === on,
+      )
+    );
+  }
+
+  /** The RenderTextures on what a camera with this culling mask can see; the main camera and its Blits without one. */
+  private picturesSeen(time: number, mask?: number) {
+    const seen = new Set<VivifyRenderTexture>();
+    const add = (texture: Texture) => {
+      const picture = vivifyRenderTexture(texture);
+      if (picture !== undefined) seen.add(picture);
+    };
+    const addPart = ({ draw }: Part) => {
+      for (const { name, own, written } of draw.shader.textures)
+        add(written.get(this.properties?.texture(draw.material, name, time) ?? '') ?? own);
+    };
+    for (const { instance, part } of this.pictureParts) {
+      const layer = instance.animation.nodes[part.draw.node]?.layer ?? 0;
+      if (isSeen(mask, layer) && this.sample(instance, time) && this.isPartOn(instance, part, time)) addPart(part);
+    }
+    // the gameplay objects are those of the last beginObjects
+    if (time === this.objectTime) {
+      for (const { instance } of this.activeObjects) instance.parts.forEach(addPart);
+      if (isSeen(mask, SABER_LAYER)) for (const { parts } of this.activeTrails) parts.forEach(addPart);
+    }
+    if (mask === undefined) this.blits?.texturesAt(time).forEach(add);
+    return seen;
+  }
+
   /** Clears last frame's assignments and returns the sink for this frame's gameplay objects. */
   beginObjects(time: number, culling?: VivifyCulling | null): DrawVivifyGameplay | undefined {
+    // what the placement of a prefab reads can change while the time stands still
+    for (const instance of this.instances) instance.sampled = undefined;
     for (const { instance } of this.activeObjects) instance.root.visible = false;
     this.activeObjects.length = 0;
     for (const pool of this.objectPools.values()) pool.used = 0;
-    for (const { parts } of this.activeTrails) for (const { mesh } of parts) mesh.visible = false;
+    for (const { parts } of this.activeTrails) parts.forEach(hidePart);
     this.activeTrails.length = 0;
     for (const pool of this.trailPools.values()) pool.used = 0;
     this.objectTime = time;
@@ -480,12 +642,12 @@ export class VivifyScene {
         const { resources } = gpu;
         const animation = new PrefabAnimation(loaded.pack, { asset, time: 0, tracks: [] });
         const instance = this.createInstance(
-          loaded.pack,
           animation,
           resources.draws.get(asset) ?? [],
           resources,
           -1,
           properties,
+          null,
           values,
         );
         assigned = { instance, properties: values, parent: new Matrix4(), start: 0 };
@@ -562,7 +724,8 @@ export class VivifyScene {
 
   /**
    * Puts the prefabs of `time` (song seconds) into the scene until `detach`. The camera's matrices must be up to date;
-   * width and height are those of the target that the scene is drawn into.
+   * width and height are those of the target that the scene is drawn into. With a view it is drawn as a prefab's
+   * camera sees it, without Blits.
    */
   attach(
     scene: Scene,
@@ -573,6 +736,7 @@ export class VivifyScene {
     height: number,
     capture = false,
     culling?: VivifyCulling | null,
+    view?: VivifyCameraView,
   ) {
     if (this.gpu !== null && this.gpu.renderer !== renderer) this.releaseGpu();
     this.frameTime = time;
@@ -592,26 +756,25 @@ export class VivifyScene {
     }
     const { resources } = gpu;
     resources.values.setFrame(camera, time, width, height);
+    if (this.fog !== undefined) resources.setFog(this.fog);
     eye.fromArray(resources.values.cameraPosition);
+    projection.copy(camera.projectionMatrix);
     this.sharedOffsets.fill(0);
     this.used = 0;
-    this.reserveFrame(height);
+    this.reserveFrame(view?.height ?? height);
     let index = 0;
-    for (const instance of this.instances) {
-      instance.root.visible = vivifyCullingAccepts(culling, instance.tracks) && instance.animation.sample(time);
-      if (!instance.root.visible) continue;
-      placeInstance(instance);
-      for (const skin of instance.skins) skin.update(instance.worlds);
-    }
+    for (const instance of this.instances)
+      instance.root.visible = vivifyCullingAccepts(culling, instance.tracks) && this.sample(instance, time);
     for (const { instance, start } of this.activeObjects) {
       instance.root.visible = instance.animation.sample(Math.max(0, time - start));
-      if (!instance.root.visible) continue;
-      placeInstance(instance);
-      for (const skin of instance.skins) skin.update(instance.worlds);
+      if (instance.root.visible) placeInstance(instance);
     }
     this.properties?.update(time);
     if (this.cameras !== null) this.blits?.setExternalTextures(this.cameras.textures);
-    const passes = this.blits?.update(time, width, height, renderer.capabilities.maxTextureSize, capture);
+    const passes =
+      view === undefined
+        ? this.blits?.update(time, width, height, renderer.capabilities.maxTextureSize, capture)
+        : undefined;
     this.blits?.setTexelSizes(resources.values, width, height);
     for (const { material, texture } of this.textures) {
       const asset = this.properties?.texture(material, texture.name, time);
@@ -620,35 +783,43 @@ export class VivifyScene {
     }
     this.updateParticles(camera, time);
     // the light values need every instance's matrices, the blocks need the light values
-    setVivifyAmbient(resources.values, this.map.ambient, time);
+    setVivifyAmbient(resources.values, this.map.ambient, time, this.settingProviders);
+    setVivifyFog(resources.values, this.map.fog, time, this.settingProviders);
     this.lighting.update(
       resources.values,
       this.activeObjects.length === 0
         ? this.instances
         : [...this.instances, ...this.activeObjects.map(({ instance }) => instance)],
+      Math.trunc(sampleVivifySetting(this.map.pixelLightCount, time, this.settingProviders)?.[0] ?? 0),
     );
     for (const instance of this.instances) {
-      if (instance.root.visible) this.updateInstance(instance, resources, time, index);
+      if (instance.root.visible) this.updateInstance(instance, resources, time, index, view);
       index += instance.parts.length;
     }
     for (const { instance } of this.activeObjects) {
-      if (instance.root.visible) this.updateInstance(instance, resources, time, index);
+      if (instance.root.visible) this.updateInstance(instance, resources, time, index, view);
       index += instance.parts.length;
     }
+    resources.skinning.flush();
     if (this.activeTrails.length > 0) {
       resources.values.setObject(identity);
       const vertexLight = this.lighting.apply(resources.values, 0, identity);
       for (const { parts } of this.activeTrails) {
         for (const part of parts) {
           const { mesh, draw } = part;
-          mesh.visible = draw.keywords.every(
-            ([name, on]) =>
-              (name === 'VERTEXLIGHT_ON' ? vertexLight : this.properties?.keyword(draw.material, name, time)) === on,
-          );
+          hidePart(part);
+          mesh.visible =
+            isSeen(view?.mask, SABER_LAYER) &&
+            !readsOwnTarget(part, view) &&
+            draw.keywords.every(
+              ([name, on]) =>
+                (name === 'VERTEXLIGHT_ON' ? vertexLight : this.properties?.keyword(draw.material, name, time)) === on,
+            );
           if (!mesh.visible) continue;
           mesh.matrixWorld.elements[10] = -1;
           mesh.renderOrder = vivifyRenderOrder(draw.queue, 0, index++);
-          this.writeBlocks(part, resources.plans);
+          if (draw.pixelLight) this.drawPixelLights(part, resources, 0);
+          else this.writeBlocks(part, resources.plans);
         }
       }
     }
@@ -683,6 +854,20 @@ export class VivifyScene {
     this.root.removeFromParent();
   }
 
+  /** Puts `view` at a prefab's camera. One without a RenderTexture has the field of view of the headset. */
+  placePrefabCamera(
+    view: PerspectiveCamera,
+    { instance, node, camera }: VivifyPrefabCamera,
+    time: number,
+    aspect: number,
+    headsetFov: number,
+  ) {
+    instance.sample(time);
+    const own = instance.animation.camera(node, camera);
+    const settings = camera.target === null ? { ...own, orthographic: false, fov: headsetFov } : own;
+    placeVivifyCamera(view, instance.worlds[node] ?? identity, settings, aspect);
+  }
+
   /** Simulates the particle systems and builds their geometry for this camera. */
   private updateParticles(camera: PerspectiveCamera, time: number) {
     if (this.particles === null) return;
@@ -700,13 +885,38 @@ export class VivifyScene {
       console.info(`Vivify: not drawn yet: ${warning}`);
   }
 
+  /** Draws a ForwardAdd part once for each light of the last `lighting.apply`. */
+  private drawPixelLights(part: Part, { values, plans }: VivifyGpu, layer: number) {
+    const lights = (part.lights ??= [part]);
+    const { mesh } = part;
+    hidePart(part);
+    for (let index = 0; this.lighting.setPixel(values, index); index++) {
+      let copy = lights[index];
+      if (copy === undefined) {
+        copy = { ...part, mesh: new Mesh(mesh.geometry, mesh.material), offsets: new Uint32Array(part.offsets.length) };
+        this.setupPart(copy, plans);
+        mesh.parent?.add(copy.mesh);
+        lights.push(copy);
+      }
+      copy.mesh.visible = true;
+      copy.mesh.geometry = mesh.geometry;
+      copy.mesh.matrixWorld.copy(mesh.matrixWorld);
+      copy.mesh.renderOrder = mesh.renderOrder;
+      this.writeBlocks(copy, plans);
+    }
+    this.lighting.setBase(values, layer);
+  }
+
   private updateInstance(
-    { animation, worlds, parts }: Instance,
-    { values, plans }: VivifyGpu,
+    instance: Instance,
+    resources: VivifyGpu,
     time: number,
     firstIndex: number,
+    view: VivifyCameraView | undefined,
   ) {
-    const { active } = animation;
+    const { animation, worlds, parts, lods } = instance;
+    const { values, plans } = resources;
+    lods.update(worlds, animation.active, eye, projection);
     let objectNode = -1;
     let lightNode = -2;
     let lightBounds: Box3 | undefined;
@@ -716,17 +926,15 @@ export class VivifyScene {
     for (let i = 0; i < parts.length; i++) {
       const part = parts[i];
       if (part === undefined) continue;
-      const { draw, mesh, swap, particle, skin } = part;
+      const { draw, mesh, particle, skin } = part;
       const { node } = draw;
-      const enabled = animation.rendererEnabled[node] ?? -1;
-      const swapped = swap?.material ?? -1;
+      hidePart(part);
+      const layer = animation.nodes[node]?.layer ?? 0;
       mesh.visible =
-        active[node] === 1 &&
-        (enabled === -1 ? draw.rendererEnabled : enabled === 1) &&
-        (swapped === -1 ? draw.ownMaterial : swapped === draw.material) &&
-        draw.keywords.every(
-          ([name, on]) => name === 'VERTEXLIGHT_ON' || this.properties?.keyword(draw.material, name, time) === on,
-        );
+        isSeen(view?.mask, layer) &&
+        lods.hidden[node] === 0 &&
+        !readsOwnTarget(part, view) &&
+        this.isPartOn(instance, part, time);
       if (particle !== undefined) {
         mesh.geometry = particle.geometry;
         mesh.visible &&= particle.count > 0;
@@ -736,7 +944,6 @@ export class VivifyScene {
       const world = particle === undefined ? worlds[objectAt] : identity;
       if (!mesh.visible || world === undefined) continue;
       const object = particle === undefined ? objectAt : -1;
-      const layer = animation.nodes[node]?.layer ?? 0;
       if (
         lightNode !== object ||
         lightBounds !== part.lightBounds ||
@@ -757,6 +964,7 @@ export class VivifyScene {
       }
       mesh.visible = draw.keywords.every(([name, on]) => name !== 'VERTEXLIGHT_ON' || on === vertexLight);
       if (!mesh.visible) continue;
+      if (skin !== undefined) resources.skinning.update(skin, worlds, instance.pose, animation.shapeWeights[node]);
       if (object < 0 || objectNode !== object) {
         objectNode = object;
         values.setObject(world);
@@ -770,8 +978,10 @@ export class VivifyScene {
           eye,
         ),
         firstIndex + i,
+        animation.nodes[node]?.sorting,
       );
-      this.writeBlocks(part, plans);
+      if (draw.pixelLight) this.drawPixelLights(part, resources, layer);
+      else this.writeBlocks(part, plans);
     }
   }
 
@@ -846,10 +1056,13 @@ export class VivifyScene {
     this.grabNames = undefined;
     this.detach();
     this.root.clear();
-    for (const { skins } of this.instances) for (const skin of skins) skin.dispose();
+    const skinning = this.gpu?.resources.skinning;
+    for (const { skins } of this.instances) for (const skin of skins) skinning?.release(skin);
     this.instances = [];
+    this.prefabCameras = null;
+    this.pictureParts = [];
     for (const { entries } of this.objectPools.values())
-      for (const { instance } of entries) for (const skin of instance.skins) skin.dispose();
+      for (const { instance } of entries) for (const skin of instance.skins) skinning?.release(skin);
     this.objectPools.clear();
     this.activeObjects.length = 0;
     for (const { entries } of this.trailPools.values()) for (const { geometry } of entries) geometry.geometry.dispose();
@@ -877,14 +1090,23 @@ export class VivifyScene {
   }
 }
 
+/** Whether the part shows the RenderTexture that the camera draws into. Call after the textures of the frame are set. */
+function readsOwnTarget({ draw }: Part, view: VivifyCameraView | undefined) {
+  const own = view?.texture?.target.texture;
+  return own !== undefined && draw.shader.textures.some(({ uniform }) => uniform.value === own);
+}
+
 /** The world matrices of the active nodes, in Unity's space. */
-function placeInstance({ animation, worlds, skins, parent: objectParent }: Instance) {
+function placeInstance(instance: Instance) {
+  const { animation, worlds, skins, parent: objectParent } = instance;
   const { nodes, active } = animation;
+  let changed = false;
   for (let i = 0; i < nodes.length; i++) {
     const node = nodes[i];
     const world = worlds[i];
     // a bone can be inactive
     if (node === undefined || world === undefined || (active[i] === 0 && skins.length === 0)) continue;
+    if (skins.length > 0) previousWorld.copy(world);
     position.fromArray(animation.position, i * 3);
     rotation.fromArray(animation.rotation, i * 4);
     scale.fromArray(animation.scale, i * 3);
@@ -892,7 +1114,9 @@ function placeInstance({ animation, worlds, skins, parent: objectParent }: Insta
     const parent = node.parent === null ? (objectParent ?? animation.trackParent) : worlds[node.parent];
     if (parent !== undefined) world.premultiply(parent);
     if (node.position_only) world.makeTranslation(position.setFromMatrixPosition(world));
+    if (skins.length > 0 && !previousWorld.equals(world)) changed = true;
   }
+  if (changed) instance.pose = {};
 }
 
 /** Leaves three.js's idea of the state true again. */

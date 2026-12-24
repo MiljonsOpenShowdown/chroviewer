@@ -1,7 +1,23 @@
 // Ported from BeatLeader-Replayer (GPL-3.0-or-later), crates/bsr-engine/src/vivify/lights/, changed for WebGL2/three.js
-import { Box3, Frustum, Matrix4, Sphere, Vector3 } from 'three';
+import {
+  Box3,
+  DataTexture,
+  DataUtils,
+  Frustum,
+  HalfFloatType,
+  LinearFilter,
+  Matrix4,
+  RGBAFormat,
+  Sphere,
+  Vector3,
+} from 'three';
 
-import { sampleVivifySetting, type VivifyAmbientSettings } from '../../core/vivify-data';
+import {
+  sampleVivifySetting,
+  type VivifyAmbientSettings,
+  type VivifyFogSettings,
+  type VivifyProviders,
+} from '../../core/vivify-data';
 import { gammaToLinear } from '../game-stage/stage-lights';
 import type { VivifyLight, VivifyNode } from './pack';
 import type { VivifyValues } from './vivify-uniforms';
@@ -43,8 +59,26 @@ const localInverse = new Matrix4();
 const scale = new Vector3();
 const identity = new Matrix4();
 
-/** The reference renderer keeps four ForwardAdd entries in each camera's light table. */
-export const VIVIFY_PIXEL_LIGHT_LIMIT = 4;
+/** Far enough that a directional light's rays are parallel, with a square that a float can hold. */
+const DIRECTIONAL_DISTANCE = 1e9;
+
+const FALLOFF_SIZE = 1024;
+
+/** Unity's _LightTexture0 of a point light, read at (distance / range)². */
+export function createVivifyFalloff() {
+  const data = new Uint16Array(FALLOFF_SIZE * 4);
+  // the last texel stays 0: no light beyond the range
+  for (let i = 0; i < FALLOFF_SIZE - 1; i++) {
+    const s = i / FALLOFF_SIZE;
+    const fade = Math.min(1, (1 - s) / 0.36);
+    data.fill(DataUtils.toHalfFloat(fade / (1 + 25 * s)), i * 4, i * 4 + 4);
+  }
+  const texture = new DataTexture(data, FALLOFF_SIZE, 1, RGBAFormat, HalfFloatType);
+  texture.magFilter = LinearFilter;
+  texture.minFilter = LinearFilter;
+  texture.needsUpdate = true;
+  return texture;
+}
 
 function spotBounds(world: Matrix4, position: Vector3, forward: Vector3, range: number, degrees: number) {
   const tangent = Math.tan((Math.min(degrees, 179) * Math.PI) / 360);
@@ -116,7 +150,6 @@ export class VivifyLighting {
   private readonly active: ActiveLight[] = [];
   private readonly candidates: { light: ActiveLight; key: number }[] = [];
   private readonly vertex: ActiveLight[] = [];
-  private readonly pixelTable: ActiveLight[] = [];
   private readonly pixels: ActiveLight[] = [];
   private main: ActiveLight | undefined;
   private pixelCount = 0;
@@ -162,11 +195,6 @@ export class VivifyLighting {
       }
     }
     this.active.sort((a, b) => this.group(a) - this.group(b));
-    this.pixelTable.length = 0;
-    const points = this.active.filter(({ kind, mode }) => kind === 2 && mode !== 2);
-    points.sort((a, b) => Number(b.mode === 1) - Number(a.mode === 1) || b.importance - a.importance);
-    const count = Math.max(pixelCount, points.filter(({ mode }) => mode === 1).length);
-    this.pixelTable.push(...points.slice(0, Math.min(count, VIVIFY_PIXEL_LIGHT_LIMIT)));
     this.pixels.length = 0;
     this.reset(values);
   }
@@ -178,6 +206,7 @@ export class VivifyLighting {
   setBase(values: VivifyValues, layer?: number) {
     const mask = layer === undefined ? -1 : 1 << Math.min(layer, 31);
     const { lightDirection, lightColor, worldToLight } = values;
+    values.fogColor.set(values.sceneFogColor);
     const main = this.main;
     if (main !== undefined && (main.mask & mask) !== 0) {
       const { x, y, z } = main.forward;
@@ -198,11 +227,15 @@ export class VivifyLighting {
     sh.forEach((value, i) => value.set(ambientSh[i] ?? []));
   }
 
-  /** Applies one ForwardAdd point light selected for the last draw. */
+  /** Applies one ForwardAdd light of the last `apply`; false after the last one. `setBase` puts the main light back. */
   setPixel(values: VivifyValues, index: number) {
     const light = this.pixels[index];
     if (light === undefined) return false;
-    values.setPointLight(light.position, light.range, light.color);
+    values.fogColor.fill(0);
+    // the pass is the POINT variant: a directional light is a point light far away that does not fall off
+    if (light.kind === 1)
+      values.setPointLight(direction.copy(light.forward).multiplyScalar(-DIRECTIONAL_DISTANCE), Infinity, light.color);
+    else values.setPointLight(light.position, light.range, light.color);
     return true;
   }
 
@@ -235,7 +268,8 @@ export class VivifyLighting {
       if (light === this.main || (this.main === undefined && light.kind === 1 && light.mode !== 2)) continue;
       if (light.mode === 1 || (light.mode !== 2 && pixels < this.pixelCount)) {
         pixels++;
-        if (this.pixelTable.includes(light)) this.pixels.push(light);
+        // the pack has no SPOT variant
+        if (light.kind !== 0) this.pixels.push(light);
       } else if (light.kind !== 1 && this.vertex.length < 4) {
         this.vertex.push(light);
       } else if (light.kind === 1) {
@@ -249,7 +283,6 @@ export class VivifyLighting {
         addSh(values.sh, direction.normalize(), light.color, attenuation);
       }
     }
-    this.pixels.sort((a, b) => this.pixelTable.indexOf(a) - this.pixelTable.indexOf(b));
     const at = pixels + this.vertex.length;
     const previous = this.candidates[at - 2]?.key;
     const current = this.candidates[at - 1]?.key;
@@ -291,13 +324,18 @@ function trilight(sky: number, equator: number, ground: number) {
 }
 
 /** unity_Ambient* and unity_SH* of `time`; all zero before the first ambient setting. */
-export function setVivifyAmbient(values: VivifyValues, settings: VivifyAmbientSettings, time: number) {
+export function setVivifyAmbient(
+  values: VivifyValues,
+  settings: VivifyAmbientSettings,
+  time: number,
+  providers?: VivifyProviders,
+) {
   const { ambientSky, ambientEquator, ambientGround, ambientSh: sh } = values;
   for (const out of [ambientSky, ambientEquator, ambientGround, ...sh]) out.fill(0);
-  const mode = sampleVivifySetting(settings.mode, time)?.[0];
-  const sky = sampleVivifySetting(settings.sky, time);
-  const equator = sampleVivifySetting(settings.equator, time);
-  const ground = sampleVivifySetting(settings.ground, time);
+  const mode = sampleVivifySetting(settings.mode, time, providers)?.[0];
+  const sky = sampleVivifySetting(settings.sky, time, providers);
+  const equator = sampleVivifySetting(settings.equator, time, providers);
+  const ground = sampleVivifySetting(settings.ground, time, providers);
   if (mode === undefined && sky === undefined && equator === undefined && ground === undefined) return;
   ambientSky.set(linear(sky ?? [0, 0, 0, 1]));
   ambientEquator.set(linear(equator ?? EQUATOR));
@@ -319,20 +357,41 @@ export function setVivifyAmbient(values: VivifyValues, settings: VivifyAmbientSe
   }
 }
 
+/** unity_FogColor and unity_FogParams of `time`; the defaults are GameCore's RenderSettings. */
+export function setVivifyFog(
+  values: VivifyValues,
+  settings: VivifyFogSettings,
+  time: number,
+  providers?: VivifyProviders,
+) {
+  const sample = (name: keyof VivifyFogSettings) => sampleVivifySetting(settings[name], time, providers);
+  const density = sample('density')?.[0] ?? 0.05;
+  const start = sample('start')?.[0] ?? 0;
+  const end = sample('end')?.[0] ?? 300;
+  const slope = end === start ? 0 : 1 / (end - start);
+  values.sceneFogColor.set(linear(sample('color') ?? [0, 0, 0, 1]));
+  values.fogColor.set(values.sceneFogColor);
+  // for exp2, exp, and the two of linear fog
+  values.fogParams.set([density / Math.sqrt(Math.LN2), density / Math.LN2, -slope, end * slope]);
+}
+
+const canBePixel = ({ render_mode: mode }: VivifyLight, automatic: boolean) => mode === 1 || (automatic && mode === 0);
+
+/** Whether a light can need the ForwardAdd passes; `automatic` is for a pixelLightCount above 0. */
+export const hasVivifyPixelLights = (nodes: readonly VivifyNode[], automatic: boolean) =>
+  nodes.some(({ lights }) =>
+    lights?.some((light) => (light.kind === 1 || light.kind === 2) && canBePixel(light, automatic)),
+  );
+
 /** What the lights of a map's prefabs ask for that is not drawn. */
-export function unsupportedVivifyLights(nodes: readonly VivifyNode[], automaticPixelLights: boolean) {
+export function unsupportedVivifyLights(nodes: readonly VivifyNode[], automatic: boolean) {
   const lights = nodes.flatMap((node) => node.lights ?? []);
   const count = (label: string, amount: number) => (amount > 0 ? [`${label} (${String(amount)})`] : []);
-  const canBePixel = ({ render_mode }: VivifyLight) => render_mode === 1 || (automaticPixelLights && render_mode === 0);
   return [
     ...count('area lights', lights.filter(({ kind }) => kind > 2).length),
     ...count(
       'per-pixel spot lights',
-      lights.filter((light) => light.kind === 0 && canBePixel(light)).length,
-    ),
-    ...count(
-      'per-pixel directional lights beyond the main light',
-      lights.filter((light) => light.kind === 1 && canBePixel(light)).length - 1,
+      lights.filter((light) => light.kind === 0 && canBePixel(light, automatic)).length,
     ),
     ...count('light shadows', lights.filter(({ shadows }) => shadows !== 0).length),
     ...count('light halos', lights.filter(({ draw_halo }) => draw_halo).length),

@@ -103,11 +103,33 @@ function blueNoiseTexture() {
   return texture;
 }
 
+/** What a camera without a main effect draws into. */
+interface CameraOutput {
+  /** Undefined: the current render target, inside `area`. */
+  target?: WebGLRenderTarget;
+  area?: { x: number; y: number; width: number; height: number };
+  /** The target takes the depth and not the colour. */
+  depthOnly?: boolean;
+  width: number;
+  height: number;
+}
+
+/** Unity's clear flags, background colour (gamma space) and viewport rect of a camera. */
+interface CameraClear {
+  clear: number;
+  background: readonly [number, number, number, number];
+  rect: readonly [number, number, number, number];
+}
+
+const MAX_CAMERA_TARGETS = 4;
+
 export class PostBloomPipeline {
   private readonly sceneTarget = renderTarget(1, 1, true);
   private readonly screenDisplacementTarget = renderTarget(1, 1, true);
   private readonly downs: WebGLRenderTarget[] = [];
   private readonly ups: WebGLRenderTarget[] = [];
+  /** By size and format. */
+  private readonly cameraTargets = new Map<string, WebGLRenderTarget>();
   private readonly noiseTexture = blueNoiseTexture();
 
   private readonly passScene = new Scene();
@@ -221,6 +243,90 @@ export class PostBloomPipeline {
     if (this.sceneTarget.samples !== msaaSamples) {
       this.sceneTarget.samples = msaaSamples;
       this.sceneTarget.dispose();
+      this.disposeCameraTargets();
+    }
+  }
+
+  private cameraTarget(width: number, height: number, { type, colorSpace }: Texture) {
+    const key = [width, height, type, colorSpace].join(' ');
+    let target = this.cameraTargets.get(key);
+    if (target === undefined) {
+      if (this.cameraTargets.size >= MAX_CAMERA_TARGETS) this.disposeCameraTargets();
+      target = renderTarget(width, height, true);
+      target.texture.type = type;
+      target.texture.colorSpace = colorSpace;
+      target.samples = this.sceneTarget.samples;
+      this.cameraTargets.set(key, target);
+    }
+    return target;
+  }
+
+  private disposeCameraTargets() {
+    for (const target of this.cameraTargets.values()) target.dispose();
+    this.cameraTargets.clear();
+  }
+
+  /**
+   * Draws cameras over each other, without bloom and Blits. `draw` renders one of them; it gets the size of its
+   * viewport.
+   */
+  renderCameras<Camera extends CameraClear>(
+    renderer: WebGLRenderer,
+    cameras: readonly Camera[],
+    { target: output, area, depthOnly = false, width, height }: CameraOutput,
+    draw: (camera: Camera, width: number, height: number) => void,
+  ) {
+    const previousTarget = renderer.getRenderTarget();
+    const previousAutoClear = renderer.autoClear;
+    renderer.getViewport(this.previousViewport);
+    renderer.getScissor(this.previousScissor);
+    const previousScissorTest = renderer.getScissorTest();
+    renderer.getClearColor(this.clearColor);
+    const previousClearAlpha = renderer.getClearAlpha();
+    renderer.autoClear = false;
+    try {
+      const target = this.cameraTarget(width, height, output?.texture ?? this.sceneTarget.texture);
+      target.viewport.set(0, 0, width, height);
+      target.scissorTest = false;
+      renderer.setRenderTarget(cameras.length === 0 && output !== undefined ? output : target);
+      renderer.setClearColor(0x000000, 0);
+      renderer.clear(true, true, true);
+      if (cameras.length === 0) return;
+      for (const camera of cameras) {
+        const { clear, background, rect } = camera;
+        const left = Math.round(Math.min(Math.max(rect[0], 0), 1) * width);
+        const bottom = Math.round(Math.min(Math.max(rect[1], 0), 1) * height);
+        const right = Math.round(Math.min(Math.max(rect[0] + rect[2], 0), 1) * width);
+        const top = Math.round(Math.min(Math.max(rect[1] + rect[3], 0), 1) * height);
+        if (right <= left || top <= bottom) continue;
+        target.viewport.set(left, bottom, right - left, top - bottom);
+        target.scissor.copy(target.viewport);
+        target.scissorTest = true;
+        renderer.setRenderTarget(target);
+        this.gameFrame?.beginView(right - left, top - bottom);
+        const [r, g, b, a] = background;
+        // the target first: three.js converts the colour for the one that is set
+        renderer.setClearColor(this.cameraClearColor.setRGB(r, g, b, SRGBColorSpace), a);
+        if (clear <= 3) renderer.clear(clear <= 2, true, true);
+        if (depthOnly) this.sceneDepth.beginPass(target);
+        draw(camera, right - left, top - bottom);
+      }
+      const depth = depthOnly && this.sceneDepth.capture(renderer);
+      renderer.setRenderTarget(output ?? previousTarget);
+      if (area !== undefined) {
+        renderer.setViewport(area.x, area.y, area.width, area.height);
+        renderer.setScissor(area.x, area.y, area.width, area.height);
+        renderer.setScissorTest(true);
+      }
+      this.copy(renderer, depth ? this.sceneDepth.texture.value : target.texture, output === undefined ? 1 : 0, depth);
+    } finally {
+      if (depthOnly) this.sceneDepth.endFrame();
+      renderer.setClearColor(this.clearColor, previousClearAlpha);
+      renderer.setRenderTarget(previousTarget);
+      renderer.setViewport(this.previousViewport);
+      renderer.setScissor(this.previousScissor);
+      renderer.setScissorTest(previousScissorTest);
+      renderer.autoClear = previousAutoClear;
     }
   }
 
@@ -233,7 +339,12 @@ export class PostBloomPipeline {
     blits: VivifyBlits | null = null,
     hud?: Object3D,
     capture = false,
-    view?: { target?: WebGLRenderTarget; depth?: WebGLRenderTarget; settings?: VivifyCameraProperties; grabs?: VivifyGrabs },
+    view?: {
+      target?: WebGLRenderTarget;
+      depth?: WebGLRenderTarget;
+      settings?: VivifyCameraProperties;
+      grabs?: VivifyGrabs;
+    },
   ) {
     renderer.getDrawingBufferSize(this.drawingBufferSize);
     const width = Math.max(1, Math.floor(view?.target?.width ?? output?.renderWidth ?? this.drawingBufferSize.x));
@@ -283,7 +394,7 @@ export class PostBloomPipeline {
           camera.layers.disable(AFTER_SCREEN_DISPLACEMENT_LAYER);
           renderer.setRenderTarget(target);
           renderer.clear(true, true, true);
-        view?.grabs?.beginPass();
+          view?.grabs?.beginPass();
           this.sceneDepth.beginPass(target);
           try {
             renderer.render(scene, camera);
@@ -293,7 +404,7 @@ export class PostBloomPipeline {
         }
         renderer.setRenderTarget(this.sceneTarget);
         renderer.clear(true, true, true);
-      view?.grabs?.beginPass();
+        view?.grabs?.beginPass();
         this.sceneDepth.beginPass(this.sceneTarget);
         renderer.render(scene, camera);
         if (view?.depth !== undefined) {
@@ -430,6 +541,7 @@ export class PostBloomPipeline {
     this.screenDisplacementTarget.dispose();
     this.screenDisplacementDepth.value.dispose();
     this.sceneDepth.dispose();
+    this.disposeCameraTargets();
     for (const target of [...this.downs, ...this.ups]) target.dispose();
     this.noiseTexture.dispose();
     this.prefilterMaterial.dispose();

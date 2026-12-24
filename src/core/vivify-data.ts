@@ -1,7 +1,8 @@
 // Ported from BeatLeader-Replayer (GPL-3.0-or-later), crates/bsr-game/src/vivify/parse.rs and crates/bsr-engine/src/vivify/load/mod.rs, changed for WebGL2/three.js
 import { easing } from './animation/easing';
-import { sampleVector4, vector4Points, type Vector4Point } from './animation/point-definition';
-import { createBpmConverter, customEventDuration, songBpmTimeToSeconds } from './beatmap/bpm';
+import { eventProviderBeat } from './animation/event-timing';
+import { sampleVector4, vector4Points, type PointSampleContext, type Vector4Point } from './animation/point-definition';
+import { createBpmConverter, customEventDuration, secondsToSongBpmTime, songBpmTimeToSeconds } from './beatmap/bpm';
 import type { MapInfo } from './beatmap/info';
 import type { BeatmapCustomDataValue, BpmEvent } from './beatmap/types';
 import { EMPTY_NOODLE_BEATMAP, type NoodleBeatmapData } from './noodle-data';
@@ -81,6 +82,9 @@ interface VivifySetting {
 /** By Unity's RenderSettings value, each in time order. */
 export type VivifyAmbientSettings = Partial<Record<'mode' | 'sky' | 'equator' | 'ground', VivifySetting[]>>;
 
+/** RenderSettings.fogColor, fogDensity, fogStartDistance and fogEndDistance, each in time order. */
+export type VivifyFogSettings = Partial<Record<'color' | 'density' | 'start' | 'end', VivifySetting[]>>;
+
 /** bsr_vivify::pack::Request */
 interface VivifyRequest {
   prefabs: string[];
@@ -117,6 +121,7 @@ export interface VivifyMap {
   noodle: NoodleBeatmapData;
   songBpm: number;
   ambient: VivifyAmbientSettings;
+  fog: VivifyFogSettings;
   pixelLightCount: VivifySetting[];
   /** Rendering settings that are not applied. */
   unsupportedSettings: string[];
@@ -157,8 +162,21 @@ const ambientSettings: Partial<Record<string, keyof VivifyAmbientSettings>> = {
   ambientGroundColor: 'ground',
 };
 
+const fogSettings: Partial<Record<string, keyof VivifyFogSettings>> = {
+  fogColor: 'color',
+  fogDensity: 'density',
+  fogStartDistance: 'start',
+  fogEndDistance: 'end',
+};
+
+/** What base providers in settings are read from. The context takes beats, the settings have song seconds. */
+export interface VivifyProviders {
+  context: PointSampleContext;
+  songBpm: number;
+}
+
 /** A running animation, else what was written last; undefined before any event. */
-export function sampleVivifySetting(events: VivifySetting[] | undefined, time: number) {
+export function sampleVivifySetting(events: VivifySetting[] | undefined, time: number, providers?: VivifyProviders) {
   let running: VivifySetting | undefined;
   let last: VivifySetting | undefined;
   let written = -Infinity;
@@ -174,7 +192,14 @@ export function sampleVivifySetting(events: VivifySetting[] | undefined, time: n
   const event = running ?? last;
   if (event === undefined) return undefined;
   const progress = event.duration > 0 ? Math.min((time - event.time) / event.duration, 1) : 1;
-  return sampleVector4(event.points, easing(progress, event.easing));
+  // as for Noodle and Chroma: at the start of an event without a duration, held from the end of one with it
+  const providerTime = eventProviderBeat(time, event.time, event.duration, 0);
+  return sampleVector4(
+    event.points,
+    easing(progress, event.easing),
+    providers?.context,
+    providers && secondsToSongBpmTime(providerTime, providers.songBpm),
+  );
 }
 
 /** The properties of a material event, or null where the mod drops the whole event. */
@@ -240,6 +265,7 @@ function parseVivifyEvents(
   const keywords = new Map<string, [string, string]>();
   const pixelLightCount: VivifySetting[] = [];
   const ambient: VivifyAmbientSettings = {};
+  const fog: VivifyFogSettings = {};
   const unsupportedSettings = new Set<string>();
   const blits: VivifyBlitEvent[] = [];
   const materialWrites: VivifyMap['materialWrites'] = new Map();
@@ -275,23 +301,25 @@ function parseVivifyEvents(
       if (category === 'duration' || category === 'easing') continue;
       for (const [key, value] of Object.entries(object(settings))) {
         const name = category === 'renderSettings' ? ambientSettings[key] : undefined;
+        const fogName = category === 'renderSettings' ? fogSettings[key] : undefined;
         const pixelLights = category === 'qualitySettings' && key === 'pixelLightCount';
         const points = vector4Points(
           (typeof value === 'number' ? [value] : value) as BeatmapCustomDataValue,
           definitions,
         );
-        if ((name === undefined && !pixelLights) || points.length === 0) {
+        // the game has it off
+        if (category === 'renderSettings' && key === 'fog' && (value === 0 || value === false)) continue;
+        if ((name === undefined && fogName === undefined && !pixelLights) || points.length === 0) {
           unsupportedSettings.add(`${category}.${key}`);
           continue;
         }
-        if (points.some((point) => point.expression !== undefined))
-          unsupportedSettings.add(`${key} from base providers`);
         // Flat (3) and Trilight (1) are known; Skybox and Custom need a probe
-        if (name === 'mode' && points.some(({ value: [mode] }) => mode !== 1 && mode !== 3))
+        if (name === 'mode' && points.some(({ value: [mode], expression }) => !expression && mode !== 1 && mode !== 3))
           unsupportedSettings.add('ambient light from a skybox or probe');
         const setting = { time, duration, easing: text(data.easing), points };
         if (pixelLights) pixelLightCount.push(setting);
         else if (name !== undefined) (ambient[name] ??= []).push(setting);
+        else if (fogName !== undefined) (fog[fogName] ??= []).push(setting);
       }
     }
   };
@@ -330,10 +358,6 @@ function parseVivifyEvents(
       material === null ? globalWrites : (materialWrites.get(material) ?? new Map<string, VivifyPropertyWrites>());
     if (material !== null) materialWrites.set(material, written);
     for (const { id, type, value, points } of entries) {
-      if (JSON.stringify(points ?? []).includes('"type":"base"')) {
-        notApplied('material properties from base providers');
-        continue;
-      }
       const writes = written.get(id) ?? { type: 'Float', values: [], textures: [] };
       written.set(id, writes);
       if (points === undefined) {
@@ -496,6 +520,7 @@ function parseVivifyEvents(
     keywords: [...keywords].sort(([left], [right]) => (left < right ? -1 : 1)).map(([, pair]) => pair),
     pixelLightCount,
     ambient,
+    fog,
     unsupportedSettings: [...unsupportedSettings].sort(),
     // stable: the same priority keeps the order of the events
     blits: blits.sort((left, right) => right.priority - left.priority),
@@ -535,6 +560,7 @@ export function createVivifyMap(
     noodle,
     songBpm: info.beatsPerMinute,
     ambient: events.ambient,
+    fog: events.fog,
     pixelLightCount: events.pixelLightCount,
     unsupportedSettings: events.unsupportedSettings,
     unsupportedEvents: events.unsupportedEvents,
@@ -551,7 +577,8 @@ export function createVivifyMap(
       game_version: null,
       keywords: events.keywords,
       textures: events.textures,
-      pixel_lights: events.pixelLightCount.some(({ points }) => points.some(({ value, expression }) => value[0] > 0 || expression !== undefined)),
+      // an Important light needs the ForwardAdd passes at every pixelLightCount, and only the bundle knows the lights
+      pixel_lights: true,
     },
     windows2019Crc: info.assetBundle?.windows2019,
     bundles: {

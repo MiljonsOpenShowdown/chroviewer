@@ -111,12 +111,26 @@ export interface VivifyMaterial {
   grabs?: { before: number; name: string }[];
 }
 
+export interface VivifyBlendShapes {
+  channels: {
+    /** Of the name of the shape */
+    hash: number;
+    /** By weight; first and count are places in `vertices`. */
+    frames: { weight: number; first: number; count: number }[];
+  }[];
+  /** Per changed vertex its index (u32) and what is added to its position, normal and tangent (f32 x 3 each). */
+  vertices: VivifyBlob;
+}
+
 /** A SkinnedMeshRenderer; bones and root are node indices, null outside the prefab. */
 export interface VivifySkinnedRenderer {
   mesh: number;
   bones: (number | null)[];
   root: number | null;
   bounds?: [center: [number, number, number], extent: [number, number, number]];
+  shapes?: VivifyBlendShapes;
+  /** By channel of the shapes; Unity leaves out zeros at the end. */
+  shape_weights?: number[];
 }
 
 interface VivifyRenderer {
@@ -146,6 +160,17 @@ export interface VivifyLight {
   draw_halo: boolean;
 }
 
+/** A LODGroup; center and size are in the space of its node. */
+export interface VivifyLodGroup {
+  enabled: boolean;
+  center: [number, number, number];
+  size: number;
+  /** Has a fade mode */
+  fades: boolean;
+  /** height: the lowest share of the screen height; nodes: those of the renderers. */
+  levels: { height: number; nodes: number[] }[];
+}
+
 /** Parents come before their children. Transforms are in Unity's space. */
 export interface VivifyNode {
   name: string;
@@ -155,7 +180,14 @@ export interface VivifyNode {
   rotation: [number, number, number, number];
   scale: [number, number, number];
   renderers: VivifyRenderer[];
-  animator: { controller: number | null; enabled: boolean; paths: [number, number][]; avatar: number | null } | null;
+  animator: {
+    controller: number | null;
+    enabled: boolean;
+    paths: [number, number][];
+    avatar: number | null;
+    /** Animator.applyRootMotion */
+    apply_root_motion?: boolean;
+  } | null;
   layer: number;
   /** A terrain surface: at its world position, never rotated or scaled. */
   position_only: boolean;
@@ -164,6 +196,13 @@ export interface VivifyNode {
   video?: object | null;
   camera?: object | null;
   probe?: object | null;
+  lod?: VivifyLodGroup;
+  /** Of the node's Renderer: the sorting layer (0 Default, 1 the game's Overlay) and the order in it, where not 0. */
+  sorting?: [layer: number, order: number];
+  /** The class of a UI element, which is not drawn. */
+  graphic?: string;
+  /** The class ids of its other components. */
+  other?: number[];
 }
 
 interface VivifyMesh {
@@ -223,9 +262,21 @@ export interface VivifyAnimatorState {
   speed_param: number | null;
 }
 
+/** An AvatarMask: a bit per human value, and the paths with their weights (none: all). */
+interface VivifyLayerMask {
+  body: [number, number, number];
+  paths: [hash: number, weight: number][];
+}
+
 export interface VivifyController {
   name: string;
-  layers: { default_state: number; states: VivifyAnimatorState[]; weight: number; any_state: VivifyTransition[] }[];
+  layers: {
+    default_state: number;
+    states: VivifyAnimatorState[];
+    weight: number;
+    any_state: VivifyTransition[];
+    mask?: VivifyLayerMask;
+  }[];
   /** kind: 1 Float, 3 Int, 4 Bool, 9 Trigger */
   params: { hash: number; name: string; kind: number; default: number }[];
 }
@@ -244,7 +295,23 @@ type VivifyAnimTarget =
   | { Human: number }
   | { Particle: string }
   | { Camera: string }
-  | { Light: string };
+  | { Light: string }
+  /** The hash of the name of the shape */
+  | { BlendShape: number };
+
+/** The import settings of a humanoid clip: Bake Into Pose, and what a root transform is based upon at the start. */
+export interface VivifyRootMotionSettings {
+  bake_orientation: boolean;
+  bake_position_y: boolean;
+  bake_position_xz: boolean;
+  /** False: the body's orientation */
+  keep_original_orientation: boolean;
+  /** Both false: the centre of mass */
+  keep_original_position_y: boolean;
+  height_from_feet: boolean;
+  /** False: the centre of mass */
+  keep_original_position_xz: boolean;
+}
 
 export interface VivifyClip {
   name: string;
@@ -254,6 +321,58 @@ export interface VivifyClip {
   curves: { path: number; target: VivifyAnimTarget; comp: number; keys: VivifyBlob }[];
   /** The materials of the material slot curves. */
   pptr: (number | null)[];
+  root_motion?: VivifyRootMotionSettings;
+}
+
+/** A humanoid avatar. The nodes are the human skeleton in its default pose, parents first. */
+export interface VivifyAvatar {
+  name: string;
+  /** path: the hash of the path below the Animator; parent and axes (an index in `axes`) are -1 for none. */
+  nodes: {
+    path: number;
+    parent: number;
+    axes: number;
+    t: [number, number, number];
+    q: [number, number, number, number];
+    s: [number, number, number];
+  }[];
+  /** The space of the muscles of a bone, their directions and their limits in radians. */
+  axes: {
+    pre: [number, number, number, number];
+    post: [number, number, number, number];
+    sgn: [number, number, number];
+    min: [number, number, number];
+    max: [number, number, number];
+  }[];
+  /** Per body bone its node, -1 where the avatar lacks it. */
+  body: number[];
+  /** Left and right: 3 nodes per finger, from the thumb. */
+  hands: number[][];
+  /** The centre of mass and orientation of the default pose. */
+  root_t: [number, number, number];
+  root_q: [number, number, number, number];
+  /** Animator.humanScale */
+  scale: number;
+  /** The share of a bone's twist that the bone below it takes. */
+  twist?: { arm: number; forearm: number; upper_leg: number; leg: number };
+}
+
+/** What our converter adds to the pack, by the pack's indices. */
+interface VivifyComponents {
+  log: string[];
+  nodes: [
+    prefab: string,
+    node: number,
+    found: Pick<VivifyNode, 'lod' | 'sorting' | 'graphic'> & {
+      apply_root_motion?: boolean;
+      shapes?: { mesh: number; weights: number[] };
+    },
+  ][];
+  clips: [clip: number, found: { root_motion: VivifyRootMotionSettings; curves: VivifyClip['curves'] }][];
+  masks: [controller: number, layers: VivifyLayerMask[]][];
+  /** By avatar */
+  twists: (NonNullable<VivifyAvatar['twist']> | null)[];
+  shapes: VivifyBlendShapes[];
 }
 
 export interface VivifyPack {
@@ -269,6 +388,7 @@ export interface VivifyPack {
   textures: VivifyTexture[];
   controllers: VivifyController[];
   clips: VivifyClip[];
+  avatars: VivifyAvatar[];
   log: string[];
   /** Views into the converter's buffer, no copies. */
   bytes: (blob: VivifyBlob) => Uint8Array<ArrayBuffer>;
@@ -276,6 +396,34 @@ export interface VivifyPack {
 }
 
 const align = (value: number) => Math.ceil(value / 16) * 16;
+
+function addComponents(
+  { nodes, clips, masks, twists, shapes }: VivifyComponents,
+  { prefabs, ...pack }: Pick<VivifyPack, 'prefabs' | 'clips' | 'controllers' | 'avatars'>,
+) {
+  for (const [prefab, index, { apply_root_motion, shapes: own, ...found }] of nodes) {
+    const node = prefabs[prefab]?.[index];
+    if (node === undefined) continue;
+    Object.assign(node, found);
+    if (node.animator !== null && apply_root_motion !== undefined) node.animator.apply_root_motion = apply_root_motion;
+    const skinned = node.renderers.find((renderer) => renderer.skinned !== null)?.skinned;
+    if (own === undefined || skinned == null) continue;
+    skinned.shapes = shapes[own.mesh];
+    skinned.shape_weights = own.weights;
+  }
+  for (const [index, { root_motion, curves }] of clips) {
+    const clip = pack.clips[index];
+    if (clip === undefined) continue;
+    clip.root_motion = root_motion;
+    clip.curves.push(...curves);
+  }
+  for (const [controller, layers] of masks)
+    pack.controllers[controller]?.layers.forEach((layer, i) => (layer.mask = layers[i]));
+  twists.forEach((twist, i) => {
+    const avatar = pack.avatars[i];
+    if (avatar !== undefined && twist !== null) avatar.twist = twist;
+  });
+}
 
 export function readVivifyPack(buffer: ArrayBuffer): VivifyPack {
   const view = new DataView(buffer);
@@ -285,7 +433,10 @@ export function readVivifyPack(buffer: ArrayBuffer): VivifyPack {
     return JSON.parse(decoder.decode(new Uint8Array(buffer, offset, length)));
   };
   const programsLength = view.getUint32(0, true);
-  const { programs: glsl } = json(4, programsLength) as { programs: VivifyWebGlProgram[] };
+  const { programs: glsl, components } = json(4, programsLength) as {
+    programs: VivifyWebGlProgram[];
+    components?: VivifyComponents;
+  };
   const packAt = align(4 + programsLength);
   if (packAt + 16 > buffer.byteLength || decoder.decode(new Uint8Array(buffer, packAt, 8)) !== MAGIC)
     throw new Error('not a Vivify pack');
@@ -304,10 +455,25 @@ export function readVivifyPack(buffer: ArrayBuffer): VivifyPack {
     material_names: Record<string, number>;
     texture_names?: Record<string, number>;
   }>('materials', { materials: [], material_names: {} });
-  const animation = section<{ controllers: VivifyController[]; clips: VivifyClip[] }>('animation', {
-    controllers: [],
-    clips: [],
-  });
+  const animation = section<{ controllers: VivifyController[]; clips: VivifyClip[]; avatars: VivifyAvatar[] }>(
+    'animation',
+    {
+      controllers: [],
+      clips: [],
+      avatars: [],
+    },
+  );
+  const prefabs = section<Record<string, VivifyNode[]>>('prefabs', {});
+  const log = [...head.log];
+  // the map is drawn without them when they do not fit
+  try {
+    if (components !== undefined) {
+      log.push(...components.log);
+      addComponents(components, { prefabs, ...animation });
+    }
+  } catch (error) {
+    log.push(`prefab components: ${String(error)}`);
+  }
   return {
     glsl,
     programs: section<VivifyProgram[]>('programs', []),
@@ -315,12 +481,13 @@ export function readVivifyPack(buffer: ArrayBuffer): VivifyPack {
     materials: materials.materials,
     materialNames: materials.material_names,
     textureNames: materials.texture_names ?? {},
-    prefabs: section<Record<string, VivifyNode[]>>('prefabs', {}),
+    prefabs,
     meshes: section<VivifyMesh[]>('meshes', []),
     textures: section<VivifyTexture[]>('textures', []),
     controllers: animation.controllers,
     clips: animation.clips,
-    log: head.log,
+    avatars: animation.avatars,
+    log,
     bytes: ({ offset, len }) => new Uint8Array(buffer, dataAt + offset, len),
     // the writer aligns float blobs to 4 bytes
     floats: ({ offset, len }) => new Float32Array(buffer, dataAt + offset, len / 4),

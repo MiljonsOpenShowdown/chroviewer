@@ -5,6 +5,7 @@ import {
   type VivifyMap,
   type VivifyPrefabEvent,
   type VivifyPropertyWrites,
+  type VivifyProviders,
 } from '../../core/vivify-data';
 import type { VivifyParamInput } from './animator-plan';
 import type { VivifyMaterial, VivifyPack } from './pack';
@@ -65,6 +66,7 @@ export class VivifyPropertyValues {
   constructor(
     private readonly map: VivifyMap,
     private readonly pack: VivifyPack,
+    private readonly providers?: VivifyProviders,
   ) {
     this.assets = new Map(Object.entries(pack.materialNames).map(([asset, index]) => [index, asset]));
     const all = [...map.materialWrites.values(), map.globalWrites].flatMap((writes) => [...writes]);
@@ -106,7 +108,7 @@ export class VivifyPropertyValues {
   update(time: number) {
     for (const source of this.sources.values()) {
       const { writes, gamma } = source;
-      const value = sampleVivifySetting(writes.values, time);
+      const value = sampleVivifySetting(writes.values, time, this.providers);
       source.mask = value === undefined ? 0 : writes.type === 'Float' ? 1 : 15;
       source.color = writes.type === 'Color' || gamma;
       if (value !== undefined) source.value.set(value);
@@ -115,7 +117,7 @@ export class VivifyPropertyValues {
 
   /** Material.SetKeyword is on from 1; the material's saved state before any event. */
   keyword(material: number, name: string, time: number) {
-    const value = sampleVivifySetting(this.writes(material, name)?.values, time);
+    const value = sampleVivifySetting(this.writes(material, name)?.values, time, this.providers);
     return value === undefined ? (this.pack.materials[material]?.keywords.includes(name) ?? false) : value[0] >= 1;
   }
 
@@ -130,6 +132,7 @@ export function vivifyAnimatorInputs(
   events: readonly VivifyAnimatorEvent[],
   prefab: VivifyPrefabEvent,
   pack: Pick<VivifyPack, 'controllers'>,
+  providers?: VivifyProviders,
 ): VivifyParamInput[] {
   const hashes = new Map(pack.controllers.flatMap(({ params }) => params.map(({ name, hash }) => [name, hash])));
   const inputs = new Map<string, VivifyParamInput>();
@@ -142,7 +145,7 @@ export function vivifyAnimatorInputs(
       const input = inputs.get(name) ?? { hash, writes: [], triggers: [] };
       inputs.set(name, input);
       const at = (offset: number) => {
-        const value = sampleVivifySetting([{ ...event, points }], time + offset)?.[0] ?? 0;
+        const value = sampleVivifySetting([{ ...event, points }], time + offset, providers)?.[0] ?? 0;
         return type === 'Bool' && points.length > 1 ? Number(value >= 1) : value;
       };
       const start = time - prefab.time;

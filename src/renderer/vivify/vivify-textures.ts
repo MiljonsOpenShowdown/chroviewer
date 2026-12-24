@@ -28,6 +28,7 @@ import {
   RGFormat,
   SRGBColorSpace,
   UnsignedByteType,
+  WebGLRenderTarget,
   type CompressedPixelFormat,
   type CompressedTextureMipmap,
   type Texture,
@@ -170,6 +171,52 @@ function createTexture(pack: VivifyPack, source: VivifyTexture, renderer: WebGLR
   );
 }
 
+/** A RenderTexture asset and what is in it now. */
+export interface VivifyRenderTexture {
+  /** In the pack's textures. */
+  index: number;
+  target: WebGLRenderTarget;
+  /** It holds a depth buffer, which the shaders read as red. */
+  depthOnly: boolean;
+  /** The song time of the picture in it, NO_PICTURE for none. */
+  content: number;
+  /** Who drew it. */
+  owner?: object;
+  /** The larger, the later it was needed. */
+  used: number;
+}
+
+/** The content of a RenderTexture that is black. */
+export const NO_PICTURE = -1e9;
+
+const renderTextures = new WeakMap<Texture, VivifyRenderTexture>();
+
+/** The RenderTexture asset that a texture of a material shows, if it is one. */
+export const vivifyRenderTexture = (texture: Texture) => renderTextures.get(texture);
+
+function createRenderTexture(index: number, source: VivifyTexture): VivifyRenderTexture {
+  const { color_format: colorFormat, depth_bits: depthBits } = source.render_target as {
+    color_format: number;
+    depth_bits: number;
+  };
+  const depthOnly = colorFormat === 0 && depthBits > 0;
+  const filter = source.filter === 0 ? NearestFilter : LinearFilter;
+  const target = new WebGLRenderTarget(source.width, source.height, {
+    format: depthOnly ? RedFormat : RGBAFormat,
+    type: depthOnly || source.format === 'Rgba16f' ? HalfFloatType : UnsignedByteType,
+    colorSpace: source.srgb ? SRGBColorSpace : NoColorSpace,
+    minFilter: filter,
+    magFilter: filter,
+    wrapS: wrapping(source.wrap_u),
+    wrapT: wrapping(source.wrap_v),
+    // the cameras draw into a target of their own, which has the depth
+    depthBuffer: false,
+  });
+  const entry = { index, target, depthOnly, content: NO_PICTURE, used: 0 };
+  renderTextures.set(target.texture, entry);
+  return entry;
+}
+
 function concat(parts: (Uint8Array | undefined)[]) {
   const out = new Uint8Array(parts.reduce((sum, part) => sum + (part?.length ?? 0), 0));
   let at = 0;
@@ -216,6 +263,7 @@ export class VivifyTextures {
   readonly all = new Set<Texture>();
 
   private readonly bundled = new Map<number, Texture | null>();
+  private readonly targets: WebGLRenderTarget[] = [];
   private readonly defaults = new Map<string, Texture>();
   private readonly resampled = new Map<string, Texture>();
 
@@ -261,7 +309,7 @@ export class VivifyTextures {
       const index = this.pack.textures.indexOf(source);
       let texture = this.bundled.get(index);
       if (texture === undefined) {
-        texture = this.create(source);
+        texture = this.create(source, index);
         this.bundled.set(index, texture);
       }
       if (texture !== null) return texture;
@@ -278,9 +326,13 @@ export class VivifyTextures {
     return texture;
   }
 
-  private create(source: VivifyTexture) {
-    // a RenderTexture asset has no image of its own
-    if (source.levels.length === 0) return null;
+  private create(source: VivifyTexture, index: number) {
+    if (source.levels.length === 0) {
+      if (source.render_target === null || textureDim(source) !== 'D2') return null;
+      const { target } = createRenderTexture(index, source);
+      this.targets.push(target);
+      return target.texture;
+    }
     try {
       const texture = createTexture(this.pack, source, this.renderer);
       this.all.add(texture);
@@ -293,8 +345,8 @@ export class VivifyTextures {
 
   /** three.js keeps the sampler state in the texture, so another state is another texture. */
   private resample(texture: Texture, sampling: Sampling) {
-    // three.js cannot clone this class
-    if (texture instanceof CompressedCubeTexture) return texture;
+    // three.js cannot clone this class, and the clone of a target's texture has no picture
+    if (texture instanceof CompressedCubeTexture || renderTextures.has(texture)) return texture;
     const mipmapped = texture.minFilter !== NearestFilter && texture.minFilter !== LinearFilter;
     const next = setSampling(texture.clone(), sampling, mipmapped);
     const same =
@@ -313,6 +365,7 @@ export class VivifyTextures {
   }
 
   dispose() {
+    for (const target of this.targets) target.dispose();
     for (const texture of this.all) texture.dispose();
     this.all.clear();
   }

@@ -2,6 +2,7 @@ import { Group, Object3D } from 'three';
 import { expect, test } from 'vite-plus/test';
 
 import type { VectorPoint } from '../../core/animation/point-definition';
+import { parseDifficulty } from '../../core/beatmap/parse';
 import type { ChromaTrackAnimation } from '../../core/chroma-environment';
 import { EMPTY_NOODLE_BEATMAP, type NoodleBeatmapData, type NoodleParentEvent } from '../../core/noodle-data';
 import type { LoadedEnvironment } from '../environment/environment-runtime';
@@ -102,6 +103,45 @@ const sampleEveryFrame: NoodleBeatmapData = {
     } as unknown as NoodleParentEvent,
   ],
 };
+
+test('a Noodle parent with a scale 0 axis flattens the object instead of resetting its scale', () => {
+  const root = new Group();
+  const target = new Object3D();
+  target.position.set(1, 1, 0);
+  root.add(target);
+  const environment = {
+    root,
+    data: { fogParams: {} },
+    chromaEnvironment: {
+      version: 3,
+      materials: {},
+      enhancements: [],
+      animations: [],
+      componentAnimations: [],
+      fogTrackEvents: [],
+    },
+    chromaTracks: new Map([['child', [target]]]),
+  } as unknown as LoadedEnvironment;
+  const runtime = new ChromaTrackRuntime();
+  runtime.rebuild(environment);
+  const { noodle } = parseDifficulty(
+    JSON.stringify({
+      version: '3.3.0',
+      customData: {
+        customEvents: [
+          { b: 0, t: 'AssignTrackParent', d: { parentTrack: 'parent', childrenTracks: ['child'] } },
+          { b: 0, t: 'AnimateTrack', d: { track: 'parent', localPosition: [5, 0, 0], scale: [0, 2, 3] } },
+        ],
+      },
+    }),
+    60,
+  );
+  runtime.update(1, noodle);
+  // parent * object: x = 5 + 0 * 1, y = 0 + 2 * 1
+  expect(target.position.toArray()).toEqual([5, 2, 0]);
+  expect(target.scale.toArray()).toEqual([0, 2, 3]);
+  expect(target.quaternion.toArray()).toEqual([0, 0, 0, 1]);
+});
 
 test('skipping settled objects gives the same transforms as sampling every frame', () => {
   const beats = 200;

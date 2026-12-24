@@ -4,14 +4,16 @@
 //! `expand` builds their geometry. Positions are Unity world space.
 
 mod expand;
+mod velocity;
 
 use std::cell::RefCell;
 use std::rc::Rc;
 
 use bsr_particles::collide::{ColliderInstance, CollisionWorld, Geom};
 use bsr_particles::field::{Affine, FieldParams};
+use bsr_particles::scene::EXTRA_VEC4S;
 use bsr_particles::{FieldInstance, NodePose, NodeView, ParticleScene};
-use glam::{Mat4, Vec3};
+use glam::{Mat3, Mat4, Vec3};
 use serde_json::{json, Value};
 
 /// Floats per node that the page writes: world matrix, local scale, active, last switch-on.
@@ -37,8 +39,18 @@ struct Instance {
     emitters: Vec<Emitter>,
     fields: Vec<(usize, u32, Rc<FieldParams>)>,
     colliders: Vec<(usize, u32, Rc<Geom>)>,
+    velocities: Vec<Velocity>,
     records: Vec<[f32; 4]>,
     ranges: Vec<(u32, u32)>,
+}
+
+/// The animated velocity of a node's system.
+struct Velocity {
+    node: usize,
+    in_world: bool,
+    /// ParticleSystem.scalingMode: 0 Hierarchy, 1 Local, 2 Shape
+    scaling: u64,
+    profile: velocity::Profile,
 }
 
 #[derive(Default)]
@@ -191,6 +203,7 @@ fn instance(input: &Value) -> Instance {
         emitters,
         fields,
         colliders,
+        velocities: Vec::new(),
         records: Vec::new(),
         ranges: Vec::new(),
     }
@@ -237,24 +250,33 @@ pub unsafe extern "C" fn mesh(
     })
 }
 
-/// Draws the particles (`trail` 0) or the trails of a node's system. `mesh`: -1 for none. Returns
-/// the slot. `sort`: far to near (m_SortMode 1).
+/// Draws the particles (`trail` 0) or the trails of a node's system. Returns the slot.
+/// `sort`: far to near (m_SortMode 1). `flip_*`: m_Flip.
 #[no_mangle]
-pub extern "C" fn draw(instance: u32, node: u32, trail: u32, mesh: i32, sort: u32) -> u32 {
+pub extern "C" fn draw(
+    instance: u32,
+    node: u32,
+    trail: u32,
+    sort: u32,
+    flip_x: f32,
+    flip_y: f32,
+    flip_z: f32,
+) -> u32 {
     with(|state| {
         let scene = &mut state.instances[instance as usize].scene;
         let system = scene.systems_of(node)[0];
         scene.set_drawn(system, true);
         if trail != 0 {
             scene.set_trails(system, true);
-        } else if scene.systems[system].render.custom_streams.is_some() {
+        } else {
+            // the velocity, randoms and 3D rotation of a particle come with these
             scene.set_stream_data(system, true);
         }
         state.slots.push(expand::Slot {
             instance: instance as usize,
             system,
             trail: trail != 0,
-            mesh: usize::try_from(mesh).ok(),
+            flip: [flip_x, flip_y, flip_z],
             sort: sort != 0,
             ..Default::default()
         });
@@ -262,8 +284,15 @@ pub extern "C" fn draw(instance: u32, node: u32, trail: u32, mesh: i32, sort: u3
     })
 }
 
+/// One of the meshes that the particles of a mesh slot pick from.
+#[no_mangle]
+pub extern "C" fn add_mesh(slot: u32, mesh: u32) {
+    with(|state| state.slots[slot as usize].meshes.push(mesh as usize))
+}
+
 /// What an Animator does to a node's system, sampled from the prefab's spawn: `kind` 0 the emission
-/// rate (30 per second), 1 the simulation speed, 2 the force's x, y, z (both 60 per second).
+/// rate (30 per second), 1 the simulation speed, 2 the force's x, y, z, 3 the velocity (`Profile`),
+/// with `flags` for inWorldSpace (bit 2) and the scalingMode (all 60 per second).
 ///
 /// # Safety
 /// The pair is an f64 array in this module's memory.
@@ -274,9 +303,21 @@ pub unsafe extern "C" fn curve(
     kind: u32,
     values: *const f64,
     len: usize,
+    flags: u32,
 ) {
     let values = std::slice::from_raw_parts(values, len);
     with(|state| {
+        if kind == 3 {
+            if let Some(profile) = velocity::Profile::new(values) {
+                state.instances[instance as usize].velocities.push(Velocity {
+                    node: node as usize,
+                    in_world: flags & 4 != 0,
+                    scaling: u64::from(flags & 3),
+                    profile,
+                });
+            }
+            return;
+        }
         let scene = &mut state.instances[instance as usize].scene;
         match kind {
             0 => {
@@ -337,6 +378,61 @@ fn start_clocks(instance: &mut Instance, time: f64) {
         };
         instance.scene.set_control_time(node, on.then_some(clock));
         instance.scene.set_force_origin(node, since);
+    }
+}
+
+/// Moves the records of systems with an animated velocity.
+fn apply_velocities(instance: &mut Instance, time: f64) {
+    for velocity in &instance.velocities {
+        let pose = &instance.poses[velocity.node * NODE_FLOATS..][..NODE_FLOATS];
+        let (world_scale, rotation, _) = matrix(pose).to_scale_rotation_translation();
+        let scale = match velocity.scaling {
+            0 => world_scale,
+            1 => Vec3::new(pose[16], pose[17], pose[18]),
+            _ => Vec3::ONE,
+        };
+        let place = |v: Vec3| {
+            if velocity.in_world {
+                v
+            } else {
+                rotation * (v * scale)
+            }
+        };
+        for &system in instance.scene.systems_of(velocity.node as u32).iter() {
+            let Some(&(first, count)) = instance.ranges.get(system) else {
+                continue;
+            };
+            let info = &instance.scene.systems[system];
+            if !info.stream_data {
+                continue;
+            }
+            let (stride, stretched) = (info.stride as usize, info.render.mode == 1);
+            let data = stride - EXTRA_VEC4S as usize;
+            for k in 0..count as usize {
+                let at = first as usize + k * stride;
+                let record = &mut instance.records[at..at + stride];
+                let [age, random, size] = [record[data], record[data + 1], record[data + 2]];
+                let age = if size[3] > 0.0 { age[3] / size[3] } else { 0.0 };
+                let (moved, faster) = velocity.profile.change(time - instance.start, age.into());
+                // a particle between two constants keeps its place between them
+                let pick = |v: [f64; 6]| {
+                    Vec3::from_array([0, 1, 2].map(|i| {
+                        (v[i] + (v[i + 3] - v[i]) * f64::from(random[i])) as f32
+                    }))
+                };
+                let (moved, faster) = (place(pick(moved)), place(pick(faster)));
+                let add = |v: &mut [f32; 4], d: Vec3| {
+                    v[0] += d.x;
+                    v[1] += d.y;
+                    v[2] += d.z;
+                };
+                add(&mut record[0], moved);
+                add(&mut record[data], faster);
+                if stretched {
+                    add(&mut record[2], faster);
+                }
+            }
+        }
     }
 }
 
@@ -414,6 +510,7 @@ pub extern "C" fn simulate(time: f64) {
                 &mut instance.records,
                 &mut instance.ranges,
             );
+            apply_velocities(instance, time);
             warnings.append(&mut instance.scene.warnings);
         }
         state.output = json!(warnings).to_string().into_bytes();
@@ -441,8 +538,17 @@ pub unsafe extern "C" fn expand(camera: *const f32) {
                     }
                 }
             } else if let Some(&(first, count)) = instance.ranges.get(slot.system) {
-                let mesh = slot.mesh.map(|m| &state.meshes[m]);
-                slot.particles(&instance.records, first, count, system, mesh, &camera);
+                let pose = &instance.poses[system.node as usize * NODE_FLOATS..][..NODE_FLOATS];
+                let local = Mat3::from_quat(matrix(pose).to_scale_rotation_translation().1);
+                slot.particles(
+                    &instance.records,
+                    first,
+                    count,
+                    system,
+                    &state.meshes,
+                    local,
+                    &camera,
+                );
             }
         }
     })

@@ -12,6 +12,7 @@ import {
   type WebGLRenderer,
 } from 'three';
 
+import type { FogUniforms } from '../bloomfog/pipeline';
 import type {
   VivifyGeometryProgram,
   VivifyMaterial,
@@ -21,17 +22,32 @@ import type {
   VivifySkinnedRenderer,
 } from './pack';
 import { blitMesh, createVivifyGeometries, vivifyMesh } from './vivify-geometry';
+import { createVivifyFalloff } from './vivify-lights';
 import { VIVIFY_OBJECT_PROPERTIES } from './vivify-objects';
 import type { VivifyPropertyValues } from './vivify-property-values';
 import { CULL_FRONT, vivifyRenderState } from './vivify-render-state';
 import { VivifyShaderGeometry, type VivifyGeometryUniforms } from './vivify-shader-geometry';
+import { VivifySkinning } from './vivify-skin';
 import { VivifyTextures } from './vivify-textures';
-import { planVivifyBlock, VivifyValues, type VivifyBlockPlan } from './vivify-uniforms';
+import { planVivifyBlock, vivifyMissesValue, VivifyValues, type VivifyBlockPlan } from './vivify-uniforms';
 
 /** Uploads and compiles stay below this per frame, so that playback goes on while a map loads. */
 const LOAD_STEP_MS = 8;
 
 const FULL_COLOR_MASK = 15;
+
+/** The pass index of a material's ForwardAdd pass, which comes after the others. */
+const ADD_PASS = -1;
+
+/** The textures that the game sets for every shader, by our name for them. */
+const GAME_TEXTURES: Partial<Record<string, '_BloomPrePassTexture' | '_GameBlueNoiseTex'>> = {
+  _BloomPrePassTexture: '_BloomPrePassTexture',
+  _GlobalBlueNoiseTex: '_GameBlueNoiseTex',
+};
+
+/** The converter's log lines about what is drawn: materials, shaders, textures, text, meshes, animations, videos. */
+const CONVERTER_LOG =
+  /^(material|texture|render texture|text|mesh|collider mesh|animation clip|animator controller|controller|clip|avatar|videos?:?|prefab components:) |^\S.* pass \d+(:| \()|: UsePass | keywords \[/;
 
 /** What Graphics.Blit sets for its source. */
 export const BLIT_PROPERTIES = ['_MainTex_TexelSize', '_MainTex_ST'] as const;
@@ -75,6 +91,8 @@ export interface VivifyDraw {
   skinned: VivifySkinnedRenderer | null;
   /** Events switch these: the draw shows while each is as it says. */
   keywords: [name: string, on: boolean][];
+  /** A ForwardAdd pass: drawn once for each per-pixel light that reaches the renderer. */
+  pixelLight: boolean;
   /** A ParticleSystemRenderer's: the geometry here is only a stand-in with the shader's attributes. */
   particle?: 'particles' | 'trail';
 }
@@ -163,11 +181,17 @@ export class VivifyGpu {
   /** What cannot be drawn, for the console. */
   readonly problems = new Set<string>();
   readonly ready: Promise<boolean>;
+  readonly skinning: VivifySkinning;
 
   private readonly textures: VivifyTextures;
+  private readonly namedTextures: ReadonlySet<string>;
+  private readonly missingValues = new Set<string>();
+  private readonly missingTextures = new Set<string>();
+  private fog: FogUniforms | undefined;
   private readonly shaderGeometry: VivifyShaderGeometry;
   private readonly animated: Set<string>;
   private readonly vertexLighting: boolean;
+  private falloff: Texture | undefined;
   /** By Blit material: the names of the properties that change. */
   private readonly blitNumbers = new Map<number, Set<string>>();
   private readonly planIndex = new Map<string, number>();
@@ -186,10 +210,13 @@ export class VivifyGpu {
     assignedObjects: boolean,
     private readonly trailMaterials: readonly string[],
     namedTextures: readonly string[],
+    private readonly pixelLights: boolean,
   ) {
     this.values = new VivifyValues(namedTextures);
+    this.namedTextures = new Set(namedTextures);
     this.textures = new VivifyTextures(pack, renderer);
     this.shaderGeometry = new VivifyShaderGeometry(pack, renderer);
+    this.skinning = new VivifySkinning(renderer, pack);
     this.animated = new Set([
       ...animatedNames(pack),
       ...written.names,
@@ -221,6 +248,7 @@ export class VivifyGpu {
       await step();
       if (this.stopped) return false;
     }
+    this.reportMissing();
     for (const texture of this.textures.all) {
       this.renderer.initTexture(texture);
       await step();
@@ -252,6 +280,31 @@ export class VivifyGpu {
     return this.warmUp(step);
   }
 
+  private reportMissing() {
+    const { materials, log } = this.pack;
+    const report = (kind: string, entries: Iterable<string>) => {
+      const list = [...entries].map((entry) => (entry.length > 120 ? `${entry.slice(0, 120)}...` : entry));
+      if (list.length > 0) this.problems.add(`${kind}: ${list.join(', ')}`);
+    };
+    const failed = materials.flatMap(({ name, problem }) => (problem === null ? [] : [{ name, problem }]));
+    report(
+      'materials with a pass that is not converted',
+      failed.map(({ name, problem }) => `${name} (${problem})`),
+    );
+    report(
+      'converter',
+      log.filter((line) => CONVERTER_LOG.test(line) && !failed.some(({ problem }) => line.endsWith(problem))),
+    );
+    report('shader values that are 0 here', this.missingValues);
+    report('shader textures that are empty here', this.missingTextures);
+  }
+
+  /** After values.setFrame: the fog of the view that draws next. Its texture is read at the draw. */
+  setFog(fog: FogUniforms) {
+    this.fog = fog;
+    this.values.setGameValues(fog);
+  }
+
   private collect(asset: string) {
     const nodes = this.pack.prefabs[asset] ?? [];
     const swaps = swappedMaterials(this.pack, nodes);
@@ -260,14 +313,22 @@ export class VivifyGpu {
       for (const { mesh: own, kind, skinned, materials, enabled, cast_shadows: castShadows } of renderers) {
         const ref = skinned === null ? own : { Bundle: skinned.mesh };
         // 3: only its shadow shows
-        if ((kind !== 'mesh' && kind !== 'skinned') || castShadows === 3 || ref === null || 'Game' in ref) continue;
+        // text: TextMeshPro's mesh as the converter lays it out, with the font's materials per submesh
+        if (
+          (kind !== 'mesh' && kind !== 'skinned' && kind !== 'text') ||
+          castShadows === 3 ||
+          ref === null ||
+          'Game' in ref
+        )
+          continue;
         const mesh = JSON.stringify(ref);
         materials.forEach((ownMaterial, slot) => {
           const options = new Set(swaps.get(`${String(node)}/${String(slot)}`));
           if (ownMaterial !== null) options.add(ownMaterial);
           for (const material of options) {
             const entry = this.pack.materials[material];
-            entry?.passes.forEach((pass, index) => {
+            if (entry === undefined) continue;
+            for (const { pass, index, pixelLight } of this.passes(entry)) {
               for (const { program, keywords } of this.keywordPrograms(entry, pass)) {
                 const shader = this.shader(material, index, { ...pass, program }, entry.queue);
                 if (shader === null) continue;
@@ -285,9 +346,10 @@ export class VivifyGpu {
                   submesh: slot,
                   skinned,
                   keywords,
+                  pixelLight,
                 });
               }
-            });
+            }
           }
         });
       }
@@ -306,7 +368,8 @@ export class VivifyGpu {
         if (ownMaterial !== null) options.add(ownMaterial);
         for (const material of options) {
           const entry = this.pack.materials[material];
-          entry?.passes.forEach((pass, index) => {
+          if (entry === undefined) continue;
+          for (const { pass, index, pixelLight } of this.passes(entry)) {
             for (const { program, keywords } of this.keywordPrograms(entry, pass)) {
               const shader = this.shader(material, index, { ...pass, program }, entry.queue);
               if (shader === null) continue;
@@ -328,10 +391,11 @@ export class VivifyGpu {
                 submesh: 0,
                 skinned: null,
                 keywords,
+                pixelLight,
                 particle: slot === 0 ? 'particles' : 'trail',
               });
             }
-          });
+          }
         }
       });
     });
@@ -344,7 +408,7 @@ export class VivifyGpu {
       const entry = this.pack.materials[material];
       if (entry === undefined) continue;
       const draws: PendingDraw[] = [];
-      for (const [index, pass] of entry.passes.entries()) {
+      for (const { pass, index, pixelLight } of this.passes(entry)) {
         for (const { program, keywords } of this.keywordPrograms(entry, pass)) {
           const shader = this.shader(material, index, { ...pass, program }, entry.queue);
           if (shader === null) continue;
@@ -366,11 +430,18 @@ export class VivifyGpu {
             skinned: null,
             shader,
             keywords,
+            pixelLight,
           });
         }
       }
       this.pending.set(TRAIL_KEY + asset, draws);
     }
+  }
+
+  private passes({ passes, add }: VivifyMaterial) {
+    const list = passes.map((pass, index) => ({ pass, index, pixelLight: false }));
+    if (this.pixelLights && add != null) list.push({ pass: add, index: ADD_PASS, pixelLight: true });
+    return list;
   }
 
   /** The programs of a pass: one per state of the keywords that events switch. */
@@ -415,7 +486,9 @@ export class VivifyGpu {
     if (shader === undefined) {
       shader = this.createShader(material, pass, queue, this.written.textures);
       if (shader !== null) {
-        shader.grabBefore = this.pack.materials[material]?.grabs?.filter(({ before }) => before === passIndex).map(({ name }) => name);
+        shader.grabBefore = this.pack.materials[material]?.grabs
+          ?.filter(({ before }) => before === passIndex)
+          .map(({ name }) => name);
       }
       this.shaders.set(key, shader);
     }
@@ -461,8 +534,24 @@ export class VivifyGpu {
         this.problems.add(`${shader}: a kind of texture that is not supported`);
         return null;
       }
-      const uniform = { value: this.textures.resolve(reflection, slot, sampler, material) };
+      const falloff = slot.name === '_LightTexture0' && slot.dim === 'D2';
+      const uniform = {
+        value: falloff ? this.lightFalloff() : this.textures.resolve(reflection, slot, sampler, material),
+      };
       uniforms[name] = uniform;
+      const used = this.pack.materials[material];
+      // a property of the material wins over a global texture
+      const isGlobal = this.pack.shaders[used?.shader ?? -1]?.props.some((prop) => prop.name === slot.name) !== true;
+      const game = isGlobal && slot.dim === 'D2' ? GAME_TEXTURES[slot.name] : undefined;
+      if (game !== undefined) {
+        const read = () => this.fog?.[game]?.value ?? uniform.value;
+        uniforms[name] = {
+          get value() {
+            return read();
+          },
+        };
+        continue;
+      }
       const written = new Map<string, Texture>();
       for (const [property, asset] of writes) {
         if (property !== slot.name || asset === '') continue;
@@ -470,15 +559,26 @@ export class VivifyGpu {
         if (index === undefined) this.problems.add(`texture ${asset}: not in the bundle`);
         else written.set(asset, this.textures.resolve(reflection, slot, sampler, material, index));
       }
+      // the scene reports the camera's depth and reflection probes; without a probe the game has black too
+      if (
+        isGlobal &&
+        !falloff &&
+        written.size === 0 &&
+        !this.namedTextures.has(slot.name) &&
+        !/^(_(Last)?CameraDepth|unity_(SpecCube[01]|ProbeVolumeSH)$)/.test(slot.name)
+      )
+        this.missingTextures.add(slot.name);
       textures.push({ name: slot.name, is2D: slot.dim === 'D2', uniform, own: uniform.value, written });
     }
     const blocks = glsl.blocks.map(({ name, binding }) => ({ name, plan: this.plan(program, binding, material) }));
     const { color_mask: mask } = state;
     const partial = mask !== 0 && mask !== FULL_COLOR_MASK;
+    // both passes of a lit surface must give the same depth
+    const invariant = this.pixelLights && this.pack.materials[material]?.add != null ? 'invariant gl_Position;\n' : '';
     const raw = new RawShaderMaterial({
       name: shader,
       glslVersion: GLSL3,
-      vertexShader: withoutVersion(glsl.vertex),
+      vertexShader: invariant + withoutVersion(glsl.vertex),
       fragmentShader: clampOutput(withoutVersion(glsl.fragment), isBlit),
       uniforms,
       colorWrite: mask !== 0,
@@ -501,6 +601,14 @@ export class VivifyGpu {
     };
   }
 
+  private lightFalloff() {
+    if (this.falloff === undefined) {
+      this.falloff = createVivifyFalloff();
+      this.textures.all.add(this.falloff);
+    }
+    return this.falloff;
+  }
+
   private plan(program: number, binding: number, material: number) {
     const block = this.pack.programs[program]?.reflection.blocks.find((candidate) => candidate.binding === binding);
     if (block === undefined) return -1;
@@ -508,7 +616,11 @@ export class VivifyGpu {
     let index = this.planIndex.get(key);
     if (index === undefined) {
       const written = this.blitNumbers.get(material) ?? this.animated;
-      index = this.plans.push(planVivifyBlock(this.pack, program, block, material, this.values, written)) - 1;
+      const plan = planVivifyBlock(this.pack, program, block, material, this.values, written);
+      for (const name of plan.unresolved) {
+        if (!plan.properties.has(name) && vivifyMissesValue(name)) this.missingValues.add(name);
+      }
+      index = this.plans.push(plan) - 1;
       this.planIndex.set(key, index);
     }
     return index;
@@ -635,6 +747,7 @@ export class VivifyGpu {
     this.disposed = true;
     this.textures.dispose();
     this.shaderGeometry.dispose();
+    this.skinning.dispose();
     for (const shader of this.shaders.values()) shader?.material.dispose();
     for (const geometry of [...this.geometries.values()].flat()) geometry.dispose();
     this.blitQuad.dispose();
@@ -658,6 +771,7 @@ export function acquireVivifyGpu(
   assignedObjects = false,
   trailMaterials: readonly string[] = [],
   namedTextures: readonly string[] = [],
+  pixelLights = false,
 ) {
   const packs = shared.get(renderer) ?? new Map<VivifyPack, Map<string, SharedGpu>>();
   shared.set(renderer, packs);
@@ -671,9 +785,20 @@ export function acquireVivifyGpu(
     assignedObjects,
     trailMaterials,
     namedTextures,
+    pixelLights,
   ]);
   const entry = entries.get(key) ?? {
-    gpu: new VivifyGpu(renderer, pack, assets, blits, written, assignedObjects, trailMaterials, namedTextures),
+    gpu: new VivifyGpu(
+      renderer,
+      pack,
+      assets,
+      blits,
+      written,
+      assignedObjects,
+      trailMaterials,
+      namedTextures,
+      pixelLights,
+    ),
     refs: 0,
   };
   entries.set(key, entry);

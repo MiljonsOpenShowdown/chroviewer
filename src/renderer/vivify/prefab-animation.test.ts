@@ -61,6 +61,32 @@ const pack = {
 
 const create = () => new PrefabAnimation(pack, { time: 10, destroyed: 20, asset: 'a', tracks: [], scale: [2, 2, 2] });
 
+test('blend shapes start at their serialized weights and follow their curves', () => {
+  const channels = [
+    { hash: 7, frames: [] },
+    { hash: 8, frames: [] },
+  ];
+  const skinned = { mesh: 0, bones: [], root: null, shapes: { channels, vertices: {} }, shape_weights: [30, 40] };
+  const face = { ...node(0), renderers: [{ mesh: null, materials: [], skinned }] };
+  const [root, child] = pack.prefabs.a ?? [];
+  const clip = pack.clips[0];
+  if (root === undefined || clip === undefined) throw new Error('no prefab');
+  const shaped = {
+    ...pack,
+    prefabs: { a: [{ ...root, animator: root.animator && { ...root.animator, paths: [[1, 2]] } }, child, face] },
+    // the first key set grows by 1 per second
+    clips: [{ ...clip, curves: [{ path: 1, target: { BlendShape: 8 }, comp: 0, keys: { offset: 0, len: 0 } }] }],
+  } as unknown as VivifyPack;
+  const animation = new PrefabAnimation(shaped, { time: 10, asset: 'a', tracks: [] });
+  const weights = (time: number) => {
+    animation.sample(time);
+    return [...(animation.shapeWeights[2] ?? [])];
+  };
+  expect(weights(13)).toEqual([30, 3]);
+  expect(weights(11)).toEqual([30, 1]);
+  expect(animation.shapeWeights[0]).toBeUndefined();
+});
+
 test('blends the two states of a cross-fade', () => {
   const state = (clip: number) => ({
     clip,
@@ -105,6 +131,54 @@ test('blends the two states of a cross-fade', () => {
   ]);
   animation.sample(1.5);
   expect(animation.position[0]).toBeCloseTo((0.5 + 90) / 2);
+});
+
+test('plays a humanoid clip on the avatar of the animator', () => {
+  const identity = [0, 0, 0, 1];
+  const bone = (path: number, parent: number, t: number[]) => ({ path, parent, axes: 0, t, q: identity, s: [1, 1, 1] });
+  const limits = { sgn: [1, 1, 1], min: [-1, -1, -1], max: [1, 1, 1] };
+  const human = (Human: number, offset: number) => ({ path: 0, target: { Human }, comp: 0, keys: { offset, len: 0 } });
+  const humanoid = {
+    ...pack,
+    prefabs: {
+      a: [
+        node(null, {
+          controller: 0,
+          enabled: true,
+          paths: [
+            [0, 0],
+            [1, 1],
+            [2, 2],
+          ],
+          avatar: 0,
+        }),
+        node(0),
+        node(1),
+      ],
+    },
+    avatars: [
+      {
+        nodes: [bone(1, -1, [0, 1, 0]), bone(2, 0, [0, 0.5, 0])],
+        axes: [{ pre: identity, post: identity, ...limits }],
+        // hips and spine only
+        body: Array.from({ length: 25 }, (_, i) => (i === 0 ? 0 : i === 7 ? 1 : -1)),
+        hands: [],
+        root_t: [0, 1, 0],
+        root_q: identity,
+        scale: 1,
+      },
+    ],
+    // the body along x by 1 per second from 0, 1 up; Spine Front-Back at 0.5
+    clips: [{ ...pack.clips[0], curves: [human(7, 0), human(8, 4), human(42, 3)] }],
+    floats: ({ offset }: { offset: number }) => new Float32Array([...curves, [0, 0, 0, 0, 1]][offset] ?? []),
+  } as unknown as VivifyPack;
+  const animation = new PrefabAnimation(humanoid, { time: 0, asset: 'a', tracks: [], position: [0, 0, 0] });
+  animation.sample(1);
+  const before = animation.position[3] ?? NaN;
+  animation.sample(2);
+  expect(animation.position[0]).toBe(0);
+  expect((animation.position[3] ?? NaN) - before).toBeCloseTo(1);
+  expect(animation.rotation[8 + 2]).toBeCloseTo(Math.sin(0.25));
 });
 
 const values = (animation: PrefabAnimation) => [

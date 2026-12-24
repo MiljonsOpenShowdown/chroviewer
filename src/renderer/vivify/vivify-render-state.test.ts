@@ -78,4 +78,16 @@ describe('Vivify render state', () => {
     expect(order(3100)).toBeGreaterThan(1011);
     expect(order(4000)).toBeGreaterThan(1020);
   });
+
+  test('puts the sorting layer and order before the queue', () => {
+    const order = (sorting: [number, number], queue = 3000, distance = 0) =>
+      vivifyRenderOrder(queue, distance, 0, sorting);
+    // the environment goes from -499 in the transparent list and to 3000 in the opaque one
+    expect(order([0, -1], 5000)).toBeLessThan(-499);
+    expect(order([0, 1], 0)).toBeGreaterThan(3000);
+    expect(order([0, 1], 5000)).toBeLessThan(order([0, 2], 2501));
+    expect(order([0, 32767], 5000)).toBeLessThan(order([1, -32768], 0));
+    expect(order([0, 1], 3000)).toBeLessThan(order([0, 1], 3001, 1e6));
+    expect(order([0, 1], 3000, 5)).toBeLessThan(order([0, 1], 3000, 4));
+  });
 });

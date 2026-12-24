@@ -1,6 +1,6 @@
 import { Matrix4, Object3D, Quaternion, Vector3 } from 'three';
 
-import type { NoodleTransform } from '../../core/noodle-runtime';
+import { decomposeTransform, type NoodleTransform } from '../../core/noodle-runtime';
 import { setNoodleParentMatrix, setNoodleQuaternion } from './noodle-coordinate-space';
 
 export class NoodlePlayerTransform {
@@ -71,6 +71,6 @@ export class NoodlePlayerTransform {
     setNoodleParentMatrix(this.matrix, this.basis, this.basisInverse, matrix, leftHanded);
     target.updateMatrix();
     target.matrix.premultiply(this.matrix);
-    target.matrix.decompose(target.position, target.quaternion, target.scale);
+    decomposeTransform(target.matrix, target.position, target.quaternion, target.scale);
   }
 }

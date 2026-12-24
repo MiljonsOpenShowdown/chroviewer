@@ -286,6 +286,7 @@ export function sampleNoodlePrefabParent(
   tracks: readonly string[],
   beat: number,
   spawn: number,
+  context?: PointSampleContext,
 ) {
   if (beat < spawn || data.parentEvents.length === 0) return undefined;
   let event: NoodleParentEvent | undefined;
@@ -297,7 +298,7 @@ export function sampleNoodlePrefabParent(
   }
   if (event === undefined) return undefined;
   const adoption = event;
-  const matrixAt = (at: number) => parentObjectMatrix(data, adoption, at, undefined, false, new Set(), false);
+  const matrixAt = (at: number) => parentObjectMatrix(data, adoption, at, context, false, new Set(), false);
   const attachment = Math.max(adoption.songBpmTime, spawn);
   const matrixAtAttachment = () => {
     if (adoption.songBpmTime <= spawn) return matrixAt(spawn);
@@ -307,7 +308,7 @@ export function sampleNoodlePrefabParent(
       order: eventOrder(adoption),
     });
     return outer !== undefined && !outer.worldPositionStays
-      ? parentObjectMatrix(data, outer, attachment, undefined, false, new Set(), false)
+      ? parentObjectMatrix(data, outer, attachment, context, false, new Set(), false)
       : new Matrix4();
   };
   return { attachment, matrixAt, matrixAtAttachment, worldPositionStays: adoption.worldPositionStays };
@@ -819,6 +820,53 @@ function latestParentEvent(
   return latest;
 }
 
+const decomposeAxes = [new Vector3(), new Vector3(), new Vector3()] as const;
+const decomposeBasis = new Matrix4();
+
+/**
+ * Matrix4.decompose gives scale 1 and no rotation when the determinant is 0, which would show a hidden object again.
+ * This keeps the scale 0 axes, and the rotation that the other axes still tell.
+ */
+export function decomposeTransform(matrix: Matrix4, position: Vector3, rotation: Quaternion, scale: Vector3) {
+  if (matrix.determinantAffine() !== 0) {
+    matrix.decompose(position, rotation, scale);
+    return;
+  }
+  position.setFromMatrixPosition(matrix);
+  const known = [false, false, false];
+  for (const [i, axis] of decomposeAxes.entries()) {
+    const length = axis.setFromMatrixColumn(matrix, i).length();
+    for (const [j, other] of decomposeAxes.entries()) {
+      if (j < i && known[j]) axis.addScaledVector(other, -axis.dot(other));
+    }
+    const rest = axis.length();
+    known[i] = rest > length * 1e-6;
+    scale.setComponent(i, known[i] ? rest : 0);
+    if (known[i]) axis.divideScalar(rest);
+  }
+  if (!known.includes(true)) {
+    rotation.identity();
+    return;
+  }
+  // each missing axis is made from the others, so that the three stay right-handed
+  for (let i = 0; i < 3; i++) {
+    const axis = decomposeAxes[i];
+    const next = decomposeAxes[(i + 1) % 3];
+    const last = decomposeAxes[(i + 2) % 3];
+    if (known[i] || axis === undefined || next === undefined || last === undefined) continue;
+    if (known[(i + 1) % 3] && known[(i + 2) % 3]) axis.crossVectors(next, last);
+    else {
+      const other = known[(i + 1) % 3] ? next : last;
+      axis.set(0, 0, 0).setComponent(i, 1).addScaledVector(other, -other.getComponent(i));
+      // the other axis points along this one
+      if (axis.lengthSq() < 1e-6) axis.set(0, 0, 0).setComponent((i + 1) % 3, 1);
+      axis.addScaledVector(other, -axis.dot(other)).normalize();
+    }
+    known[i] = true;
+  }
+  rotation.setFromRotationMatrix(decomposeBasis.makeBasis(...decomposeAxes));
+}
+
 function parentObjectMatrix(
   data: NoodleBeatmapData,
   event: NoodleParentEvent,
@@ -897,7 +945,7 @@ function parentObjectMatrix(
     const resultPosition = new Vector3();
     const resultRotation = new Quaternion();
     const resultScale = new Vector3();
-    result.decompose(resultPosition, resultRotation, resultScale);
+    decomposeTransform(result, resultPosition, resultRotation, resultScale);
     if (worldPosition !== undefined) resultPosition.set(...worldPosition).multiplyScalar(unit);
     if (worldRotation !== undefined) resultRotation.set(...worldRotation);
     result.compose(resultPosition, resultRotation, resultScale);

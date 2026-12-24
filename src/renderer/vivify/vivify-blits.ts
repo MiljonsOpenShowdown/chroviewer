@@ -18,6 +18,7 @@ import {
 
 import {
   sampleVivifySetting,
+  type VivifyProviders,
   type VivifyBlitEvent,
   type VivifyBlitOrder,
   type VivifyMap,
@@ -65,9 +66,7 @@ export function vivifyBlitMaterials(map: VivifyMap): VivifyBlitMaterial[] {
 /** Whether a pass needs one of the depth images still unavailable to Vivify materials. */
 export function readsMissingScreen(pack: VivifyPack) {
   return ({ program }: { program: number }) =>
-    pack.programs[program]?.reflection.textures.some(
-      ({ name }) => /^_(Last)?CameraDepth/.test(name),
-    ) === true;
+    pack.programs[program]?.reflection.textures.some(({ name }) => /^_(Last)?CameraDepth/.test(name)) === true;
 }
 
 /** One pass of a Blit material. */
@@ -115,6 +114,7 @@ interface BlitShaders {
   hooks: DrawHooks;
   grabs?: VivifyGrabs;
   grabNames?: ReadonlySet<string>;
+  providers?: VivifyProviders;
 }
 
 const targetFormats = new Map([
@@ -156,7 +156,12 @@ function textureSize(explicit: number | undefined, viewSize: number, ratio: numb
 }
 
 /** The events' numbers for one material; the first two are BLIT_PROPERTIES. */
-function propertySources(pack: VivifyPack, asset: string, writes: ReadonlyMap<string, VivifyPropertyWrites>) {
+function propertySources(
+  pack: VivifyPack,
+  asset: string,
+  writes: ReadonlyMap<string, VivifyPropertyWrites>,
+  providers: VivifyProviders | undefined,
+) {
   const texelSize = { value: new Float32Array(4), mask: 15, color: false };
   const tiling = { value: new Float32Array([1, 1, 0, 0]), mask: 15, color: false };
   const sources: [string, VivifyPropertySource][] = [
@@ -177,7 +182,7 @@ function propertySources(pack: VivifyPack, asset: string, writes: ReadonlyMap<st
   const update = (time: number, width: number, height: number) => {
     texelSize.value.set([1 / width, 1 / height, width, height]);
     for (const { source, writes: entry } of events) {
-      const value = sampleVivifySetting(entry.values, time);
+      const value = sampleVivifySetting(entry.values, time, providers);
       source.mask = value === undefined ? 0 : entry.type === 'Float' ? 1 : 15;
       if (value !== undefined) source.value.set(value);
     }
@@ -221,7 +226,7 @@ export class VivifyBlits {
       this.blits = map.blits.flatMap((blit) => (blit.asset === null ? [{ blit, passes: [] }] : []));
       return;
     }
-    const { gpu, pack, hooks } = shaders;
+    const { gpu, pack, hooks, providers } = shaders;
     this.mesh.frustumCulled = false;
     // clockwise front faces, as VivifyScene does it
     this.scene.matrixWorldAutoUpdate = false;
@@ -236,7 +241,7 @@ export class VivifyBlits {
     for (const [asset, shaders] of gpu.blits) {
       const entry = pack.materials[pack.materialNames[asset] ?? -1];
       const writes = vivifyMaterialWrites(map, asset, (name) => vivifySaves(entry, name));
-      const { sources, update } = propertySources(pack, asset, writes);
+      const { sources, update } = propertySources(pack, asset, writes, providers);
       materials.set(
         asset,
         shaders.map(({ pass, shader }): BlitPass => {
@@ -330,6 +335,16 @@ export class VivifyBlits {
       });
     });
     return this.active.flatMap(({ passes }) => passes);
+  }
+
+  /** The textures of the materials that draw at `time`. */
+  texturesAt(time: number) {
+    return activeVivifyBlits(this.blits, time).flatMap(({ passes }) =>
+      passes.flatMap((pass) => {
+        pass.updateTextures(time);
+        return pass.textures.map(({ uniform }) => uniform.value);
+      }),
+    );
   }
 
   private atTime(time: number) {

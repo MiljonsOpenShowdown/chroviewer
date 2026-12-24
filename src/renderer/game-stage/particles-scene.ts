@@ -23,6 +23,7 @@ import {
 import { songBpmTimeToSeconds } from '../../core/beatmap/bpm';
 import type { BasicEvent } from '../../core/beatmap/types';
 import type { ColorScheme, Rgb } from '../../core/colors';
+import { decomposeTransform } from '../../core/noodle-runtime';
 import type { EnvironmentData } from '../environment/types';
 import { createGameStageMaterial } from './game-material';
 import { param, type GameStageMaterialContext } from './material-entry';
@@ -103,7 +104,7 @@ class Placement {
     const { elements } = this.matrix.copy(node.matrixWorld);
     // Unity's z is the other way round
     for (const index of [2, 6, 8, 9, 14]) elements[index] = -(elements[index] ?? 0);
-    this.matrix.decompose(this.position, this.rotation, this.scale);
+    decomposeTransform(this.matrix, this.position, this.rotation, this.scale);
     if (scalingMode === 1) this.scale.copy(node.scale);
     const { x, y, z } = this.scale;
     this.sizeFactor = scalingMode === 2 ? 1 : (x + y + z) / 3;

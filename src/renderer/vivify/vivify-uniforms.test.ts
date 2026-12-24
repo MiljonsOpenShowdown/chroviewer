@@ -1,10 +1,12 @@
-import { Matrix4, PerspectiveCamera, Vector3, Vector4 } from 'three';
+import { Matrix4, PerspectiveCamera, Vector2, Vector3, Vector4 } from 'three';
 import { describe, expect, test } from 'vite-plus/test';
 
+import type { FogUniforms } from '../bloomfog/pipeline';
 import type { VivifyBlockMember, VivifyPack } from './pack';
 import {
   planVivifyBlock,
   vivifyBlockMemory,
+  vivifyMissesValue,
   VivifyValues,
   writeVivifyBlock,
   writeVivifyProperty,
@@ -132,6 +134,31 @@ describe('Vivify uniform blocks', () => {
     expect(fill([member('unity_WorldTransformParams', 0)], 16).plan.shared).toBe(false);
     const { floats } = fill([member('_Time', 0), member('_WorldSpaceCameraPos', 16, 3)], 32);
     expect([...floats.subarray(0, 7)]).toEqual([0.5, 10, 20, 30, 1, 2, -3]);
+  });
+
+  test('takes the bloom fog of the view, but a property of the material wins', () => {
+    const { plan, memory, values, floats } = fill(
+      [member('_CustomFogTextureToScreenRatio', 0, 2), member('_CustomFogOffset', 8, 1), member('_SongTime', 16)],
+      32,
+    );
+    values.setGameValues({
+      _CustomFogTextureToScreenRatio: { value: new Vector2(0.5, 0.25) },
+      _CustomFogOffset: { value: 3 },
+      _CustomFogAttenuation: { value: 0 },
+      _CustomFogHeightFogStartY: { value: 0 },
+      _CustomFogHeightFogHeight: { value: 0 },
+    } as FogUniforms);
+    writeVivifyBlock(plan, memory, 256);
+    expect([...floats.subarray(0, 4)]).toEqual([0.5, 0.25, 3, 0]);
+    expect(plan.unresolved.filter(vivifyMissesValue)).toEqual(['_SongTime']);
+    expect(['unity_ProbeVolumeMin', '_Leftover'].some(vivifyMissesValue)).toBe(false);
+
+    const own = pack(true);
+    own.shaders[0]?.props.push({ ...property('_CustomFogOffset', 2), default: [7, 0, 0, 0] });
+    const block = { name: '', binding: 1, size: 16, members: [member('_CustomFogOffset', 0, 1)] };
+    const declared = planVivifyBlock(own, 0, { ...block, vertex: true, fragment: true }, 0, values, new Set());
+    expect(new Float32Array(declared.template.buffer)[0]).toBe(7);
+    expect(declared.ops).toEqual([]);
   });
 
   test('writes each ForwardBase vertex light color at its own array offset', () => {

@@ -6,7 +6,7 @@
 use bsr_particles::scene::{System, EXTRA_VEC4S};
 use bsr_particles::trail::{TRAIL_POINTS, TRAIL_STRIDE};
 use bsr_particles::RenderInfo;
-use glam::{Mat3, Vec2, Vec3, Vec4, Vec4Swizzles};
+use glam::{Mat3, Quat, Vec2, Vec3, Vec4, Vec4Swizzles};
 
 pub struct Mesh {
     /// position, normal, uv
@@ -40,7 +40,9 @@ pub struct Slot {
     pub instance: usize,
     pub system: usize,
     pub trail: bool,
-    pub mesh: Option<usize>,
+    pub meshes: Vec<usize>,
+    /// m_Flip: the share of particles that is mirrored, per axis
+    pub flip: [f32; 3],
     pub sort: bool,
     pub vertices: Vec<f32>,
     pub indices: Vec<u32>,
@@ -74,15 +76,22 @@ fn tile(tiles: Vec2, frame: f32) -> (Vec2, Vec2) {
     (origin, Vec2::ONE / tiles)
 }
 
+/// Unity's LookRotation: right, up and forward as columns.
+fn look(forward: Vec3, up: Vec3) -> Mat3 {
+    let f = forward.try_normalize().unwrap_or(Vec3::Z);
+    let r = up.cross(f).try_normalize().unwrap_or(Vec3::X);
+    Mat3::from_cols(r, f.cross(r), f)
+}
+
 struct Particle<'a> {
     render: &'a RenderInfo,
-    /// center and colour; size, roll and frame; velocity or axes
+    /// center and colour; size, roll and frame; velocity or axes (only with four vectors)
     a: Vec4,
     b: Vec4,
     c: Vec4,
     d: Vec4,
-    /// what custom vertex streams read
-    data: Option<[Vec4; 4]>,
+    /// velocity and age; four stable randoms; size; 3D rotation
+    data: [Vec4; 4],
 }
 
 /// The custom vertex streams after Position / Normal / Tangent / Color, packed into TEXCOORD0.. in
@@ -129,9 +138,9 @@ fn streams(ids: &[u8], data: &[Vec4; 4], center: Vec3, uv: Vec2, uv2: Vec2, vert
 
 impl Particle<'_> {
     fn tex(&self, center: Vec3, uv: Vec2, uv2: Vec2, vertex: usize) -> Texcoords {
-        match (&self.data, &self.render.custom_streams) {
-            (Some(data), Some(ids)) => streams(ids, data, center, uv, uv2, vertex as f32),
-            _ => texcoords(uv),
+        match &self.render.custom_streams {
+            Some(ids) => streams(ids, &self.data, center, uv, uv2, vertex as f32),
+            None => texcoords(uv),
         }
     }
 
@@ -147,10 +156,26 @@ impl Particle<'_> {
         [tile(tiles, frame), tile(tiles, next)]
     }
 
+    /// ParticleSystemRenderer.alignment: the basis of a billboard or mesh. Local meshes and World
+    /// meshes are turned by the record already.
+    fn alignment(&self, camera: &Camera, local: Mat3) -> Mat3 {
+        match (self.render.align, self.render.mode) {
+            (0, _) => Mat3::from_cols(camera.right, camera.up, camera.fwd),
+            (1, 0) => {
+                let (right, up) = (self.c.xyz(), self.d.xyz());
+                Mat3::from_cols(right, up, right.cross(up))
+            }
+            (2, 0) => local,
+            (3, _) => look(self.a.xyz() - camera.eye, camera.up),
+            (4, _) => look(self.data[0].xyz(), Vec3::Y),
+            _ => Mat3::IDENTITY,
+        }
+    }
+
     /// Billboard, stretched, horizontal and vertical: the quad's corners.
-    fn quad(&self, camera: &Camera) -> [Vec3; 4] {
+    fn quad(&self, camera: &Camera, local: Mat3) -> [Vec3; 4] {
         let r = self.render;
-        let (right, up, eye) = (camera.right, camera.up, camera.eye);
+        let (up, eye) = (camera.up, camera.eye);
         let center = self.a.xyz();
         let (sx, sy) = (self.b.x, self.b.y);
         let (sin, cos) = self.b.z.sin_cos();
@@ -158,28 +183,36 @@ impl Particle<'_> {
         // the view's width at the particle's depth
         let width = 2.0 * (center - eye).dot(camera.fwd).max(1e-3) / camera.focal_x;
         let corners = [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)];
-        if r.mode == 0 && r.align == 0 {
-            let mut size = sy.max(r.min_size * width);
+        if r.mode == 0 {
+            let mut h = sy.max(r.min_size * width);
             if r.max_size > 0.0 {
-                size = size.min(r.max_size * width);
+                h = h.min(r.max_size * width);
             }
-            let ratio = if sy != 0.0 && sx != 0.0 { sx / sy } else { 1.0 };
+            let w = if sy != 0.0 { sx * h / sy } else { h };
+            let basis = self.alignment(camera, local);
+            // the roll first, then x and y of a 3D rotation; a World billboard's axes have them
+            let turn = if r.align == 1 {
+                Quat::IDENTITY
+            } else {
+                Quat::from_rotation_y(self.data[3].y) * Quat::from_rotation_x(self.data[3].x)
+            };
             return corners.map(|(u, v): (f32, f32)| {
-                let x = (u - 0.5 + px) * ratio;
-                let y = v - 0.5 + py;
-                center + right * ((x * cos + y * sin) * size) + up * ((-x * sin + y * cos) * size)
+                let x = (u - 0.5 + px) * w;
+                let y = (v - 0.5 + py) * h;
+                let p = Vec3::new(x * cos + y * sin, -x * sin + y * cos, -r.pivot[2] * h);
+                center + basis * (turn * p)
             });
         }
         let mut axis = Vec3::X;
         let mut other = Vec3::Y;
-        let (mut w, mut h, mut offset) = (sx, sy, 0.0);
+        let (w, mut h, mut offset) = (sx, sy, 0.0);
         if r.mode == 2 {
             other = Vec3::Z;
         } else if r.mode == 3 {
             let t = eye - center;
             let l = (t.x * t.x + t.z * t.z).sqrt().max(1e-6);
             axis = Vec3::new(-t.z / l, 0.0, t.x / l);
-        } else if r.mode == 1 {
+        } else {
             let velocity = self.c.xyz();
             let speed = velocity.length();
             let direction = if speed > 1e-6 { velocity / speed } else { up };
@@ -187,17 +220,6 @@ impl Particle<'_> {
             other = direction;
             h = sy * r.length_scale + speed * r.velocity_scale;
             offset = -0.5 * h + 0.5 * sy;
-        } else if r.align == 1 {
-            axis = self.c.xyz();
-            other = self.d.xyz();
-        } else {
-            let f = (eye - center).normalize_or_zero();
-            axis = f.cross(up).normalize_or_zero();
-            other = axis.cross(f);
-        }
-        if r.mode == 0 && r.max_size > 0.0 && h > r.max_size * width {
-            w = w * (r.max_size * width) / h;
-            h = r.max_size * width;
         }
         corners.map(|(u, v): (f32, f32)| {
             let mut x = (u - 0.5 + px) * w;
@@ -235,15 +257,16 @@ impl Slot {
         first: u32,
         count: u32,
         system: &System,
-        mesh: Option<&Mesh>,
+        meshes: &[Mesh],
+        local: Mat3,
         camera: &Camera,
     ) {
         let render = &system.render;
-        if render.mode == 5 || (render.mode == 4 && mesh.is_none()) {
+        if render.mode == 5 || (render.mode == 4 && self.meshes.is_empty()) {
             return;
         }
         let stride = system.stride as usize;
-        let data_at = system.stream_data.then(|| stride - EXTRA_VEC4S as usize);
+        let data_at = stride - EXTRA_VEC4S as usize;
         let record = |k: u32| records.get(first as usize + k as usize * stride..).map(|r| &r[..stride]);
         let mut order: Vec<&[[f32; 4]]> = (0..count).filter_map(record).collect();
         if self.sort {
@@ -259,34 +282,47 @@ impl Slot {
                 b: at(1),
                 c: at(2),
                 d: at(3),
-                data: data_at.map(|x| [at(x), at(x + 1), at(x + 2), at(x + 3)]),
+                data: [0, 1, 2, 3].map(|i| at(data_at + i)),
             };
             let center = particle.a.xyz();
             sum += center;
             let color = color(particle.a.w);
             let [(o, s), (o2, s2)] = particle.tiles();
             let base = self.vertex_count();
-            if let (4, Some(mesh)) = (render.mode, mesh) {
+            let random = particle.data[1];
+            let flipped = [0, 1, 2].map(|i| random[i] < self.flip[i]);
+            let sign = Vec3::from_array(flipped.map(|f| if f { -1.0 } else { 1.0 }));
+            if render.mode == 4 {
+                // the fourth random picks one of the renderer's meshes
+                let pick = (random.w * self.meshes.len() as f32) as usize;
+                let mesh = &meshes[self.meshes[pick.min(self.meshes.len() - 1)]];
                 let m = Mat3::from_cols(particle.b.xyz(), particle.c.xyz(), particle.d.xyz());
-                // View and Facing alignment: in the camera's axes
-                let view = Mat3::from_cols(camera.right, camera.up, camera.fwd);
-                let turn = if render.align == 0 || render.align == 3 {
-                    view
-                } else {
-                    Mat3::IDENTITY
-                };
+                let turn = particle.alignment(camera, local);
+                let pivot = Vec3::from_array(render.pivot);
                 for (i, v) in mesh.vertices.as_chunks::<8>().0.iter().enumerate() {
-                    let p = m * Vec3::new(v[0], v[1], v[2]);
-                    let n = (m * Vec3::new(v[3], v[4], v[5])).normalize_or_zero();
+                    let p = m * (Vec3::new(v[0], v[1], v[2]) * sign - pivot);
+                    let n = (m * (Vec3::new(v[3], v[4], v[5]) * sign)).normalize_or_zero();
                     let uv = Vec2::new(v[6], v[7]);
                     let tex = particle.tex(center, o + uv * s, o2 + uv * s2, i);
                     self.vertex(camera, center + turn * p, turn * n, color, &tex);
                 }
-                self.indices.extend(mesh.indices.iter().map(|i| base + i));
+                // an odd number of mirrored axes turns the faces inside out
+                let order = if sign.element_product() < 0.0 {
+                    [0, 2, 1]
+                } else {
+                    [0, 1, 2]
+                };
+                for triangle in mesh.indices.as_chunks::<3>().0 {
+                    self.indices.extend(order.map(|k| base + triangle[k]));
+                }
             } else {
-                let corners = particle.quad(camera);
+                let corners = particle.quad(camera, local);
                 let uvs = [Vec2::ZERO, Vec2::X, Vec2::ONE, Vec2::Y];
                 for (i, (p, uv)) in corners.into_iter().zip(uvs).enumerate() {
+                    let uv = Vec2::new(
+                        if flipped[0] { 1.0 - uv.x } else { uv.x },
+                        if flipped[1] { 1.0 - uv.y } else { uv.y },
+                    );
                     let tex = particle.tex(center, o + uv * s, o2 + uv * s2, i);
                     self.vertex(camera, p, -camera.fwd, color, &tex);
                 }

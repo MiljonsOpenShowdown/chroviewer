@@ -65,10 +65,10 @@ export function evalCurve(keys: Float32Array, t: number) {
     else high = middle;
   }
   const at = low * 5;
-  const [time = 0, a = 0, b = 0, c = 0, e = 0] = [keys[at], keys[at + 1], keys[at + 2], keys[at + 3], keys[at + 4]];
+  const time = keys[at] ?? 0;
   // a streamed clip's first frame sits at -infinity
   const d = Number.isFinite(time) ? Math.max(t - time, 0) : 0;
-  return ((a * d + b) * d + c) * d + e;
+  return (((keys[at + 1] ?? 0) * d + (keys[at + 2] ?? 0)) * d + (keys[at + 3] ?? 0)) * d + (keys[at + 4] ?? 0);
 }
 
 export function clipTimeAtNormalized(clip: VivifyClip, state: VivifyAnimatorState, nu: number) {

@@ -1,6 +1,7 @@
-import { Quaternion, Vector3 } from 'three';
+import { Matrix4, Quaternion, Vector3 } from 'three';
 import { expect, test } from 'vite-plus/test';
 
+import { HeckBaseProviderRuntime } from '../../core/animation/base-provider';
 import { parseDifficulty } from '../../core/beatmap/parse';
 import { vivifyTrackRoot } from './vivify-tracks';
 
@@ -112,4 +113,36 @@ test('a bounce can enter a held value from the descending side', () => {
   ]);
   const crossing = 1 - 6 / 11 + Math.sqrt(0.1 / (363 / 40));
   expect(at(6)).toBeCloseTo(2 + 6 - crossing * 10);
+});
+
+test('base providers in prefab and parent tracks are read at the sampled beat', () => {
+  const head = [['baseHeadPosition.xy', 500, 0]];
+  const { noodle } = parseDifficulty(
+    JSON.stringify({
+      version: '3.3.0',
+      customData: {
+        customEvents: [
+          event(0, 'AssignTrackParent', { parentTrack: 'planet', childrenTracks: ['sun'] }),
+          event(0, 'AnimateTrack', { track: 'planet', duration: 10, position: head }),
+        ],
+      },
+    }),
+    60,
+  );
+  const providers = new HeckBaseProviderRuntime(
+    (_, beat) => [beat, 1.7, 0],
+    () => 0,
+  );
+  const rest = { position: new Vector3(3, 0, 0), rotation: new Quaternion(), scale: new Vector3(1, 1, 1) };
+  for (const beat of [8, 4]) {
+    const planet = vivifyTrackRoot(noodle, ['planet'], beat, 0, rest, providers);
+    expect(planet.position.toArray()).toEqual([beat, 1.7, 500]);
+    const sun = vivifyTrackRoot(noodle, ['sun'], beat, 0, rest, providers);
+    expect(
+      sun.position
+        .clone()
+        .applyMatrix4(sun.parent ?? new Matrix4())
+        .toArray(),
+    ).toEqual([beat + 3, 1.7, 500]);
+  }
 });

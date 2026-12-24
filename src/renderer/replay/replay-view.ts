@@ -88,6 +88,13 @@ function setCustomSaberMaterialColor(material: ShaderMaterial, color: Rgb) {
 // Height of a player's name label above the headset, in metres
 const nameLabelHeight = 0.3;
 
+// The player without a replay
+const RESTING_HAND: ReplayTransform = { position: { x: 0, y: 0, z: 0 }, rotation: { x: 0, y: 0, z: 0, w: 1 } };
+const RESTING_HEAD: ReplayTransform = { ...RESTING_HAND, position: { x: 0, y: 1.7, z: 0 } };
+
+/** The Noodle player tracks at one time. */
+type PlayerTracks = Record<'root' | 'head' | 'leftHand' | 'rightHand', NoodleTransform>;
+
 function resetTransform(object: Object3D) {
   object.position.set(0, 0, 0);
   object.quaternion.identity();
@@ -120,7 +127,6 @@ export class ReplayView {
   private nameLabel: PlayerNameLabel | null = null;
   private readonly replayPosition = new Vector3();
   private readonly replayQuaternion = new Quaternion();
-  private readonly worldQuaternion = new Quaternion();
   private readonly position = new Vector3();
   private readonly worldHeadPosition = new Vector3();
   private readonly noodlePlayerTransform = new NoodlePlayerTransform();
@@ -154,6 +160,7 @@ export class ReplayView {
   private saberSettings = DEFAULT_REPLAY_SABER_SETTINGS;
   private replay: Replay | null = null;
   private hasSampledReplayPose = false;
+  private sampledTime = Number.NaN;
   private lightshowMode: LightshowMode = 'full';
   private gameUIEnabled = true;
   // Game look only: empty until the game's objects are there, the classic sabers are drawn so long
@@ -262,22 +269,19 @@ export class ReplayView {
     noodle?: { root: NoodleTransform; head: NoodleTransform },
     leftHanded = false,
   ) {
+    this.applyTransform(this.poseHead, transform);
+    this.placePose(noodle?.root, noodle?.head, leftHanded);
+    return this.poseHead.getWorldPosition(target);
+  }
+
+  /** Puts `poseHead`, which holds any tracked pose, under the player tracks. */
+  private placePose(root: NoodleTransform | undefined, track: NoodleTransform | undefined, leftHanded: boolean) {
     resetTransform(this.posePlayerRoot);
     resetTransform(this.poseHeadTrack);
-    this.poseHead.position.set(transform.position.x, transform.position.y, -transform.position.z);
-    this.poseHead.quaternion.set(
-      -transform.rotation.x,
-      -transform.rotation.y,
-      transform.rotation.z,
-      transform.rotation.w,
-    );
-    this.poseHead.scale.set(1, 1, 1);
-    if (noodle !== undefined) {
-      this.noodlePlayerTransform.apply(this.posePlayerRoot, noodle.root, leftHanded);
-      this.noodlePlayerTransform.apply(this.poseHeadTrack, noodle.head, leftHanded);
-    }
+    if (root !== undefined) this.noodlePlayerTransform.apply(this.posePlayerRoot, root, leftHanded);
+    this.posePlayerRoot.updateWorldMatrix(true, false);
+    if (track !== undefined) this.noodlePlayerTransform.apply(this.poseHeadTrack, track, leftHanded);
     this.poseHead.updateWorldMatrix(true, false);
-    return this.poseHead.getWorldPosition(target);
   }
 
   get trackedHeadZ() {
@@ -504,7 +508,13 @@ export class ReplayView {
     });
   }
 
-  baseProvider(name: string, time: number): readonly number[] | undefined {
+  /** `noodle`: the player tracks at `time`, used for a time other than the one shown. */
+  baseProvider(
+    name: string,
+    time: number,
+    noodle?: Partial<PlayerTracks>,
+    leftHanded = false,
+  ): readonly number[] | undefined {
     const replay = this.replay;
     const pose = replay === null ? null : sampleReplayFrames(replay.poses, time);
     const transformName = /^(baseHead|baseLeftHand|baseRightHand)(Local)?(Position|Rotation|Scale)$/.exec(name);
@@ -513,47 +523,28 @@ export class ReplayView {
       const local = transformName[2] !== undefined;
       const property = transformName[3];
       if (property === 'Scale' && !local) return undefined;
-      const object =
-        target === 'baseHead'
-          ? this.replayHeadset.root
-          : target === 'baseLeftHand'
-            ? this.replayLeftHand
-            : this.replayRightHand;
-      if (this.hasSampledReplayPose) {
-        if (property === 'Scale') return object.scale.toArray();
-        if (property === 'Position') {
-          if (local) this.position.copy(object.position);
-          else object.getWorldPosition(this.position);
-          return [this.position.x, this.position.y, -this.position.z];
-        }
-        if (local) this.replayQuaternion.copy(object.quaternion);
-        else object.getWorldQuaternion(this.replayQuaternion);
-        return eulerFromQuaternion([
-          -this.replayQuaternion.x,
-          -this.replayQuaternion.y,
-          this.replayQuaternion.z,
-          this.replayQuaternion.w,
-        ]);
+      const part = target === 'baseHead' ? 'head' : target === 'baseLeftHand' ? 'leftHand' : 'rightHand';
+      let object: Object3D =
+        part === 'head' ? this.replayHeadset.root : part === 'leftHand' ? this.replayLeftHand : this.replayRightHand;
+      // the objects in the scene hold the time shown; another time is built from the frames
+      if (!this.hasSampledReplayPose || Math.abs(time - this.sampledTime) > 1e-6) {
+        if (property === 'Scale') return [1, 1, 1];
+        if (pose === null) this.applyTransform(this.poseHead, part === 'head' ? RESTING_HEAD : RESTING_HAND);
+        else this.sampleTransform(this.poseHead, pose.from[part], pose.to[part], pose.amount);
+        this.placePose(noodle?.root, noodle?.[part], leftHanded);
+        object = this.poseHead;
       }
-      if (property === 'Scale') return [1, 1, 1];
-      if (pose === null) return property === 'Position' && target === 'baseHead' ? [0, 1.7, 0] : [0, 0, 0];
-      const from =
-        target === 'baseHead' ? pose.from.head : target === 'baseLeftHand' ? pose.from.leftHand : pose.from.rightHand;
-      const to =
-        target === 'baseHead' ? pose.to.head : target === 'baseLeftHand' ? pose.to.leftHand : pose.to.rightHand;
+      if (property === 'Scale') return object.scale.toArray();
       if (property === 'Position') {
-        return [
-          from.position.x + (to.position.x - from.position.x) * pose.amount,
-          from.position.y + (to.position.y - from.position.y) * pose.amount,
-          from.position.z + (to.position.z - from.position.z) * pose.amount,
-        ];
+        if (local) this.position.copy(object.position);
+        else object.getWorldPosition(this.position);
+        return [this.position.x, this.position.y, -this.position.z];
       }
-      this.replayQuaternion
-        .set(from.rotation.x, from.rotation.y, from.rotation.z, from.rotation.w)
-        .slerp(this.worldQuaternion.set(to.rotation.x, to.rotation.y, to.rotation.z, to.rotation.w), pose.amount);
+      if (local) this.replayQuaternion.copy(object.quaternion);
+      else object.getWorldQuaternion(this.replayQuaternion);
       return eulerFromQuaternion([
-        this.replayQuaternion.x,
-        this.replayQuaternion.y,
+        -this.replayQuaternion.x,
+        -this.replayQuaternion.y,
         this.replayQuaternion.z,
         this.replayQuaternion.w,
       ]);
@@ -578,12 +569,7 @@ export class ReplayView {
     return undefined;
   }
 
-  update(
-    time: number,
-    noodle?: { root: NoodleTransform; head: NoodleTransform; leftHand: NoodleTransform; rightHand: NoodleTransform },
-    leftHanded = false,
-    vivify?: DrawVivifyGameplay,
-  ) {
+  update(time: number, noodle?: PlayerTracks, leftHanded = false, vivify?: DrawVivifyGameplay) {
     if (this.replay === null) return;
     this.gameClock.value = time;
     this.gameplayHud?.update(time);
@@ -599,6 +585,8 @@ export class ReplayView {
     this.sampleTransform(this.replayRightHand, sample.from.rightHand, sample.to.rightHand, sample.amount);
     if (noodle !== undefined) {
       this.noodlePlayerTransform.apply(this.replayPlayerRoot, noodle.root, leftHanded);
+      // a world position on the other tracks goes through this matrix
+      this.replayPlayerRoot.updateWorldMatrix(true, false);
       this.noodlePlayerTransform.apply(this.replayHeadTrack, noodle.head, leftHanded);
       this.noodlePlayerTransform.apply(this.replayLeftHandTrack, noodle.leftHand, leftHanded);
       this.noodlePlayerTransform.apply(this.replayRightHandTrack, noodle.rightHand, leftHanded);
@@ -608,6 +596,7 @@ export class ReplayView {
       this.nameLabel.sprite.position.set(head.x, head.y + nameLabelHeight, head.z);
     }
     this.hasSampledReplayPose = true;
+    this.sampledTime = time;
     this.updateVivifySabers(vivify);
     this.updateTrails(time);
     this.cameraController?.update(this.replayHeadset.root, time);

@@ -28,19 +28,22 @@ import { attributeOffset, vivifyMesh } from './vivify-geometry';
 import particlesUrl from './vivify-particles.wasm?url';
 
 type MeshRef = VivifyPack['prefabs'][string][number]['renderers'][number]['mesh'];
-type Curve = { m?: number; s?: number };
+/** MinMaxCurve: mode, constant or multiplier, lower constant. */
+type Curve = { m?: number; s?: number; n?: number };
 type ParticleModule = Record<string, unknown> & { enabled?: boolean };
 
 /** The parts of the converter's ParticleSystem tag that are read here. */
 interface ParticleTag {
   playOnAwake?: boolean;
   simulationSpeed?: number;
+  scalingMode?: number;
   modules?: Record<string, ParticleModule>;
   renderer?: {
     m_RenderMode?: number;
     m_RenderAlignment?: number;
     m_SortMode?: number;
     m_Enabled?: boolean;
+    m_Flip?: number[];
     meshes?: unknown[];
   };
 }
@@ -75,8 +78,9 @@ interface Exports {
   free: (pointer: number, length: number) => void;
   create: (pointer: number, length: number) => number;
   mesh: (vertices: number, floats: number, indices: number, count: number) => number;
-  draw: (instance: number, node: number, trail: number, mesh: number, sort: number) => number;
-  curve: (instance: number, node: number, kind: number, values: number, length: number) => void;
+  draw: (instance: number, node: number, trail: number, sort: number, x: number, y: number, z: number) => number;
+  add_mesh: (slot: number, mesh: number) => void;
+  curve: (instance: number, node: number, kind: number, values: number, length: number, flags: number) => void;
   poses: (instance: number) => number;
   set_active: (instance: number, active: number) => void;
   simulate: (time: number) => void;
@@ -124,6 +128,12 @@ const ANIMATED = [
   'ForceModule.x.scalar',
   'ForceModule.y.scalar',
   'ForceModule.z.scalar',
+  'VelocityModule.x.minScalar',
+  'VelocityModule.y.minScalar',
+  'VelocityModule.z.minScalar',
+  'VelocityModule.x.scalar',
+  'VelocityModule.y.scalar',
+  'VelocityModule.z.scalar',
 ];
 
 export const hasVivifyParticles = (pack: VivifyPack, assets: readonly string[]) =>
@@ -164,10 +174,21 @@ export function unsupportedVivifyParticles(nodes: readonly VivifyNode[], clips: 
     if (collision?.type === 1 && (collision.quality ?? 0) !== 0) found.add('medium and low collision quality');
     if ((renderer.m_SortMode ?? 0) > 1) found.add('particle sorting by age');
     const mode = renderer.m_RenderMode ?? 0;
-    const align = renderer.m_RenderAlignment ?? 0;
-    if (mode === 0 && align > 1 && align !== 3) found.add('billboard alignment Local and Velocity');
-    if (mode === 4 && particle.meshes.length > 1) found.add('further meshes of mesh particles');
-    if (mode === 4 && particle.meshes[0] != null && 'Game' in particle.meshes[0]) found.add('meshes of the game');
+    if (mode === 4 && particle.meshes.some((mesh) => mesh != null && 'Game' in mesh)) found.add('meshes of the game');
+  }
+  for (const { particle } of nodes as readonly ParticleNode[]) {
+    const velocity = (particle as Particle | null | undefined)?.tag.modules?.VelocityModule as
+      | Partial<Record<'x' | 'y' | 'z', Curve>>
+      | undefined;
+    // a curve over the lifetime cannot be replaced by the animated multiplier
+    const driven = clips.some(({ curves }) =>
+      curves.some(
+        ({ target }) =>
+          typeof target !== 'string' && 'Particle' in target && target.Particle.startsWith('VelocityModule.'),
+      ),
+    );
+    if (driven && [velocity?.x, velocity?.y, velocity?.z].some((curve) => curve?.m === 1 || curve?.m === 2))
+      found.add('animated velocity curves over lifetime');
   }
   for (const { target } of clips.flatMap(({ curves }) => curves))
     if (typeof target !== 'string' && 'Particle' in target && !ANIMATED.includes(target.Particle))
@@ -522,9 +543,9 @@ export class VivifyParticles {
       const particle = nodes[node]?.particle as Particle | null | undefined;
       if (particle == null) continue;
       const { tag } = particle;
-      const send = (kind: number, values: number[]) => {
+      const send = (kind: number, values: number[], flags = 0) => {
         const data = Float64Array.from(values);
-        this.pass(data, (pointer) => this.wasm.curve(handle, node, kind, pointer, data.length));
+        this.pass(data, (pointer) => this.wasm.curve(handle, node, kind, pointer, data.length, flags));
       };
       const sample = (property: number, base: number, step: number) =>
         sampleProperty(this.pack, nodes, node, ANIMATED[property] ?? '', base, step, horizon, inputs);
@@ -538,6 +559,34 @@ export class VivifyParticles {
       const length = Math.max(0, ...forces.map((values) => values?.length ?? 0));
       if (length > 0)
         send(2, Array.from({ length }, (_, i) => base.map((value, axis) => forces[axis]?.[i] ?? value)).flat());
+
+      const velocity = tag.modules?.VelocityModule as
+        | (Partial<Record<'x' | 'y' | 'z', Curve>> & { inWorldSpace?: boolean })
+        | undefined;
+      // [min, max] of x, y, z: one value unless the curve is between two constants
+      const ends = [false, true].flatMap((max) =>
+        (['x', 'y', 'z'] as const).map((axis) => {
+          const curve = velocity?.[axis];
+          const two = curve?.m === 3;
+          return {
+            property: (max || !two ? 8 : 5) + 'xyz'.indexOf(axis),
+            base: (two && !max ? curve.n : curve?.s) ?? 0,
+          };
+        }),
+      );
+      const changes = ends.map(({ property, base }) => sample(property, base, 60)?.map((value) => value - base));
+      const count = Math.max(0, ...changes.map((values) => values?.length ?? 0));
+      if (count > 0) {
+        const speed = tag.simulationSpeed ?? 1;
+        send(
+          3,
+          Array.from({ length: count }, (_, i) => [
+            ...changes.map((values) => values?.[i] ?? 0),
+            speeds?.[i] ?? speed,
+          ]).flat(),
+          ((tag.scalingMode ?? 0) & 3) | (velocity?.inWorldSpace === true ? 4 : 0),
+        );
+      }
     }
   }
 
@@ -607,9 +656,12 @@ export class VivifyParticles {
     if (slot === undefined) {
       const renderer = particle.tag.renderer ?? {};
       const mode = renderer.m_RenderMode ?? 0;
-      const mesh = mode === 4 && !trail ? this.particleMesh(particle.meshes[0]) : -1;
-      if (trail ? !system.trail : mode === 5 || (mode === 4 && mesh < 0)) return undefined;
-      const id = this.wasm.draw(handle, node, Number(trail), mesh, Number(renderer.m_SortMode === 1));
+      const meshes =
+        mode === 4 && !trail ? particle.meshes.map((ref) => this.particleMesh(ref)).filter((id) => id >= 0) : [];
+      if (trail ? !system.trail : mode === 5 || (mode === 4 && meshes.length === 0)) return undefined;
+      const [x = 0, y = 0, z = 0] = renderer.m_Flip ?? [];
+      const id = this.wasm.draw(handle, node, Number(trail), Number(renderer.m_SortMode === 1), x, y, z);
+      for (const mesh of meshes) this.wasm.add_mesh(id, mesh);
       slot = new VivifyParticleSlot(id, handle, node, trail);
       instance.slots.set(key, slot);
       this.slots[id] = slot;

@@ -3,7 +3,7 @@ import { Matrix4, Quaternion, Vector3 } from 'three';
 import { quaternionFromEuler } from '../../core/animation/point-definition';
 import type { NoodleWorldRotation } from '../../core/noodle';
 import type { NoodleObjectData } from '../../core/noodle-data';
-import type { NoodleTransform } from '../../core/noodle-runtime';
+import { decomposeTransform, type NoodleTransform } from '../../core/noodle-runtime';
 import { setNoodleParentMatrix, setNoodleQuaternion } from './noodle-coordinate-space';
 
 interface ObjectPose {
@@ -103,13 +103,13 @@ export class NoodleObjectTransform {
     pose.matrix.compose(pose.position, pose.quaternion, pose.scale);
     if (transform.parentMatrix !== undefined) {
       setNoodleParentMatrix(this.parentMatrix, this.basis, this.basisInverse, transform.parentMatrix, leftHanded);
-      this.parentMatrix.decompose(this.scratchPosition, this.parentQuaternion, this.scratchScale);
+      decomposeTransform(this.parentMatrix, this.scratchPosition, this.parentQuaternion, this.scratchScale);
       this.worldCorrection.multiply(this.parentQuaternion.invert());
       pose.matrix.premultiply(this.parentMatrix);
     }
     if (baseRotationOnChild) {
       this.rotatedObjectParentMatrix.copy(pose.matrix);
-      this.rotatedObjectParentMatrix.decompose(pose.position, this.rotatedObjectParentQuaternion, pose.scale);
+      decomposeTransform(this.rotatedObjectParentMatrix, pose.position, this.rotatedObjectParentQuaternion, pose.scale);
       this.rotatedObjectMatrix.makeRotationFromQuaternion(this.baseQuaternion);
       pose.matrix.multiply(this.rotatedObjectMatrix);
       pose.quaternion.copy(this.rotatedObjectParentQuaternion).multiply(this.baseQuaternion);
@@ -117,7 +117,7 @@ export class NoodleObjectTransform {
     }
     if (transform.parentMatrix !== undefined) {
       // keep the sheared parent product in matrix; decompose only feeds TRS consumers
-      pose.matrix.decompose(pose.position, pose.quaternion, pose.scale);
+      decomposeTransform(pose.matrix, pose.position, pose.quaternion, pose.scale);
     }
   }
 

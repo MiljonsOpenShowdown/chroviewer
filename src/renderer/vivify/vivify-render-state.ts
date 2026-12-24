@@ -165,9 +165,26 @@ const SEGMENTS = [
 ] as const;
 const SEGMENT_WIDTH = 0.3;
 
-/** `distance` to the camera sorts the transparent queues, `index` keeps the order of what is left equal. */
-export function vivifyRenderOrder(queue: number, distance: number, index: number) {
+const QUEUES = 5001;
+/** Below the orders of the environment. */
+const BEHIND = -1000;
+
+/**
+ * `distance` to the camera sorts the transparent queues, `index` keeps the order of what is left equal. A sorting layer
+ * or order goes before the queue: behind or in front of all that has none.
+ */
+export function vivifyRenderOrder(
+  queue: number,
+  distance: number,
+  index: number,
+  [layer, sortingOrder]: readonly [layer: number, order: number] = [0, 0],
+) {
   const value = Math.min(Math.max(queue, 0), 5000);
+  const sorting = layer * 65536 + sortingOrder;
+  if (sorting !== 0) {
+    const near = value <= LAST_OPAQUE_QUEUE ? 0 : 0.9 * (1 - distance / (distance + 100));
+    return sorting * QUEUES + (sorting < 0 ? BEHIND : 0) + value + near + index * 1e-6;
+  }
   const [first, end, order] = SEGMENTS.find((segment) => value < segment[1]) ?? SEGMENTS[0];
   const step = SEGMENT_WIDTH / (end - first);
   const base = order + (value - first) * step;
