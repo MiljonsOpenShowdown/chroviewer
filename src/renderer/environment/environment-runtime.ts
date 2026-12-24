@@ -55,6 +55,8 @@ export interface LoadedEnvironment {
   /** Game look: the objects that are only there with Chroma. */
   chromaOnlyNodes?: Object3D[];
   chromaTracks?: Map<string, Object3D[]>;
+  /** Cinema's screen and its copies, where Chroma's environment enhancements name it. */
+  cinemaScreens?: Object3D[];
   chromaMaterialTracks?: Map<string, ShaderMaterial[]>;
   chromaFogTracks?: Set<string>;
   chromaTubeTracks?: Map<string, EnvironmentChromaTubeTarget[]>;

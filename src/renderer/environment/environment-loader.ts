@@ -10,7 +10,7 @@ import { gameStagePack } from '../game-stage/stage-packs';
 import { buildStageSwitches, collectColorArrays, materialSwitchTarget } from '../game-stage/stage-switches';
 import { buildTubeCollisions } from '../game-stage/tube-collisions';
 import type { RendererLook } from '../look';
-import { buildChromaEnvironmentVariant } from './chroma-environment';
+import { buildChromaEnvironmentVariant, type CinemaScreenPlacement } from './chroma-environment';
 import { CHROMA_MATERIAL_SUPPORT_ID, mergeChromaMaterialPresets } from './chroma-material-assets';
 import { loadEnvironmentAssets, type LoadedEnvironmentAssets } from './environment-assets';
 import { resolveEnvironmentId } from './environment-catalog';
@@ -24,8 +24,12 @@ import { buildEnvironmentScene } from './environment-scene-builder';
 import type { EnvironmentMaterialContext } from './materials/material-context';
 import type { EnvironmentData } from './types';
 
-/** Returns a changed copy; runs after Chroma's changes. */
-type EnvironmentEdit = (data: EnvironmentData) => EnvironmentData;
+interface EnvironmentEdit {
+  /** Cinema's screen, which Chroma's changes can move and copy. */
+  screenPlacement: (environmentId: string) => CinemaScreenPlacement;
+  /** Returns a changed copy; runs after Chroma's changes. */
+  apply: (data: EnvironmentData) => EnvironmentData;
+}
 
 export function buildEnvironment(
   data: EnvironmentData,
@@ -43,8 +47,8 @@ export function buildEnvironment(
           tubeTracks: new Map<string, number[]>(),
           source: undefined,
         }
-      : buildChromaEnvironmentVariant(data, chromaEnvironment);
-  if (edit !== undefined) variant.data = edit(variant.data);
+      : buildChromaEnvironmentVariant(data, chromaEnvironment, edit?.screenPlacement(data.id));
+  if (edit !== undefined) variant.data = edit.apply(variant.data);
   const scene = buildEnvironmentScene(variant.data, materialContext, chromaEnvironment !== undefined);
   const lighting = buildEnvironmentLighting(variant.data, materialContext, scene);
   const reflections = (materialContext.gameStage === undefined ? buildEnvironmentReflections : buildTubeCollisions)(
@@ -119,6 +123,9 @@ export function buildEnvironment(
     ),
     chromaTracks: new Map(
       [...variant.tracks].map(([track, indices]) => [track, indices.flatMap((index) => scene.nodes[index] ?? [])]),
+    ),
+    cinemaScreens: variant.data.objects.flatMap(({ cinemaScreen }, index) =>
+      cinemaScreen === true ? (scene.nodes[index] ?? []) : [],
     ),
     chromaMaterialTracks: new Map(
       [...variant.materialTracks].map(([track, names]) => [

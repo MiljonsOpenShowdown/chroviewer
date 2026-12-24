@@ -626,6 +626,8 @@ export interface EnvironmentObjectData {
   /** Game look: only shown with a map that Chroma runs on. */
   chromaOnly?: boolean;
   chromaGenerated?: boolean;
+  /** Cinema's screen or a copy of it, which the video is drawn at. */
+  cinemaScreen?: boolean;
   layer?: number;
   position: [number, number, number];
   rotation: [number, number, number, number];

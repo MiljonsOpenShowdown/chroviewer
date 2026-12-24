@@ -69,7 +69,7 @@ interface InstancedBatch {
   mirrored: InstancedMesh;
 }
 
-function visibleInHierarchy(node: Object3D) {
+export function visibleInHierarchy(node: Object3D) {
   for (let current: Object3D | null = node; current !== null; current = current.parent) {
     if (!current.visible) return false;
   }

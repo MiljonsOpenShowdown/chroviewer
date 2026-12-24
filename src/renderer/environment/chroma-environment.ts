@@ -45,6 +45,12 @@ const identityScale: [number, number, number] = [1, 1, 1];
 export const trackWrapperPrefix = '__chroma_track_';
 const lightShaders = new Set(['OpaqueLight', 'TransparentLight', 'BillieWater']);
 
+/** World space, as in version 3 maps. */
+export interface CinemaScreenPlacement {
+  position: ChromaVector;
+  rotation: ChromaVector;
+}
+
 interface LookupEntry {
   id: string;
   index: number;
@@ -53,6 +59,7 @@ interface LookupEntry {
 export function buildChromaEnvironmentVariant(
   sourceData: EnvironmentData,
   source: ChromaEnvironmentData,
+  cinemaScreen?: CinemaScreenPlacement,
 ): ChromaEnvironmentVariant {
   const data = structuredClone(sourceData);
   const tracks = new Map<string, number[]>();
@@ -75,7 +82,12 @@ export function buildChromaEnvironmentVariant(
       marker.enabled ? [{ id: marker.ChromaID, index }] : [],
     ),
   );
+  const cinemaRootId = nextGeneratedRootId(data, lookups, 'PlaybackManager');
   addRuntimeRingLookups(data, lookups);
+  const cinemaIndex =
+    cinemaScreen === undefined
+      ? undefined
+      : addCinemaObjects(data, lookups, source.enhancements, cinemaRootId, cinemaScreen);
 
   function addComponentTracks(enhancement: ChromaEnvironmentEnhancement, indices: readonly number[]) {
     for (const track of enhancement.track) {
@@ -179,7 +191,67 @@ export function buildChromaEnvironmentVariant(
     }
   }
 
+  if (cinemaScreen !== undefined && cinemaIndex !== undefined) placeCinemaScreen(data, cinemaIndex, cinemaScreen);
   return { data, tracks, materialTracks, fogTracks, tubeTracks, source };
+}
+
+/**
+ * Cinema's objects, where an enhancement names one of them. Returns the screen.
+ * Ported from BeatLeader-Replayer (GPL-3.0-or-later), crates/bsr-game/src/lights/environment/duplicates.rs
+ */
+function addCinemaObjects(
+  data: EnvironmentData,
+  lookups: LookupEntry[],
+  enhancements: readonly ChromaEnvironmentEnhancement[],
+  rootId: string,
+  placement: CinemaScreenPlacement,
+) {
+  const root = data.objects.length;
+  const screen = root + 1;
+  const screenId = `${rootId}.[0]CinemaScreen`;
+  const added = [
+    { id: rootId, name: 'PlaybackManager', parent: -1 },
+    { id: screenId, name: 'CinemaScreen', parent: root },
+    { id: `${screenId}.[0]Body`, name: 'Body', parent: screen },
+    { id: `${screenId}.[1]TheaterDirectionalLight`, name: 'TheaterDirectionalLight', parent: screen },
+  ];
+  const isNamed = enhancements.some((enhancement) => {
+    if (enhancement.geometry !== undefined) return false;
+    const matches = matcherFor(enhancement);
+    return added.some(({ id }) => matches(id));
+  });
+  if (!isNamed) return undefined;
+  for (const { id, name, parent } of added) {
+    lookups.push({ id, index: data.objects.length });
+    data.objects.push({
+      name,
+      parent,
+      active: true,
+      cinemaScreen: name === 'CinemaScreen',
+      position: [0, 0, 0],
+      rotation: [...identityRotation],
+      scale: [...identityScale],
+      components: { ChromaIDMarker: [{ ChromaID: id, enabled: true }] },
+    });
+  }
+  placeCinemaScreen(data, screen, placement);
+  return screen;
+}
+
+/** Cinema also does this after Chroma's changes, so only a track moves its own screen; the copies stay. */
+function placeCinemaScreen(data: EnvironmentData, index: number, { position, rotation }: CinemaScreenPlacement) {
+  let object = data.objects[index];
+  if (object === undefined) return;
+  const wrapper = data.objects[object.parent];
+  if (wrapper?.name.startsWith(trackWrapperPrefix) === true) {
+    object.position = [0, 0, 0];
+    object.rotation = [...identityRotation];
+    object.scale = [...identityScale];
+    object = wrapper;
+  }
+  object.position = mapPosition(position, 3);
+  object.rotation = mapRotation(rotation);
+  object.scale = [...identityScale];
 }
 
 export function mapPosition(value: ChromaVector, version: number): [number, number, number] {

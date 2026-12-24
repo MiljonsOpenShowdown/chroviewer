@@ -7,6 +7,7 @@ import {
   Group,
   Mesh,
   NoBlending,
+  type Object3D,
   OneFactor,
   OneMinusSrcColorFactor,
   ShaderMaterial,
@@ -19,6 +20,7 @@ import {
 import type { CinemaScreenConfig } from '../../core/cinema';
 import type { FogUniforms } from '../bloomfog/pipeline';
 import { mapPosition, mapRotation } from '../environment/chroma-environment';
+import type { LoadedEnvironment } from '../environment/environment-runtime';
 import type { RendererLook } from '../look';
 import { materialFogUniforms } from '../materials/shared';
 import { FOG_CHUNK, GAME_COMMON_CHUNK } from '../shaders/chunks';
@@ -59,6 +61,8 @@ const PLACEMENTS: Readonly<Record<string, Placement>> = {
 /** The body of an additional screen stays where Cinema creates it. */
 const NEW_BODY_DEPTH = 0.4;
 const BODY_SCALE = 1.01;
+/** Metres. */
+const DISTANCE_STEP = 0.01;
 const MAX_BRIGHTNESS = 0.92;
 /** After everything opaque, so that the sky and the environment are covered. */
 const BODY_RENDER_ORDER = 2999;
@@ -147,7 +151,7 @@ void main() {
 const srgbToLinear = (value: number) => (value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4);
 
 /** An arc whose middle is at the origin; without a curvature it follows a circle around the player. */
-function surface(
+function surfacePositions(
   width: number,
   height: number,
   distance: number,
@@ -161,36 +165,59 @@ function surface(
       : (Math.min(Math.max(curvature, 0.0001), 360) * Math.PI) / 180;
   const radius = length / arc;
   const positions: number[] = [];
+  for (let index = 0; index <= subsurfaces; index++) {
+    const angle = (index / subsurfaces - 0.5) * arc;
+    const side = Math.sin(angle) * radius;
+    const depth = radius - Math.cos(angle) * radius;
+    if (curveY) positions.push(-width / 2, side, depth, width / 2, side, depth);
+    else positions.push(side, -height / 2, depth, side, height / 2, depth);
+  }
+  return positions;
+}
+
+function surface(positions: Float32BufferAttribute, { subsurfaces, curveY }: CinemaScreenConfig) {
   const uvs: number[] = [];
   const indices: number[] = [];
   for (let index = 0; index <= subsurfaces; index++) {
     const along = index / subsurfaces;
-    const angle = (along - 0.5) * arc;
-    const side = Math.sin(angle) * radius;
-    const depth = radius - Math.cos(angle) * radius;
-    if (curveY) {
-      positions.push(-width / 2, side, depth, width / 2, side, depth);
-      uvs.push(0, along, 1, along);
-    } else {
-      positions.push(side, -height / 2, depth, side, height / 2, depth);
-      uvs.push(along, 0, along, 1);
-    }
+    uvs.push(...(curveY ? [0, along, 1, along] : [along, 0, along, 1]));
     const next = index * 2;
     if (index < subsurfaces) indices.push(next, next + 2, next + 1, next + 2, next + 3, next + 1);
   }
   const geometry = new BufferGeometry();
-  geometry.setAttribute('position', new Float32BufferAttribute(positions, 3));
+  geometry.setAttribute('position', positions);
   geometry.setAttribute('uv', new Float32BufferAttribute(uvs, 2));
   geometry.setIndex(indices);
   return geometry;
 }
 
+const worldPosition = new Vector3();
+const distanceOf = (object: Object3D) => worldPosition.setFromMatrixPosition(object.matrixWorld).length();
+
+/** Where Cinema puts the screen in an environment. */
+export function cinemaScreenPlacement({ position, rotation }: CinemaScreenConfig, environmentId: string) {
+  const defaults = PLACEMENTS[environmentId] ?? DEFAULT_PLACEMENT;
+  return { position: position ?? defaults.position, rotation: rotation ?? defaults.rotation };
+}
+
+interface PlacedScreen {
+  holder: Group;
+  positions: Float32BufferAttribute;
+  geometry: BufferGeometry;
+  /** From the player, which the surface was bent for. */
+  distance: number;
+}
+
 export class CinemaScreen {
   readonly root = new Group();
-  /** The main screen, and its size. */
+  /** The screen, and its size, where there is only one. */
   main: { mesh: Mesh; width: number; height: number } | null = null;
-  private placed = '';
-  private readonly geometries: BufferGeometry[] = [];
+  private environment: LoadedEnvironment | null = null;
+  private aspect = 0;
+  private width = 0;
+  private height = 0;
+  private curvature: number | undefined;
+  private readonly screens: PlacedScreen[] = [];
   private readonly bodies: Mesh[] = [];
   private readonly screenMaterial: ShaderMaterial;
   private readonly bodyMaterial: ShaderMaterial;
@@ -234,44 +261,42 @@ export class CinemaScreen {
     });
   }
 
-  /** Where Cinema puts the screen in an environment. */
-  place(environmentId: string, aspect: number) {
-    const key = `${environmentId}/${String(aspect)}`;
-    if (key === this.placed) return;
-    this.placed = key;
+  /** Puts the screen where Cinema does, or at the environment's objects that Chroma changes. */
+  place(environment: LoadedEnvironment, aspect: number) {
+    if (environment === this.environment && aspect === this.aspect) return;
     this.clear();
+    this.environment = environment;
+    this.aspect = aspect;
     const { config } = this;
-    const defaults = PLACEMENTS[environmentId] ?? DEFAULT_PLACEMENT;
-    const position = config.position ?? defaults.position;
-    const height = config.height ?? defaults.height;
-    const width = height * aspect;
-    const curvature = config.curvature ?? defaults.curvature;
-    const mesh = this.add(
-      { position, rotation: config.rotation ?? defaults.rotation, scale: [1, 1, 1] },
-      Math.max(Math.hypot(...position) / 250, 0.05),
-      width,
-      height,
-      curvature,
-    );
-    this.main = { mesh, width, height };
-    for (const screen of config.additional) this.add(screen, NEW_BODY_DEPTH, width, height, curvature);
-    // The glow is drawn before the scene
-    this.root.updateMatrixWorld(true);
+    const { id } = environment.data;
+    const defaults = PLACEMENTS[id] ?? DEFAULT_PLACEMENT;
+    this.height = config.height ?? defaults.height;
+    this.width = this.height * aspect;
+    this.curvature = config.curvature ?? defaults.curvature;
+    const { position, rotation } = cinemaScreenPlacement(config, id);
+    const bodyDepth = Math.max(Math.hypot(...position) / 250, 0.05);
+    const nodes = environment.cinemaScreens ?? [];
+    const meshes = nodes.map((node) => this.add(node, new Group(), bodyDepth));
+    for (const screen of nodes.length === 0
+      ? [{ position, rotation, scale: [1, 1, 1] }, ...config.additional]
+      : config.additional) {
+      const holder = new Group();
+      holder.position.fromArray(mapPosition(screen.position, 3));
+      holder.quaternion.fromArray(mapRotation(screen.rotation));
+      holder.scale.fromArray(screen.scale);
+      meshes.push(this.add(this.root, holder, meshes.length === 0 ? bodyDepth : NEW_BODY_DEPTH));
+    }
+    const [mesh] = meshes;
+    this.main = mesh === undefined || meshes.length > 1 ? null : { mesh, width: this.width, height: this.height };
   }
 
-  private add(
-    { position, rotation, scale }: CinemaScreenConfig['additional'][number],
-    bodyDepth: number,
-    width: number,
-    height: number,
-    curvature: number | undefined,
-  ) {
-    const holder = new Group();
-    holder.position.fromArray(mapPosition(position, 3));
-    holder.quaternion.fromArray(mapRotation(rotation));
-    holder.scale.fromArray(scale);
-    const geometry = surface(width, height, Math.hypot(...position), curvature, this.config);
-    this.geometries.push(geometry);
+  private add(parent: Object3D, holder: Group, bodyDepth: number) {
+    parent.add(holder);
+    holder.updateWorldMatrix(true, false);
+    const distance = distanceOf(holder);
+    const positions = new Float32BufferAttribute(this.positionsAt(distance), 3);
+    const geometry = surface(positions, this.config);
+    this.screens.push({ holder, positions, geometry, distance });
     const mesh = new Mesh(geometry, this.screenMaterial);
     mesh.renderOrder = SCREEN_RENDER_ORDER;
     holder.add(mesh);
@@ -283,22 +308,41 @@ export class CinemaScreen {
       this.bodies.push(body);
       holder.add(body);
     }
-    this.root.add(holder);
     return mesh;
+  }
+
+  private positionsAt(distance: number) {
+    return surfacePositions(this.width, this.height, distance, this.curvature, this.config);
+  }
+
+  /** Call when the scene has its place for the frame: a screen that Chroma moves keeps its circle around the player. */
+  bend() {
+    if (this.curvature !== undefined || !this.root.visible) return;
+    for (const screen of this.screens) {
+      const distance = distanceOf(screen.holder);
+      if (!(Math.abs(distance - screen.distance) >= DISTANCE_STEP)) continue;
+      screen.distance = distance;
+      screen.positions.copyArray(this.positionsAt(distance));
+      screen.positions.needsUpdate = true;
+      screen.geometry.computeBoundingSphere();
+    }
   }
 
   /** From 0 to 1. */
   setFade(fade: number) {
     this.root.visible = fade > 0;
+    for (const { holder } of this.screens) holder.visible = fade > 0;
     this.brightness.value = srgbToLinear(MAX_BRIGHTNESS * fade);
     for (const body of this.bodies) body.visible = fade >= 1;
   }
 
   private clear() {
-    this.root.clear();
+    for (const { holder, geometry } of this.screens.splice(0)) {
+      holder.removeFromParent();
+      geometry.dispose();
+    }
     this.bodies.length = 0;
     this.main = null;
-    for (const geometry of this.geometries.splice(0)) geometry.dispose();
   }
 
   dispose() {

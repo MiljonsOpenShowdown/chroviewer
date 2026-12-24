@@ -382,7 +382,7 @@ export class MapView implements RenderView {
           controller.signal,
           chromaEnvironment,
           this.look,
-          cinema === null ? undefined : (data) => cinema.editEnvironment(data),
+          cinema?.environmentEdit,
         ),
       catch: (cause) => environmentLoadFailure(id, cause),
     });
@@ -990,7 +990,7 @@ export class MapView implements RenderView {
     }
     if (cinema === null) return;
     const hasEnvironment = this.cinemaEnvironment && this.environmentRequest === null;
-    cinema.update(songTime, hasEnvironment ? (this.environment?.data.id ?? null) : null);
+    cinema.update(songTime, hasEnvironment ? this.environment : null);
     this.pipeline.setGlow(cinema.glow);
   }
 
@@ -1327,6 +1327,7 @@ export class MapView implements RenderView {
     const settings = cameras?.mainSettings(songTime);
     const mainCulling = mainOrthographic === null ? settings?.culling : undefined;
     this.prepareScene(now, mainOrthographic !== null, mainCulling);
+    this.cinema?.bend();
     if (vivify !== null && data !== null && mainOrthographic === null)
       this.renderPrefabPictures(renderer, vivify, now, songTime, data.songBpm, mainCulling);
     const gameFrame = this.pipeline.gameFrame;

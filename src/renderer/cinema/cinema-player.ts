@@ -2,12 +2,14 @@
 import { cinemaVideoTime, type CinemaMap } from '../../core/cinema';
 import type { FogUniforms } from '../bloomfog/pipeline';
 import { resolveEnvironmentId } from '../environment/environment-catalog';
+import type { LoadedEnvironment } from '../environment/environment-runtime';
+import { visibleInHierarchy } from '../environment/environment-scene-builder';
 import type { EnvironmentData } from '../environment/types';
 import type { RendererLook } from '../look';
 import { SongRate } from '../song-rate';
 import { editCinemaEnvironment } from './cinema-environment';
 import { CinemaGlow } from './cinema-glow';
-import { CinemaScreen } from './cinema-screen';
+import { CinemaScreen, cinemaScreenPlacement } from './cinema-screen';
 import { CinemaVideo } from './cinema-video';
 
 const FADE_IN_SECONDS = 0.4;
@@ -35,8 +37,7 @@ export class CinemaPlayer {
     this.video = CinemaVideo.acquire(map.url);
     this.video.element.loop = map.loop;
     this.screen = new CinemaScreen(screen, this.video.texture, fog, look);
-    this.screenGlow =
-      screen.bloom > 0 && screen.additional.length === 0 ? new CinemaGlow(this.screen, screen.bloom) : null;
+    this.screenGlow = screen.bloom > 0 ? new CinemaGlow(this.screen, screen.bloom) : null;
   }
 
   get root() {
@@ -48,8 +49,10 @@ export class CinemaPlayer {
     return this.video.ready;
   }
 
+  /** Cinema has none with more than one screen. */
   get glow() {
-    return this.root.visible ? this.screenGlow : null;
+    const { main } = this.screen;
+    return main !== null && visibleInHierarchy(main.mesh) ? this.screenGlow : null;
   }
 
   /** The environment that Cinema loads for the map; one that the viewer or the replay chose stays. */
@@ -59,12 +62,13 @@ export class CinemaPlayer {
     return isMapsOwn && resolveEnvironmentId(environmentId, this.look) === environmentId ? environmentId : id;
   }
 
-  editEnvironment(data: EnvironmentData) {
-    return editCinemaEnvironment(data, this.map);
-  }
+  readonly environmentEdit = {
+    screenPlacement: (environmentId: string) => cinemaScreenPlacement(this.map.screen, environmentId),
+    apply: (data: EnvironmentData) => editCinemaEnvironment(data, this.map),
+  };
 
-  /** Call before a frame of the song time is drawn. `environmentId` is null while the environment is not there yet. */
-  update(songTime: number, environmentId: string | null) {
+  /** Call before a frame of the song time is drawn. `environment` is null while it is not there yet. */
+  update(songTime: number, environment: LoadedEnvironment | null) {
     const now = performance.now();
     const seconds = (now - this.updatedAt) / 1000;
     this.updatedAt = now;
@@ -82,13 +86,18 @@ export class CinemaPlayer {
     this.wasPlaying = playing;
     video.sync(this, { time, end, playing, jumped, rate });
 
-    if (!video.ready || environmentId === null || time < 0 || time >= end) this.fade = 0;
+    if (!video.ready || environment === null || time < 0 || time >= end) this.fade = 0;
     else if (!playing) this.fade ||= 1;
     else if (!element.paused) this.fade = Math.min(this.fade + seconds / FADE_IN_SECONDS, 1);
-    if (this.fade > 0 && environmentId !== null) {
-      this.screen.place(environmentId, element.videoWidth / element.videoHeight || 16 / 9);
+    if (this.fade > 0 && environment !== null) {
+      this.screen.place(environment, element.videoWidth / element.videoHeight || 16 / 9);
     }
     this.screen.setFade(this.fade * Math.min((end - time) / FADE_OUT_SECONDS, 1));
+  }
+
+  /** Call when the scene has its place for the frame. */
+  bend() {
+    this.screen.bend();
   }
 
   dispose() {
