@@ -1042,7 +1042,7 @@ export function ViewerShell({ multiview }: ViewerShellProps = {}) {
         type="file"
         className="hidden"
         multiple
-        accept=".dat,.bsor,.json,.zip,.ogg,.egg,.wav,.mp3"
+        accept=".dat,.bsor,.json,.zip,.ogg,.egg,.wav,.mp3,.vivify"
         onChange={(event) => {
           void sources.loadFiles([...(event.currentTarget.files ?? [])]);
           event.currentTarget.value = '';

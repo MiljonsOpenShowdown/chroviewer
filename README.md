@@ -36,6 +36,8 @@ ChroViewer's environment data, preview math, shaders, materials, lighting and re
 
 ChroViewer is distributed under [GNU GPL v2](LICENSE) (`GPL-2.0-only`)
 
+`vivify-converter/` and its built WASM files (`vivify-converter.wasm` and `vivify-particles.wasm` in `src/renderer/vivify/`) are [GPL-3.0-or-later](vivify-converter/LICENSE)
+
 Third-party asset attributions are listed in [ATTRIBUTIONS.md](ATTRIBUTIONS.md)
 
 ChroViewer is an unofficial community project. It is not affiliated with or endorsed by Beat Games, Meta, ChroMapper or BeatSaver. Any Beat Saber names / assets belong to their respective owners

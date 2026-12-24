@@ -98,6 +98,14 @@ export class GameSaber {
     this.trail.update(request);
   }
 
+  setBodyVisible(visible: boolean) {
+    this.root.visible = visible;
+  }
+
+  setTrailVisible(visible: boolean) {
+    this.trail.mesh.visible = visible;
+  }
+
   dispose() {
     this.offset.remove(this.root);
     this.handTrack.remove(this.trail.mesh);

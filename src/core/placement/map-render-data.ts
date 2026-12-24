@@ -163,6 +163,9 @@ export interface MapRenderData {
   /** The map has note jump speed events. */
   variableNjs?: boolean;
   movementStateAt?: (beat: number, target?: SpawnState) => SpawnState;
+  vivify?: Difficulty['vivify'];
+  /** Matches replay cuts to the tracks and colour of their map objects for Vivify debris. */
+  vivifyDebrisNotes?: WeakMap<ReplayNoteEvent, NoteInstance | ChainLinkInstance>;
 }
 
 export interface MapRenderOptions {
@@ -639,7 +642,15 @@ function buildMapRenderDataForPlayers(
     noteStartBeatOffset: options.noteStartBeatOffset,
     variableNjs,
     movementStateAt: (beat, target) => provider.stateAt(beat, target),
+    vivify: difficulty.vivify,
   };
+  if (difficulty.vivify?.assigns.some(({ slot }) => slot.endsWith('Debris')) === true) {
+    data.vivifyDebrisNotes = new WeakMap();
+    for (const { kind, index, event } of playerResults.flat()) {
+      const object = kind === 'note' ? notes[index] : kind === 'chainLink' ? links[index] : undefined;
+      if (object !== undefined) data.vivifyDebrisNotes.set(event, object);
+    }
+  }
   for (const results of playerResults) results.sort((left, right) => left.event.time - right.event.time);
   return { data, playerResults };
 }
@@ -695,6 +706,7 @@ export function applyReplayNoteEvents(data: MapRenderData, events: ReplayNoteEve
       });
       if (link !== undefined) {
         link.replayEndTime = event.time;
+        data.vivifyDebrisNotes?.set(event, link);
         fillWorldRotation(event, link.worldRotation);
         link.replayEventType = event.eventType;
       }
@@ -715,6 +727,7 @@ export function applyReplayNoteEvents(data: MapRenderData, events: ReplayNoteEve
     });
     if (note === undefined) continue;
     note.replayEndTime = event.time;
+    data.vivifyDebrisNotes?.set(event, note);
     note.replayEventType = event.eventType;
     fillWorldRotation(event, note.worldRotation);
     propagate(note, event.time, event.eventType);

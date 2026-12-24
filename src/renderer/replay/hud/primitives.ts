@@ -4,10 +4,9 @@ import {
   CustomBlending,
   Mesh,
   MeshBasicMaterial,
+  type BufferGeometry,
   OneFactor,
   OneMinusSrcAlphaFactor,
-  PlaneGeometry,
-  RingGeometry,
   SrcAlphaFactor,
   ZeroFactor,
   type ColorRepresentation,
@@ -15,7 +14,7 @@ import {
 import { Text } from 'troika-three-text';
 
 import { getBrowserLocale } from '../../../i18n/config';
-import { formatDuration, getFormatter } from '../../../i18n/formats';
+import { getFormatter } from '../../../i18n/formats';
 import { hideBehindScoreOccluders } from '../../materials/score-occluder-stencil';
 import { MAIN_ONLY_LAYER } from '../../mirror/planar-mirror';
 
@@ -52,12 +51,14 @@ export function flyingScoreMaterial(color: ColorRepresentation = 0xffffff, bloom
   return material;
 }
 
+// The game groups the digits with spaces in every language
 export function formatScore(score: number) {
-  return getFormatter(getBrowserLocale()).number(score, 'integer');
+  return String(Math.round(score)).replace(/\B(?=(\d{3})+$)/g, ' ');
 }
 
 export function formatAccuracy(accuracy: number) {
-  return getFormatter(getBrowserLocale()).number(accuracy, 'precisePercent');
+  const oneDecimal = { style: 'percent', minimumFractionDigits: 1, maximumFractionDigits: 1 } as const;
+  return getFormatter(getBrowserLocale()).number(accuracy, oneDecimal);
 }
 
 export function rankFor(accuracy: number) {
@@ -81,7 +82,7 @@ export function hudText(
   fontSize: number,
   position: [number, number, number],
   anchorY: 'middle' | 'top' | 'bottom-baseline' = 'middle',
-  anchorX: 'center' | 'left' = 'center',
+  anchorX: 'center' | 'left' | 'right' = 'center',
   glow = false,
   bloomAlpha = flyingScoreBloomAlpha,
   sync = true,
@@ -120,31 +121,26 @@ export function disposeHudText(text: Text) {
   hudTextMaterials.get(text)?.dispose();
 }
 
+// TextMeshPro italic of the game font: sheared around half of the cap height, for a text anchored on its baseline
 export function italicizeHudText(mesh: Text) {
   const { x, y, z } = mesh.position;
-  mesh.matrix.set(1, 0.2, 0, x, 0, 1, 0, y, 0, 0, 1, z, 0, 0, 0, 1);
+  const shear = 0.22;
+  mesh.matrix.set(1, shear, 0, x - shear * 0.32 * mesh.fontSize, 0, 1, 0, y, 0, 0, 1, z, 0, 0, 0, 1);
   mesh.matrixAutoUpdate = false;
 }
 
-export function hudMesh(
-  geometry: PlaneGeometry,
-  opacity?: number,
-  color?: number,
-): Mesh<PlaneGeometry, MeshBasicMaterial>;
-export function hudMesh(
-  geometry: RingGeometry,
-  opacity?: number,
-  color?: number,
-): Mesh<RingGeometry, MeshBasicMaterial>;
-export function hudMesh(geometry: PlaneGeometry | RingGeometry, opacity = 1, color = 0xffffff) {
+export function hudMesh<G extends BufferGeometry>(geometry: G, opacity = 1, color = 0xffffff) {
   const mesh = new Mesh(geometry, fixedHudMaterial(opacity, color));
   mesh.renderOrder = 1000;
   mesh.layers.set(MAIN_ONLY_LAYER);
   return mesh;
 }
 
-export function formatTime(time: number) {
-  return formatDuration(time, getBrowserLocale());
+/** Minutes and seconds as the game's song progress shows them: minutes are padded only for songs of 10 minutes and more. */
+export function songClock(time: number, duration: number): [minutes: string, seconds: string] {
+  const total = Math.floor(Math.max(0, Math.min(time, duration)));
+  const minutes = String(Math.floor(total / 60)).padStart(duration >= 600 ? 2 : 1, '0');
+  return [minutes, String(total % 60).padStart(2, '0')];
 }
 
 interface ReplayDurationSource {

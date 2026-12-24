@@ -33,6 +33,8 @@ export interface TrailRequest {
   top: Point;
   /** Real seconds. */
   duration: number;
+  samplingFrequency?: number;
+  whiteSection?: number;
   /** Linear. */
   color: Color;
   opacity: number;
@@ -90,7 +92,7 @@ function writeElement(index: number, from: Float64Array, to: Float64Array, amoun
 }
 
 /** Where the blade was: now, then on a fixed 120 Hz grid back in time, so the trail does not depend on the frames. */
-function sampleBlade(request: TrailRequest, capacity: number) {
+function sampleBlade(request: TrailRequest, capacity: number, samplingFrequency: number) {
   const { poses, time, songSpeed } = request;
   writePoint(blade, 0, request.position, request.quaternion, request.bottom);
   writePoint(blade, 3, request.position, request.quaternion, request.top);
@@ -105,7 +107,7 @@ function sampleBlade(request: TrailRequest, capacity: number) {
   if (first === undefined) return false;
 
   writeElement(0, blade, blade, 0, time / songSpeed);
-  const step = songSpeed / SAMPLING_FREQUENCY;
+  const step = songSpeed / samplingFrequency;
   let newer = end;
   let loaded = -1;
   let newerTime = time;
@@ -196,26 +198,33 @@ export function buildSaberTrail(
   uvs: Float32Array,
   colors: Float32Array,
 ) {
-  const duration = Math.min(Math.max(request.duration, MIN_DURATION), MAX_DURATION);
-  const capacity = Math.min(Math.ceil(SAMPLING_FREQUENCY * duration - 1e-6) + 3, MAX_ELEMENTS);
-  if (!sampleBlade(request, capacity)) return false;
+  const { samplingFrequency = SAMPLING_FREQUENCY, whiteSection = WHITE_SECTION_DURATION } = request;
+  const rows = positions.length / 9;
+  if (rows < 2 || !(samplingFrequency > 0) || !(request.duration > 0)) return false;
+  const duration = Math.min(
+    Math.max(request.duration, request.samplingFrequency === undefined ? MIN_DURATION : 0),
+    MAX_DURATION,
+  );
+  const whiteDuration = Math.min(duration, whiteSection);
+  const capacity = Math.min(Math.ceil(samplingFrequency * duration - 1e-6) + 3, MAX_ELEMENTS);
+  if (!sampleBlade(request, capacity, samplingFrequency)) return false;
   const halfWidth = Math.hypot(element(0, 3), element(0, 4), element(0, 5)) / 2;
   const now = request.time / request.songSpeed;
   const { r, g, b } = request.color;
   let segment = interpolate(row, 0, 0, capacity);
-  for (let index = 0; index < TRAIL_ROWS; index++) {
-    segment = interpolate(nextRow, (index + 1) / TRAIL_ROWS, segment, capacity);
+  for (let index = 0; index < rows; index++) {
+    segment = interpolate(nextRow, (index + 1) / rows, segment, capacity);
     const age = now - (row[6] ?? 0);
     let white = 0;
-    if (age < WHITE_SECTION_DURATION) {
+    if (age < whiteDuration) {
       const moved = Math.hypot(
         (nextRow[0] ?? 0) - (row[0] ?? 0),
         (nextRow[1] ?? 0) - (row[1] ?? 0),
         (nextRow[2] ?? 0) - (row[2] ?? 0),
       );
-      const speed = Math.max((moved * TRAIL_ROWS) / duration, MIN_MOTION_BLUR_SPEED);
+      const speed = Math.max((moved * rows) / duration, MIN_MOTION_BLUR_SPEED);
       const blur = (MIN_MOTION_BLUR_SPEED / speed) * MOTION_BLUR_STRENGTH + 1 - MOTION_BLUR_STRENGTH;
-      white = (1 - age / WHITE_SECTION_DURATION) * blur;
+      white = (1 - age / whiteDuration) * blur;
     }
     for (let side = 0; side < 3; side++) {
       const vertex = index * 3 + side;
@@ -228,7 +237,8 @@ export function buildSaberTrail(
       colors[vertex * 4] = r + (1 - r) * white;
       colors[vertex * 4 + 1] = g + (1 - g) * white;
       colors[vertex * 4 + 2] = b + (1 - b) * white;
-      colors[vertex * 4 + 3] = request.opacity;
+      colors[vertex * 4 + 3] =
+        request.whiteSection === undefined ? request.opacity : request.opacity + (1 - request.opacity) * white;
     }
     row.set(nextRow);
   }
@@ -248,14 +258,7 @@ export class GameSaberTrail {
       const attribute = this.attributes[index];
       if (attribute !== undefined) geometry.setAttribute(name, attribute);
     }
-    const indices: number[] = [];
-    for (let index = 0; index < TRAIL_ROWS - 1; index++) {
-      const from = index * 3;
-      const to = from + 3;
-      indices.push(to, to + 1, from, to + 1, from + 1, from);
-      indices.push(to + 1, to + 2, from + 1, to + 2, from + 2, from + 1);
-    }
-    geometry.setIndex(indices);
+    geometry.setIndex(saberTrailIndices(TRAIL_ROWS));
     this.mesh = new Mesh(geometry, material);
     this.mesh.frustumCulled = false;
     this.mesh.visible = false;
@@ -274,4 +277,15 @@ export class GameSaberTrail {
     for (const attribute of this.attributes) attribute.needsUpdate = built;
     return built;
   }
+}
+
+export function saberTrailIndices(rows: number) {
+  const indices: number[] = [];
+  for (let index = 0; index < rows - 1; index++) {
+    const from = index * 3;
+    const to = from + 3;
+    indices.push(to, to + 1, from, to + 1, from + 1, from);
+    indices.push(to + 1, to + 2, from + 1, to + 2, from + 2, from + 1);
+  }
+  return indices;
 }

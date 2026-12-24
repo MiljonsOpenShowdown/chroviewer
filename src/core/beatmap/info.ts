@@ -15,6 +15,20 @@ const rgbSchema = z
 const optionalRgbSchema = rgbSchema.optional().catch(undefined);
 const stringArraySchema = z.array(stringSchema).catch([]);
 
+const assetBundleSchema = z
+  .object({
+    _windows2019: z.number().optional().catch(undefined),
+    _windows2021: z.number().optional().catch(undefined),
+    _android2021: z.number().optional().catch(undefined),
+  })
+  .transform(({ _windows2019, _windows2021, _android2021 }) => ({
+    windows2019: _windows2019,
+    windows: _windows2021,
+    android: _android2021,
+  }))
+  .optional()
+  .catch(undefined);
+
 const v2CustomDataSchema = z.object({
   _difficultyLabel: z.string().catch(''),
   _requirements: stringArraySchema.optional(),
@@ -137,6 +151,7 @@ const v2InfoSchema = z
           })
           .optional()
           .catch(undefined),
+        _assetBundle: assetBundleSchema,
       })
       .optional()
       .catch(undefined),
@@ -188,6 +203,7 @@ const v4InfoSchema = z
     environmentNames: stringArraySchema,
     colorSchemes: z.array(v4ColorSchemeSchema).catch([]),
     difficultyBeatmaps: z.array(v4DifficultySchema).catch([]),
+    customData: z.object({ _assetBundle: assetBundleSchema }).optional().catch(undefined),
   })
   .catch({
     version: '',
@@ -219,6 +235,7 @@ export interface InfoDifficulty {
   usesChromaOrNoodle: boolean;
   customColors?: LegacyColorOverrides;
   environmentRemoval: string[];
+  requiresVivify?: boolean;
 }
 
 export interface InfoDifficultySet {
@@ -245,6 +262,8 @@ export interface MapInfo {
   difficultySets: InfoDifficultySet[];
   lastEditedBy?: string;
   chroMapperVersion?: string;
+  /** The CRCs of the Vivify bundles. */
+  assetBundle?: { windows2019?: number; windows?: number; android?: number };
 }
 
 export interface InfoColorScheme {
@@ -368,6 +387,7 @@ function parseV2Info(input: BeatSaberJsonValue): MapInfo {
           ...(difficulty._customData?._requirements ?? []),
           ...(difficulty._customData?._suggestions ?? []),
         ].some((mod) => mod === 'Chroma' || mod === 'Noodle Extensions'),
+        requiresVivify: difficulty._customData?._requirements?.includes('Vivify'),
         customColors: customColors(difficulty._customData),
         environmentRemoval: environmentRemoval(difficulty._customData),
       })),
@@ -410,6 +430,7 @@ function parseV2Info(input: BeatSaberJsonValue): MapInfo {
   if (lastEditedBy !== undefined) info.lastEditedBy = lastEditedBy;
   const chroMapperVersion = root._customData?._editors?.ChroMapper?.version;
   if (chroMapperVersion !== undefined) info.chroMapperVersion = chroMapperVersion;
+  info.assetBundle = root._customData?._assetBundle;
   return info;
 }
 
@@ -433,6 +454,7 @@ function parseV4Info(input: BeatSaberJsonValue): MapInfo {
       usesChromaOrNoodle: [...(entry.customData?.requirements ?? []), ...(entry.customData?.suggestions ?? [])].some(
         (mod) => mod === 'Chroma' || mod === 'Noodle Extensions',
       ),
+      requiresVivify: entry.customData?.requirements?.includes('Vivify'),
       customColors: customColors(entry.customData),
       environmentRemoval: environmentRemoval(entry.customData),
     };
@@ -472,6 +494,7 @@ function parseV4Info(input: BeatSaberJsonValue): MapInfo {
       environmentWhiteBoost:
         color.environmentColorWBoost === undefined ? undefined : htmlColor(color.environmentColorWBoost),
     })),
+    assetBundle: root.customData?._assetBundle,
     difficultySets: [...setsByCharacteristic.entries()].map(([characteristic, difficulties]) => ({
       characteristic,
       difficulties,

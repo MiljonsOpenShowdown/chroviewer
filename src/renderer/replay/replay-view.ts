@@ -37,6 +37,7 @@ import {
 } from '../materials/map-object-materials';
 import { shaderUniformValue } from '../materials/shared';
 import { SCREEN_DISPLACEMENT_LAYER } from '../mirror/planar-mirror';
+import type { DrawVivifyGameplay } from '../vivify/vivify-objects';
 import {
   applyCustomSaberBrightness,
   createCustomSaberInstance,
@@ -136,6 +137,9 @@ export class ReplayView {
   // Blade, core and hilt of the built-in sabers, faded by setSaberOpacity
   private readonly saberBodyMaterials: ShaderMaterial[] = [];
   private saberOpacity = 1;
+  private readonly vivifySaberHidden = [false, false];
+  private readonly vivifyTrailHidden = [false, false];
+  private builtInSabersVisible = true;
   private saberColors: [Rgb, Rgb] = [[...DEFAULT_COLORS.leftNote], [...DEFAULT_COLORS.rightNote]];
   private customSaberLoadGeneration = 0;
   private loadedCustomSaberModel: ReplaySaberModelId = 'default';
@@ -578,6 +582,7 @@ export class ReplayView {
     time: number,
     noodle?: { root: NoodleTransform; head: NoodleTransform; leftHand: NoodleTransform; rightHand: NoodleTransform },
     leftHanded = false,
+    vivify?: DrawVivifyGameplay,
   ) {
     if (this.replay === null) return;
     this.gameClock.value = time;
@@ -603,6 +608,7 @@ export class ReplayView {
       this.nameLabel.sprite.position.set(head.x, head.y + nameLabelHeight, head.z);
     }
     this.hasSampledReplayPose = true;
+    this.updateVivifySabers(vivify);
     this.updateTrails(time);
     this.cameraController?.update(this.replayHeadset.root, time);
   }
@@ -668,8 +674,12 @@ export class ReplayView {
     const settings = this.saberSettings;
     const custom = isCustomSaberModel(settings.saberModel);
     this.showBuiltInSabers(!custom);
-    for (const root of this.customSaberRoots) {
-      root.visible = settings.showSabers && custom && this.loadedCustomSaberModel === settings.saberModel;
+    for (const [index, root] of this.customSaberRoots.entries()) {
+      root.visible =
+        settings.showSabers &&
+        custom &&
+        this.loadedCustomSaberModel === settings.saberModel &&
+        this.vivifySaberHidden[index] !== true;
       root.scale.set(settings.saberWidth, settings.saberWidth, 1);
     }
     applyCustomSaberBrightness(this.customSaberBrightnessBindings, settings.mosSaberBrightness);
@@ -693,12 +703,71 @@ export class ReplayView {
   }
 
   private showBuiltInSabers(visible: boolean) {
+    this.builtInSabersVisible = visible;
     const game = this.gameSabers.length > 0;
-    for (const saber of this.replaySabers) saber.root.visible = this.saberSettings.showSabers && visible && !game;
+    for (const [index, saber] of this.replaySabers.entries())
+      saber.root.visible = this.saberSettings.showSabers && visible && !game && this.vivifySaberHidden[index] !== true;
     for (const saber of this.gameSabers) saber.setSettings(this.saberSettings, visible);
+    for (const [index, saber] of this.gameSabers.entries()) {
+      if (this.vivifySaberHidden[index] === true) saber.setBodyVisible(false);
+      if (this.vivifyTrailHidden[index] === true) saber.setTrailVisible(false);
+    }
     // A custom saber keeps its own trail
-    if (!game) return;
-    for (const trail of this.replayTrails) trail.mesh.visible = this.saberSettings.showSaberTrails && !visible;
+    for (const [index, trail] of this.replayTrails.entries())
+      trail.mesh.visible =
+        this.saberSettings.showSaberTrails && (!game || !visible) && this.vivifyTrailHidden[index] !== true;
+  }
+
+  private updateVivifySabers(draw: DrawVivifyGameplay | undefined) {
+    for (const index of [0, 1] as const) {
+      const hand = index === 0 ? this.replayLeftHand : this.replayRightHand;
+      if (draw !== undefined) hand.updateWorldMatrix(true, false);
+      const hidden =
+        this.root.visible &&
+        this.saberSettings.showSabers &&
+        draw?.object({
+          slot: index === 0 ? 'leftSaber' : 'rightSaber',
+          matrix: hand.matrixWorld,
+          color: this.saberColors[index],
+        }) === true;
+      if (hidden !== this.vivifySaberHidden[index]) {
+        this.vivifySaberHidden[index] = hidden;
+        const visible = this.saberSettings.showSabers && this.builtInSabersVisible && !hidden;
+        const classic = this.replaySabers[index];
+        if (classic !== undefined) classic.root.visible = visible && this.gameSabers.length === 0;
+        this.gameSabers[index]?.setBodyVisible(visible);
+        const custom = this.customSaberRoots[index];
+        if (custom !== undefined) {
+          const model = this.saberSettings.saberModel;
+          custom.visible =
+            this.saberSettings.showSabers &&
+            !hidden &&
+            isCustomSaberModel(model) &&
+            this.loadedCustomSaberModel === model;
+        }
+      }
+      const trailHidden =
+        this.root.visible &&
+        this.saberSettings.showSaberTrails &&
+        draw?.trail({
+          hand: index === 0 ? 'leftHand' : 'rightHand',
+          poses: this.poseFrames,
+          songSpeed: this.songSpeed,
+          root: hand.parent?.matrixWorld,
+          position: hand.position,
+          quaternion: hand.quaternion,
+          color: this.saberColors[index],
+          opacity: this.saberSettings.replayTrailOpacity,
+        }) === true;
+      if (trailHidden !== this.vivifyTrailHidden[index]) {
+        this.vivifyTrailHidden[index] = trailHidden;
+        const visible = this.saberSettings.showSaberTrails && !trailHidden;
+        this.gameSabers[index]?.setTrailVisible(visible && this.builtInSabersVisible);
+        const classic = this.replayTrails[index];
+        if (classic !== undefined)
+          classic.mesh.visible = visible && (this.gameSabers.length === 0 || !this.builtInSabersVisible);
+      }
+    }
   }
 
   private clearCustomSabers() {

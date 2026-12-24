@@ -1,0 +1,907 @@
+// Ported from BeatLeader-Replayer (GPL-3.0-or-later), crates/bsr-engine/src/vivify/{frame,instances,uniforms}/, changed for WebGL2/three.js
+import {
+  Box3,
+  CullFaceBack,
+  CullFaceFront,
+  Matrix4,
+  Mesh,
+  Object3D,
+  type PerspectiveCamera,
+  Quaternion,
+  type Scene,
+  Vector3,
+  type WebGLRenderer,
+} from 'three';
+
+import { VivifyAssignments } from '../../core/vivify-assign';
+import { vivifyCullingAccepts, type VivifyCulling } from '../../core/vivify-camera';
+import type { VivifyMap } from '../../core/vivify-data';
+import type { VivifyPack } from './pack';
+import { PrefabAnimation } from './prefab-animation';
+import { loadVivify } from './vivify-assets';
+import { readsMissingScreen, unsupportedVivifyScreenTextures, vivifyBlitMaterials, VivifyBlits } from './vivify-blits';
+import { VivifyCameras } from './vivify-cameras';
+import { vivifyGrabName, VivifyGrabs } from './vivify-grabs';
+import { acquireVivifyGpu, vivifyLoadSteps, type VivifyDraw, type VivifyGpu } from './vivify-gpu';
+import { setVivifyAmbient, unsupportedVivifyLights, VivifyLighting } from './vivify-lights';
+import {
+  vivifyObjectParent,
+  VivifyObjectProperties,
+  VivifyTrailGeometry,
+  type DrawVivifyGameplay,
+  type DrawVivifyObject,
+} from './vivify-objects';
+import {
+  hasVivifyParticles,
+  unsupportedVivifyParticles,
+  VivifyParticles,
+  type VivifyParticleSlot,
+} from './vivify-particles';
+import { vivifyAnimatorInputs, VivifyPropertyValues } from './vivify-property-values';
+import { vivifyRenderOrder } from './vivify-render-state';
+import { VivifySkin } from './vivify-skin';
+import { vivifyPrefabTrackPlacement } from './vivify-tracks';
+import {
+  vivifyBlockMemory,
+  vivifyBlockProperties,
+  writeVivifyBlock,
+  writeVivifyProperty,
+  type VivifyBlockPlan,
+} from './vivify-uniforms';
+
+interface ShaderDraw {
+  draw: Pick<VivifyDraw, 'shader'>;
+  /** By binding point: the place in the buffer, and what the animators or events write there. */
+  offsets: Uint32Array;
+  animated: ReturnType<typeof vivifyBlockProperties>;
+}
+
+/** A draw of one instance. */
+interface Part extends ShaderDraw {
+  draw: VivifyDraw;
+  mesh: Mesh;
+  swap: PrefabAnimation['materialSlots'][number] | undefined;
+  particle: VivifyParticleSlot | undefined;
+  skin: VivifySkin | undefined;
+  lightBounds?: Box3;
+}
+
+interface Instance {
+  animation: PrefabAnimation;
+  tracks?: readonly string[];
+  root: Object3D;
+  worlds: Matrix4[];
+  parts: Part[];
+  /** Its index in the particle module, -1 for none. */
+  particles: number;
+  skins: VivifySkin[];
+  /** The parent of an assigned gameplay object. */
+  parent: Matrix4 | undefined;
+}
+
+interface AssignedInstance {
+  instance: Instance;
+  properties: VivifyObjectProperties;
+  parent: Matrix4;
+  start: number;
+}
+
+interface AssignedTrail {
+  geometry: VivifyTrailGeometry;
+  properties: VivifyObjectProperties;
+  parts: Part[];
+}
+
+/** A texture slot that events write. */
+interface SwitchedTexture {
+  material: number;
+  texture: VivifyDraw['shader']['textures'][number];
+}
+
+const FRAME_BLOCK_SIZE = 16;
+const MAX_TRAIL_ROWS = 4096;
+
+const position = new Vector3();
+const rotation = new Quaternion();
+const scale = new Vector3();
+const eye = new Vector3();
+const identity = new Matrix4();
+const cameraWorld = new Matrix4();
+
+const reportedMaps = new WeakSet<VivifyMap>();
+const reportedAssets = new WeakSet<VivifyMap>();
+const reportedGpu = new WeakSet<VivifyGpu>();
+
+function reportUnsupported(missing: string[]) {
+  if (missing.length > 0) console.info(`Vivify: this map also has what is not drawn yet: ${missing.join('; ')}`);
+}
+
+/** What the animations and property events of a map ask for that is not played. */
+function unsupportedMovement(map: VivifyMap, pack: VivifyPack) {
+  const count = (label: string, amount: number) => (amount > 0 ? [`${label} (${String(amount)})`] : []);
+  const targets = pack.clips.flatMap((clip) => clip.curves.map(({ target }) => target));
+  const ids = new Set(map.prefabs.map(({ id }) => id));
+  const onBlits = map.blits.flatMap(({ asset }) =>
+    asset === null ? [] : [...(map.materialWrites.get(asset)?.values() ?? [])],
+  );
+  return [
+    ...count('humanoid animation curves', targets.filter((t) => typeof t !== 'string' && 'Human' in t).length),
+    ...count(
+      'camera or other animation curves',
+      targets.filter((t) => typeof t !== 'string' && ('Camera' in t || 'Other' in t)).length,
+    ),
+    ...count('animator events without a prefab', map.animatorEvents.filter(({ id }) => !ids.has(id)).length),
+    ...count('global keywords', [...map.globalWrites.values()].filter(({ type }) => type === 'Keyword').length),
+    ...count('keywords of post-processing materials', onBlits.filter(({ type }) => type === 'Keyword').length),
+  ];
+}
+
+/** What a map asks for that is not drawn yet. */
+function unsupported(map: VivifyMap, pack: VivifyPack, assets: readonly string[]) {
+  const nodes = assets.flatMap((asset) => pack.prefabs[asset] ?? []);
+  const renderers = nodes.flatMap((node) => node.renderers);
+  const count = (label: string, amount: number) => (amount > 0 ? [`${label} (${String(amount)})`] : []);
+  const materials = new Set(renderers.flatMap((renderer) => renderer.materials));
+  const { prefabs, materials: used } = map.request;
+  const blits = new Set(map.blits.flatMap(({ asset }) => (asset === null ? [] : [asset])));
+  const trails = new Set(
+    map.assigns.flatMap(({ asset, trail }) => (asset !== null && trail !== undefined ? [asset] : [])),
+  );
+  for (const asset of [...blits, ...trails]) materials.add(pack.materialNames[asset] ?? null);
+  const missingScreen = readsMissingScreen(pack);
+  return [
+    ...count('custom notes, sabers and debris', prefabs.filter((asset) => !assets.includes(asset)).length),
+    ...count(
+      'other requested materials',
+      used.filter(
+        (asset) =>
+          !blits.has(asset) &&
+          !trails.has(asset) &&
+          !map.materialWrites.has(asset) &&
+          !materials.has(pack.materialNames[asset] ?? -1),
+      ).length,
+    ),
+    ...unsupportedMovement(map, pack),
+    ...count(
+      'materials that read the depth or a screen texture',
+      pack.materials.filter(({ passes }, i) => materials.has(i) && passes.some(missingScreen)).length,
+    ),
+    ...unsupportedVivifyParticles(nodes, pack.clips),
+    ...unsupportedVivifyLights(nodes),
+    ...count('reflection probes', nodes.filter(({ probe }) => probe != null).length),
+    ...count('cameras', nodes.filter(({ camera }) => camera != null).length),
+    ...count('videos', nodes.filter(({ video }) => video != null).length),
+    ...count('text', renderers.filter(({ kind }) => kind === 'text').length),
+    ...count('meshes of the game', renderers.filter(({ mesh }) => mesh !== null && 'Game' in mesh).length),
+    ...count('GrabPass on Blit materials', [...blits].filter((asset) =>
+      (pack.materials[pack.materialNames[asset] ?? -1]?.grabs?.length ?? 0) > 0,
+    ).length),
+  ];
+}
+
+/** The prefabs of a Vivify map in one view. Everything shown is a function of the song time. */
+export class VivifyScene {
+  readonly cameras: VivifyCameras | null;
+  grabs: VivifyGrabs | undefined;
+  private grabNames: ReadonlySet<string> | undefined;
+  private frameTime = 0;
+  private readonly root = new Object3D();
+  private readonly lighting = new VivifyLighting();
+  private readonly assets: string[];
+  private readonly assignedAssets: Set<string>;
+  private readonly trailMaterials: string[];
+  private readonly hasCopies: boolean;
+  private assignments: VivifyAssignments | null = null;
+  private readonly objectPools = new Map<string, { entries: AssignedInstance[]; used: number }>();
+  private readonly activeObjects: AssignedInstance[] = [];
+  private readonly trailPools = new Map<string, { entries: AssignedTrail[]; used: number }>();
+  private readonly activeTrails: AssignedTrail[] = [];
+  private objectTime = 0;
+  private objectCulling: VivifyCulling | null | undefined;
+  private loaded: { pack: VivifyPack; release: () => void } | null = null;
+  private gpu: { renderer: WebGLRenderer; resources: VivifyGpu; release: () => void } | null = null;
+  private instances: Instance[] = [];
+  private blits: VivifyBlits | null = null;
+  private particles: VivifyParticles | null = null;
+  private properties: VivifyPropertyValues | null = null;
+  private textures: SwitchedTexture[] = [];
+  private ready = false;
+  private disposed = false;
+
+  private buffer: WebGLBuffer | null = null;
+  private memory = vivifyBlockMemory(new ArrayBuffer(1 << 16));
+  private used = 0;
+  private alignment = 256;
+  /** By plan: the offset of a shared block in this frame, 0 for not written yet. */
+  private sharedOffsets = new Uint32Array();
+
+  constructor(private readonly map: VivifyMap) {
+    this.cameras = map.cameras.length > 0 || map.cameraWrites.has('_Main') ? new VivifyCameras(map) : null;
+    this.assignedAssets = new Set(
+      map.assigns.flatMap(({ asset, trail }) => (asset !== null && trail === undefined ? [asset] : [])),
+    );
+    this.trailMaterials = [
+      ...new Set(map.assigns.flatMap(({ asset, trail }) => (asset !== null && trail !== undefined ? [asset] : []))),
+    ].sort();
+    this.assets = [...new Set([...map.prefabs.map(({ asset }) => asset), ...this.assignedAssets])].sort();
+    this.hasCopies = map.blits.some(({ asset }) => asset === null);
+    if (!reportedMaps.has(map)) {
+      reportedMaps.add(map);
+      const missing = [...map.unsupportedEvents, ...unsupportedVivifyScreenTextures(map)];
+      if (map.unsupportedSettings.length > 0)
+        missing.push(`rendering settings (${map.unsupportedSettings.join(', ')})`);
+      reportUnsupported(missing);
+    }
+    void this.load();
+  }
+
+  private async load() {
+    if (
+      this.assets.length === 0 &&
+      this.trailMaterials.length === 0 &&
+      this.map.blits.every(({ asset }) => asset === null)
+    )
+      return;
+    const loaded = await loadVivify(this.map);
+    if (this.disposed) loaded?.release();
+    else this.loaded = loaded;
+  }
+
+  private async prepare(renderer: WebGLRenderer, pack: VivifyPack) {
+    const properties = new VivifyPropertyValues(this.map, pack);
+    this.properties = properties;
+    const blits = vivifyBlitMaterials(this.map);
+    const grabNames = new Set(pack.materials.flatMap(({ grabs }) => (grabs ?? []).map(({ name }) => vivifyGrabName(name))));
+    const namedTextures = new Set([...this.map.namedTextures.map(({ id }) => id), ...this.map.screenTextures, ...grabNames]);
+    const { gpu: resources, release } = acquireVivifyGpu(
+      renderer,
+      pack,
+      this.assets,
+      blits,
+      properties,
+      this.assignedAssets.size > 0,
+      this.trailMaterials,
+      [...namedTextures].sort(),
+    );
+    const gpu = { renderer, resources, release };
+    this.gpu = gpu;
+    const works = await resources.ready;
+    if (this.gpu !== gpu || !works) return;
+    const available = new Set(
+      [...this.assignedAssets].filter((asset) =>
+        resources.draws.get(asset)?.some(({ particle }) => particle === undefined),
+      ),
+    );
+    const availableTrails = this.trailMaterials.filter((asset) => (resources.trailDraws.get(asset)?.length ?? 0) > 0);
+    const supported = new Set([...available, ...availableTrails]);
+    if (supported.size > 0) this.assignments = new VivifyAssignments(this.map.assigns, (asset) => supported.has(asset));
+    if (!reportedAssets.has(this.map)) {
+      reportedAssets.add(this.map);
+      const missing = unsupported(this.map, pack, this.assets);
+      for (const asset of this.assignedAssets) {
+        if (!available.has(asset)) missing.push(`assigned prefab ${asset} has no drawable meshes`);
+        if (hasVivifyParticles(pack, [asset])) missing.push(`particles on assigned prefab ${asset}`);
+      }
+      for (const asset of this.trailMaterials)
+        if (!supported.has(asset)) missing.push(`assigned saber trail ${asset} has no drawable material`);
+      if (this.map.assigns.some(({ trail }) => (trail?.granularity ?? 0) > MAX_TRAIL_ROWS))
+        missing.push(`saber trails with more than ${String(MAX_TRAIL_ROWS)} rows`);
+      reportUnsupported(missing);
+    }
+    if (!reportedGpu.has(resources)) {
+      reportedGpu.add(resources);
+      reportUnsupported([...resources.problems]);
+    }
+    let particles: VivifyParticles | null = null;
+    if (
+      hasVivifyParticles(
+        pack,
+        this.map.prefabs.map(({ asset }) => asset),
+      )
+    ) {
+      particles = await VivifyParticles.load(pack).catch((error: unknown) => {
+        console.warn('Vivify particle systems are off for this map:', error);
+        return null;
+      });
+      if (this.gpu !== gpu) return;
+      this.particles = particles;
+    }
+    const step = vivifyLoadSteps();
+    const instances: Instance[] = [];
+    for (const event of this.map.prefabs) {
+      const draws = resources.draws.get(event.asset) ?? [];
+      const inputs = vivifyAnimatorInputs(this.map.animatorEvents, event, pack);
+      const placeRoot = vivifyPrefabTrackPlacement(this.map, event);
+      const handle = particles?.add(event, inputs, placeRoot) ?? -1;
+      if (draws.length > 0 || handle >= 0) {
+        const animation = new PrefabAnimation(pack, event, inputs, placeRoot);
+        const instance = this.createInstance(pack, animation, draws, resources, handle, properties);
+        instance.tracks = event.tracks;
+        instances.push(instance);
+      }
+      await step();
+      if (this.gpu !== gpu) return;
+    }
+    const gl = renderer.getContext() as WebGL2RenderingContext;
+    this.instances = instances;
+    const textures = new Map<object, SwitchedTexture>();
+    for (const draw of [...resources.draws.values(), ...resources.trailDraws.values()].flat()) {
+      for (const texture of draw.shader.textures) {
+        if (texture.written.size > 0 || (texture.is2D && namedTextures.has(texture.name))) {
+          textures.set(texture.uniform, { material: draw.material, texture });
+        }
+      }
+    }
+    this.textures = [...textures.values()];
+    this.root.clear();
+    for (const { root } of instances) this.root.add(root);
+    this.buffer = gl.createBuffer();
+    this.alignment = Math.max(gl.getParameter(gl.UNIFORM_BUFFER_OFFSET_ALIGNMENT) as number, 16);
+    this.sharedOffsets = new Uint32Array(resources.plans.length);
+    this.blits?.dispose();
+    if (grabNames.size > 0) {
+      this.grabs = new VivifyGrabs();
+      this.grabNames = grabNames;
+    }
+    this.blits = new VivifyBlits(this.map, {
+      pack,
+      gpu: resources,
+      hooks: {
+        begin: (_, pass) => this.beginDraw(renderer, pass, resources.plans),
+        end: (_, pass) => endDraw(renderer, pass.draw),
+      },
+      grabs: this.grabs,
+      grabNames: this.grabNames,
+    });
+    this.ready = true;
+  }
+
+  private createInstance(
+    pack: VivifyPack,
+    animation: PrefabAnimation,
+    draws: VivifyDraw[],
+    { plans }: VivifyGpu,
+    particles: number,
+    properties: VivifyPropertyValues,
+    objectProperties?: VivifyObjectProperties,
+  ): Instance {
+    const root = new Object3D();
+    // by renderer: its submeshes and passes share the vertices
+    const skins = new Map<string, VivifySkin>();
+    const parts = draws.flatMap((draw): Part[] => {
+      const { shader, node, slot, material, skinned } = draw;
+      const particle =
+        draw.particle === undefined
+          ? undefined
+          : this.particles?.slot(particles, node, draw.particle === 'trail', draw.geometry);
+      // nothing to draw with: the module is off, or the renderer draws none
+      if (draw.particle !== undefined && particle === undefined) return [];
+      const animated = animation.materials
+        .filter((property) => property.node === node)
+        .map((property) => [property.name, property] as const);
+      // after the animators, which win over the events
+      const written = [...properties.names].flatMap((name) => {
+        const source = properties.source(material, name);
+        return source === undefined ? [] : [[name, source] as const];
+      });
+      let skin: VivifySkin | undefined;
+      if (skinned !== null) {
+        const key = `${String(node)}/${String(skinned.mesh)}`;
+        skin = skins.get(key) ?? new VivifySkin(pack, skinned, node);
+        skins.set(key, skin);
+      }
+      const bounds = skinned?.bounds;
+      const lightBounds =
+        bounds === undefined
+          ? (draw.geometry.boundingBox ?? undefined)
+          : new Box3().setFromCenterAndSize(new Vector3(...bounds[0]), new Vector3(...bounds[1]).multiplyScalar(2));
+      const part: Part = {
+        draw,
+        mesh: new Mesh(skin?.geometry(draw.geometry) ?? draw.geometry, shader.material),
+        swap: animation.materialSlots.find((entry) => entry.node === node && entry.slot === slot),
+        offsets: new Uint32Array(shader.blocks.length),
+        animated: vivifyBlockProperties(shader.blocks, plans, [
+          ...animated,
+          ...(objectProperties?.sources ?? []),
+          ...written,
+        ]),
+        particle,
+        skin,
+        lightBounds,
+      };
+      this.setupPart(part, plans);
+      root.add(part.mesh);
+      return [part];
+    });
+    return {
+      animation,
+      root,
+      worlds: animation.nodes.map(() => new Matrix4()),
+      parts,
+      particles,
+      skins: [...skins.values()],
+      parent: undefined,
+    };
+  }
+
+  private setupPart(part: Part, plans: VivifyBlockPlan[]) {
+    const { mesh, draw } = part;
+    mesh.frustumCulled = false;
+    mesh.onBeforeRender = (renderer) => {
+      this.bindGrabs(renderer, draw);
+      this.beginDraw(renderer, part, plans);
+    };
+    if (draw.shader.cullFront || draw.shader.colorMask !== null)
+      mesh.onAfterRender = (renderer) => endDraw(renderer, draw);
+  }
+
+  private bindGrabs(renderer: WebGLRenderer, draw: VivifyDraw) {
+    if (this.grabs === undefined) return;
+    const { shader } = draw;
+    for (const name of shader.grabBefore ?? []) this.grabs.capture(renderer, name);
+    for (const { name, is2D, own, uniform, written } of shader.textures) {
+      if (!is2D || !this.grabNames?.has(name)) continue;
+      const asset = this.properties?.texture(draw.material, name, this.frameTime);
+      const texture = this.blits?.texture(name) ?? written.get(asset ?? '') ?? own;
+      if (uniform.value !== texture) {
+        uniform.value = texture;
+        shader.material.uniformsNeedUpdate = true;
+      }
+    }
+  }
+
+  /** Clears last frame's assignments and returns the sink for this frame's gameplay objects. */
+  beginObjects(time: number, culling?: VivifyCulling | null): DrawVivifyGameplay | undefined {
+    for (const { instance } of this.activeObjects) instance.root.visible = false;
+    this.activeObjects.length = 0;
+    for (const pool of this.objectPools.values()) pool.used = 0;
+    for (const { parts } of this.activeTrails) for (const { mesh } of parts) mesh.visible = false;
+    this.activeTrails.length = 0;
+    for (const pool of this.trailPools.values()) pool.used = 0;
+    this.objectTime = time;
+    this.objectCulling = culling;
+    return this.ready && this.assignments !== null ? this.drawGameplay : undefined;
+  }
+
+  private readonly drawObject: DrawVivifyObject = (pose) => {
+    if (!vivifyCullingAccepts(this.objectCulling, pose.tracks)) return true;
+    const { assignments, gpu, loaded, properties } = this;
+    if (assignments === null || gpu === null || loaded === null || properties === null) return false;
+    const { assets, hide, since } = assignments.at(pose.slot, this.objectTime, pose.tracks);
+    for (const { asset } of assets) {
+      let pool = this.objectPools.get(asset);
+      if (pool === undefined) {
+        pool = { entries: [], used: 0 };
+        this.objectPools.set(asset, pool);
+      }
+      let assigned = pool.entries[pool.used++];
+      if (assigned === undefined) {
+        const values = new VivifyObjectProperties();
+        const { resources } = gpu;
+        const animation = new PrefabAnimation(loaded.pack, { asset, time: 0, tracks: [] });
+        const instance = this.createInstance(
+          loaded.pack,
+          animation,
+          resources.draws.get(asset) ?? [],
+          resources,
+          -1,
+          properties,
+          values,
+        );
+        assigned = { instance, properties: values, parent: new Matrix4(), start: 0 };
+        pool.entries.push(assigned);
+        this.root.add(instance.root);
+      }
+      assigned.instance.parent = vivifyObjectParent(assigned.parent, pose.matrix, pose.root);
+      assigned.properties.update(pose);
+      assigned.start = pose.start ?? since;
+      this.activeObjects.push(assigned);
+    }
+    return hide;
+  };
+
+  private readonly drawTrail: DrawVivifyGameplay['trail'] = (pose) => {
+    if (!vivifyCullingAccepts(this.objectCulling, undefined)) return true;
+    const { assignments, gpu, properties, objectTime: time } = this;
+    if (assignments === null || gpu === null || properties === null) return false;
+    const { assets, hide } = assignments.at(pose.hand === 'leftHand' ? 'leftTrail' : 'rightTrail', time);
+    const { resources } = gpu;
+    for (const { asset, trail } of assets) {
+      if (
+        trail === undefined ||
+        trail.bottom === trail.top ||
+        trail.granularity < 2 ||
+        trail.granularity > MAX_TRAIL_ROWS
+      )
+        continue;
+      const key = `${String(trail.granularity)}/${asset}`;
+      let pool = this.trailPools.get(key);
+      if (pool === undefined) {
+        pool = { entries: [], used: 0 };
+        this.trailPools.set(key, pool);
+      }
+      let assigned = pool.entries[pool.used++];
+      if (assigned === undefined) {
+        const draws = resources.trailDraws.get(asset) ?? [];
+        const geometry = new VivifyTrailGeometry(
+          trail.granularity,
+          draws.map((draw) => draw.geometry),
+        );
+        const values = new VivifyObjectProperties();
+        const parts = draws.map((draw): Part => {
+          const sources = [...properties.names].flatMap((name) => {
+            const source = properties.source(draw.material, name);
+            return source === undefined ? [] : [[name, source] as const];
+          });
+          const part = {
+            draw,
+            mesh: new Mesh(geometry.geometry, draw.shader.material),
+            offsets: new Uint32Array(draw.shader.blocks.length),
+            animated: vivifyBlockProperties(draw.shader.blocks, resources.plans, [...values.sources, ...sources]),
+            swap: undefined,
+            particle: undefined,
+            skin: undefined,
+          };
+          part.mesh.visible = false;
+          this.setupPart(part, resources.plans);
+          this.root.add(part.mesh);
+          return part;
+        });
+        assigned = { geometry, properties: values, parts };
+        pool.entries.push(assigned);
+      }
+      if (assigned.geometry.update(time, trail, pose)) {
+        assigned.properties.setColor(pose.color, pose.opacity);
+        this.activeTrails.push(assigned);
+      }
+    }
+    return hide;
+  };
+
+  private readonly drawGameplay: DrawVivifyGameplay = { object: this.drawObject, trail: this.drawTrail };
+
+  /**
+   * Puts the prefabs of `time` (song seconds) into the scene until `detach`. The camera's matrices must be up to date;
+   * width and height are those of the target that the scene is drawn into.
+   */
+  attach(
+    scene: Scene,
+    renderer: WebGLRenderer,
+    camera: PerspectiveCamera,
+    time: number,
+    width: number,
+    height: number,
+    capture = false,
+    culling?: VivifyCulling | null,
+  ) {
+    if (this.gpu !== null && this.gpu.renderer !== renderer) this.releaseGpu();
+    this.frameTime = time;
+    if (this.gpu === null && this.loaded !== null) {
+      this.prepare(renderer, this.loaded.pack).catch((error: unknown) => {
+        console.warn('Vivify is off for this map:', error);
+      });
+    }
+    const gpu = this.gpu;
+    if (!this.ready || gpu === null) {
+      if (this.hasCopies) {
+        this.blits ??= new VivifyBlits(this.map);
+        if (this.cameras !== null) this.blits.setExternalTextures(this.cameras.textures);
+        this.blits.update(time, width, height, renderer.capabilities.maxTextureSize, capture);
+      }
+      return;
+    }
+    const { resources } = gpu;
+    resources.values.setFrame(camera, time, width, height);
+    eye.fromArray(resources.values.cameraPosition);
+    this.sharedOffsets.fill(0);
+    this.used = 0;
+    this.reserveFrame(height);
+    let index = 0;
+    for (const instance of this.instances) {
+      instance.root.visible = vivifyCullingAccepts(culling, instance.tracks) && instance.animation.sample(time);
+      if (!instance.root.visible) continue;
+      placeInstance(instance);
+      for (const skin of instance.skins) skin.update(instance.worlds);
+    }
+    for (const { instance, start } of this.activeObjects) {
+      instance.root.visible = instance.animation.sample(Math.max(0, time - start));
+      if (!instance.root.visible) continue;
+      placeInstance(instance);
+      for (const skin of instance.skins) skin.update(instance.worlds);
+    }
+    this.properties?.update(time);
+    if (this.cameras !== null) this.blits?.setExternalTextures(this.cameras.textures);
+    const passes = this.blits?.update(time, width, height, renderer.capabilities.maxTextureSize, capture);
+    this.blits?.setTexelSizes(resources.values, width, height);
+    for (const { material, texture } of this.textures) {
+      const asset = this.properties?.texture(material, texture.name, time);
+      const screen = texture.is2D ? this.blits?.texture(texture.name) : undefined;
+      texture.uniform.value = screen ?? texture.written.get(asset ?? '') ?? texture.own;
+    }
+    this.updateParticles(camera, time);
+    // the light values need every instance's matrices, the blocks need the light values
+    setVivifyAmbient(resources.values, this.map.ambient, time);
+    this.lighting.update(
+      resources.values,
+      this.activeObjects.length === 0
+        ? this.instances
+        : [...this.instances, ...this.activeObjects.map(({ instance }) => instance)],
+    );
+    for (const instance of this.instances) {
+      if (instance.root.visible) this.updateInstance(instance, resources, time, index);
+      index += instance.parts.length;
+    }
+    for (const { instance } of this.activeObjects) {
+      if (instance.root.visible) this.updateInstance(instance, resources, time, index);
+      index += instance.parts.length;
+    }
+    if (this.activeTrails.length > 0) {
+      resources.values.setObject(identity);
+      const vertexLight = this.lighting.apply(resources.values, 0, identity);
+      for (const { parts } of this.activeTrails) {
+        for (const part of parts) {
+          const { mesh, draw } = part;
+          mesh.visible = draw.keywords.every(
+            ([name, on]) =>
+              (name === 'VERTEXLIGHT_ON' ? vertexLight : this.properties?.keyword(draw.material, name, time)) === on,
+          );
+          if (!mesh.visible) continue;
+          mesh.matrixWorld.elements[10] = -1;
+          mesh.renderOrder = vivifyRenderOrder(draw.queue, 0, index++);
+          this.writeBlocks(part, resources.plans);
+        }
+      }
+    }
+    if (passes !== undefined && passes.length > 0) {
+      resources.values.setBlit();
+      this.lighting.reset(resources.values);
+      const frames = new Map<number, number>([[height, 0]]);
+      for (const pass of passes) {
+        pass.update(time, pass.sourceWidth, pass.sourceHeight);
+        resources.values.setScreenSize(pass.width, pass.height);
+        this.sharedOffsets.fill(0);
+        let frame = frames.get(pass.height);
+        if (frame === undefined) {
+          frame = this.reserveFrame(pass.height);
+          frames.set(pass.height, frame);
+        }
+        this.writeBlocks(pass, resources.plans, frame);
+      }
+    }
+    const gl = renderer.getContext() as WebGL2RenderingContext;
+    gl.bindBuffer(gl.UNIFORM_BUFFER, this.buffer);
+    gl.bufferData(gl.UNIFORM_BUFFER, this.memory.bytes, gl.DYNAMIC_DRAW, 0, this.used);
+    scene.add(this.root);
+  }
+
+  /** The Blits of the last `attach`, to run around the main effect; null while nothing is loaded. */
+  get screenEffects() {
+    return this.blits;
+  }
+
+  detach() {
+    this.root.removeFromParent();
+  }
+
+  /** Simulates the particle systems and builds their geometry for this camera. */
+  private updateParticles(camera: PerspectiveCamera, time: number) {
+    if (this.particles === null) return;
+    const poses = this.instances
+      .filter(({ particles }) => particles >= 0)
+      .map(({ particles, root, animation, worlds }) => ({
+        instance: particles,
+        visible: root.visible,
+        animation,
+        worlds,
+      }));
+    cameraWorld.makeScale(1, 1, -1).multiply(camera.matrixWorld);
+    const focalX = camera.projectionMatrix.elements[0] ?? 1;
+    for (const warning of this.particles.update(time, poses, cameraWorld.elements, focalX))
+      console.info(`Vivify: not drawn yet: ${warning}`);
+  }
+
+  private updateInstance(
+    { animation, worlds, parts }: Instance,
+    { values, plans }: VivifyGpu,
+    time: number,
+    firstIndex: number,
+  ) {
+    const { active } = animation;
+    let objectNode = -1;
+    let lightNode = -2;
+    let lightBounds: Box3 | undefined;
+    let lightParticle: VivifyParticleSlot | undefined;
+    let lightLayer = -1;
+    let vertexLight = false;
+    for (let i = 0; i < parts.length; i++) {
+      const part = parts[i];
+      if (part === undefined) continue;
+      const { draw, mesh, swap, particle, skin } = part;
+      const { node } = draw;
+      const enabled = animation.rendererEnabled[node] ?? -1;
+      const swapped = swap?.material ?? -1;
+      mesh.visible =
+        active[node] === 1 &&
+        (enabled === -1 ? draw.rendererEnabled : enabled === 1) &&
+        (swapped === -1 ? draw.ownMaterial : swapped === draw.material) &&
+        draw.keywords.every(
+          ([name, on]) => name === 'VERTEXLIGHT_ON' || this.properties?.keyword(draw.material, name, time) === on,
+        );
+      if (particle !== undefined) {
+        mesh.geometry = particle.geometry;
+        mesh.visible &&= particle.count > 0;
+      }
+      // particles are in world space already
+      const objectAt = skin?.root ?? node;
+      const world = particle === undefined ? worlds[objectAt] : identity;
+      if (!mesh.visible || world === undefined) continue;
+      const object = particle === undefined ? objectAt : -1;
+      const layer = animation.nodes[node]?.layer ?? 0;
+      if (
+        lightNode !== object ||
+        lightBounds !== part.lightBounds ||
+        lightLayer !== layer ||
+        lightParticle !== particle
+      ) {
+        lightNode = object;
+        lightBounds = part.lightBounds;
+        lightLayer = layer;
+        lightParticle = particle;
+        vertexLight = this.lighting.apply(
+          values,
+          layer,
+          world,
+          particle === undefined ? lightBounds : undefined,
+          particle?.center,
+        );
+      }
+      mesh.visible = draw.keywords.every(([name, on]) => name !== 'VERTEXLIGHT_ON' || on === vertexLight);
+      if (!mesh.visible) continue;
+      if (object < 0 || objectNode !== object) {
+        objectNode = object;
+        values.setObject(world);
+      }
+      // Only the side of the determinant matters to three.js, which draws a negative one with clockwise front faces:
+      // Unity's front, unless the object is mirrored. The shaders have their own matrices.
+      mesh.matrixWorld.elements[10] = world.determinant() < 0 ? 1 : -1;
+      mesh.renderOrder = vivifyRenderOrder(
+        draw.queue,
+        (particle === undefined ? position.setFromMatrixPosition(world) : position.copy(particle.center)).distanceTo(
+          eye,
+        ),
+        firstIndex + i,
+      );
+      this.writeBlocks(part, plans);
+    }
+  }
+
+  private writeBlocks({ draw, offsets, animated }: ShaderDraw, plans: VivifyBlockPlan[], frame = 0) {
+    const { blocks } = draw.shader;
+    for (let binding = 0; binding < blocks.length; binding++) {
+      const index = blocks[binding]?.plan ?? -1;
+      const plan = plans[index];
+      if (plan === undefined) {
+        offsets[binding] = frame;
+        continue;
+      }
+      let offset = plan.shared ? (this.sharedOffsets[index] ?? 0) : 0;
+      if (offset === 0) {
+        offset = this.reserve(plan.size);
+        writeVivifyBlock(plan, this.memory, offset);
+        if (plan.shared) this.sharedOffsets[index] = offset;
+      }
+      offsets[binding] = offset;
+    }
+    // the first animator that writes a property wins
+    for (let i = animated.length - 1; i >= 0; i--) {
+      const entry = animated[i];
+      if (entry === undefined || entry.source.mask === 0) continue;
+      writeVivifyProperty(entry.property, entry.source, this.memory, offsets[entry.block] ?? 0);
+    }
+  }
+
+  private reserveFrame(height: number) {
+    const frame = this.reserve(FRAME_BLOCK_SIZE);
+    this.memory.floats.fill(0, frame / 4, frame / 4 + 4);
+    this.memory.floats[frame / 4] = height;
+    this.memory.floats[frame / 4 + 1] = 1;
+    return frame;
+  }
+
+  private reserve(size: number) {
+    const offset = this.used;
+    this.used = Math.ceil((offset + size) / this.alignment) * this.alignment;
+    if (this.used > this.memory.bytes.length) {
+      const grown = vivifyBlockMemory(new ArrayBuffer(Math.max(this.memory.bytes.length * 2, this.used)));
+      grown.bytes.set(this.memory.bytes);
+      this.memory = grown;
+    }
+    return offset;
+  }
+
+  private beginDraw(renderer: WebGLRenderer, { draw, offsets }: ShaderDraw, plans: VivifyBlockPlan[]) {
+    const gl = renderer.getContext() as WebGL2RenderingContext;
+    const { blocks, cullFront, colorMask } = draw.shader;
+    for (let binding = 0; binding < blocks.length; binding++) {
+      const size = plans[blocks[binding]?.plan ?? -1]?.size ?? FRAME_BLOCK_SIZE;
+      gl.bindBufferRange(gl.UNIFORM_BUFFER, binding, this.buffer, offsets[binding] ?? 0, size);
+    }
+    if (cullFront) renderer.state.setCullFace(CullFaceFront);
+    if (colorMask !== null) {
+      gl.colorMask(...colorMask);
+      renderer.state.buffers.color.setLocked(true);
+    }
+  }
+
+  /** The GPU objects are gone; they are made again at the next frame. */
+  contextRestored() {
+    this.releaseGpu();
+  }
+
+  private releaseGpu() {
+    this.ready = false;
+    this.cameras?.dispose();
+    this.grabs?.dispose();
+    this.grabs = undefined;
+    this.grabNames = undefined;
+    this.detach();
+    this.root.clear();
+    for (const { skins } of this.instances) for (const skin of skins) skin.dispose();
+    this.instances = [];
+    for (const { entries } of this.objectPools.values())
+      for (const { instance } of entries) for (const skin of instance.skins) skin.dispose();
+    this.objectPools.clear();
+    this.activeObjects.length = 0;
+    for (const { entries } of this.trailPools.values()) for (const { geometry } of entries) geometry.geometry.dispose();
+    this.trailPools.clear();
+    this.activeTrails.length = 0;
+    this.assignments = null;
+    this.textures = [];
+    this.blits?.dispose();
+    this.blits = null;
+    this.particles?.dispose();
+    this.particles = null;
+    if (this.gpu === null) return;
+    const { renderer, release } = this.gpu;
+    this.gpu = null;
+    if (this.buffer !== null) (renderer.getContext() as WebGL2RenderingContext).deleteBuffer(this.buffer);
+    this.buffer = null;
+    release();
+  }
+
+  dispose() {
+    this.disposed = true;
+    this.releaseGpu();
+    this.loaded?.release();
+    this.loaded = null;
+  }
+}
+
+/** The world matrices of the active nodes, in Unity's space. */
+function placeInstance({ animation, worlds, skins, parent: objectParent }: Instance) {
+  const { nodes, active } = animation;
+  for (let i = 0; i < nodes.length; i++) {
+    const node = nodes[i];
+    const world = worlds[i];
+    // a bone can be inactive
+    if (node === undefined || world === undefined || (active[i] === 0 && skins.length === 0)) continue;
+    position.fromArray(animation.position, i * 3);
+    rotation.fromArray(animation.rotation, i * 4);
+    scale.fromArray(animation.scale, i * 3);
+    world.compose(position, rotation, scale);
+    const parent = node.parent === null ? (objectParent ?? animation.trackParent) : worlds[node.parent];
+    if (parent !== undefined) world.premultiply(parent);
+    if (node.position_only) world.makeTranslation(position.setFromMatrixPosition(world));
+  }
+}
+
+/** Leaves three.js's idea of the state true again. */
+function endDraw(renderer: WebGLRenderer, { shader }: ShaderDraw['draw']) {
+  const { color } = renderer.state.buffers;
+  if (shader.cullFront) renderer.state.setCullFace(CullFaceBack);
+  if (shader.colorMask === null) return;
+  color.setLocked(false);
+  // off and on, or its cache would skip the call
+  color.setMask(false);
+  color.setMask(true);
+}

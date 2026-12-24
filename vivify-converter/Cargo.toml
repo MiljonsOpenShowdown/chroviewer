@@ -1,0 +1,24 @@
+[package]
+name = "vivify-converter"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-or-later"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+bsr-vivify = { git = "https://github.com/BeatLeader/BeatLeader-Replayer", rev = "ffdc702e693fd78444d2d598a172d0e0350ec6d7" }
+naga = { version = "=30.0.1", features = ["wgsl-in", "glsl-out"] }
+serde_json = "1.0"
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true
+
+[workspace]
+members = ["particles"]

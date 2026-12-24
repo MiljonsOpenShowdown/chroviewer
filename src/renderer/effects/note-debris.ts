@@ -10,6 +10,7 @@ import {
 } from 'three';
 
 import { DEFAULT_COLORS, type ColorScheme } from '../../core/colors';
+import type { MapRenderData } from '../../core/placement/map-render-data';
 import type { Replay } from '../../core/replay/types';
 import type { FogUniforms } from '../bloomfog/pipeline';
 import { BombDebris } from '../game-objects/bomb-debris';
@@ -24,6 +25,7 @@ import { createNoteReflection } from '../note-reflection';
 import { chainLinkGeometry, noteBodyGeometry } from '../object-geometry';
 import { OBJECT_VERT } from '../shaders/chunks';
 import { NOTE_FRAG } from '../shaders/map-object-shaders';
+import type { DrawVivifyObject } from '../vivify/vivify-objects';
 import {
   computeDebrisCut,
   createDebrisCut,
@@ -227,7 +229,7 @@ export class NoteDebris {
     if (enabled && this.stale) this.rebuild();
   }
 
-  update(songTime: number) {
+  update(songTime: number, vivify?: DrawVivifyObject, notes?: MapRenderData['vivifyDebrisNotes']) {
     if (!this.root.visible) return;
     this.bodies.begin();
     if (this.heads !== this.bodies) this.heads.begin();
@@ -265,9 +267,29 @@ export class NoteDebris {
       const color = entry.note.noteId.colorType === 1 ? this.colors.rightNote : this.colors.leftNote;
       const dissolve = 1 - (elapsed / entry.life) ** 2;
       const minY = isChainHead(entry.note) ? HEAD_MIN_Y : -1;
+      const object = notes?.get(entry.note);
       for (const half of slot.cut.halves) {
+        const matrix = debrisMatrix(this.matrix, slot.cut, half, elapsed);
+        if (
+          object !== undefined &&
+          vivify?.({
+            slot: isChainLink(entry.note)
+              ? 'chainLinkDebris'
+              : isChainHead(entry.note)
+                ? 'chainHeadDebris'
+                : 'noteDebris',
+            tracks: object.noodle?.tracks,
+            matrix,
+            start: entry.time,
+            color: object.customColor ?? color,
+            dissolve,
+            seed: Math.round(half.cutoutSeed * 1000),
+            cutPlane: [half.normal.x, half.normal.y, -half.normal.z, half.w],
+          })
+        )
+          continue;
         target.setClip(half.normal.x, half.normal.y, half.normal.z, half.w, minY);
-        target.push(debrisMatrix(this.matrix, slot.cut, half, elapsed), color, dissolve, half.cutoutSeed);
+        target.push(matrix, color, dissolve, half.cutoutSeed);
       }
     }
     this.bodies.end();

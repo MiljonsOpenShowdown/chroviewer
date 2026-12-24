@@ -6,6 +6,7 @@ import { DEFAULT_COLORS } from '../../core/colors';
 import { buildMapRenderData } from '../../core/placement/map-render-data';
 import type { FogUniforms } from '../bloomfog/pipeline';
 import type { ReplayView } from '../replay/replay-view';
+import type { DrawVivifyObject } from '../vivify/vivify-objects';
 import { MapObjectRenderer } from './map-object-renderer';
 
 afterEach(() => vi.restoreAllMocks());
@@ -30,8 +31,8 @@ function noteMap(njsEvents: { b: number; i: number }[]) {
   renderer.setMap(data, DEFAULT_COLORS);
   const view = { hasPoses: false, hasReplay: false, poseFrames: [], songSpeed: 1 } as unknown as ReplayView;
   /** Meters in front of the player, undefined while the note is not there. */
-  const ahead = (beat: number) => {
-    renderer.update(beat, view);
+  const ahead = (beat: number, draw?: DrawVivifyObject) => {
+    renderer.update(beat, view, undefined, draw);
     const mesh = root.children.find(
       (child): child is InstancedMesh => child instanceof InstancedMesh && child.count > 0,
     );
@@ -64,4 +65,20 @@ test('a map without note jump speed events keeps one jump for each note', () => 
   expect(ahead(8.9)).toBeUndefined();
   expect(ahead(9.5)).toBeCloseTo(0.65 + 10 + 50, 5);
   expect(ahead(11)).toBeCloseTo(0.65 + 5, 5);
+});
+
+test('a later-loaded Vivify assignment receives the live note pose and can replace its renderers at the same beat', () => {
+  const { ahead } = noteMap([]);
+  const beat = 11;
+  const vanillaDistance = ahead(beat);
+  expect(vanillaDistance).toBeCloseTo(5.65, 5);
+  const draw: DrawVivifyObject = vi.fn(({ matrix, slot, start }) => {
+    expect(slot).toBe('note');
+    expect(start).toBe(4.5);
+    expect(matrix.elements[14]).toBeCloseTo(-5.65, 5);
+    return true;
+  });
+  expect(ahead(beat, draw)).toBeUndefined();
+  expect(draw).toHaveBeenCalledOnce();
+  expect(ahead(beat)).toBe(vanillaDistance);
 });

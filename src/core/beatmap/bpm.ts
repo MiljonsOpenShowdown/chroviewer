@@ -111,7 +111,7 @@ export function recomputeSongBpmTimes(difficulty: Difficulty, songBpm: number): 
   }
 }
 
-function customEventDuration(events: readonly BpmEvent[], jsonTime: number, duration: number, songBpm: number) {
+export function customEventDuration(events: readonly BpmEvent[], jsonTime: number, duration: number, songBpm: number) {
   let low = 0;
   let high = events.length;
   while (low < high) {

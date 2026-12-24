@@ -4,6 +4,7 @@ import {
   BufferGeometry,
   type Color,
   Group,
+  Light,
   Mesh,
   PerspectiveCamera,
   Scene,
@@ -30,6 +31,8 @@ import {
   type ReplayCameraSettings,
   type ReplaySaberSettings,
 } from '../core/viewer-settings';
+import type { VivifyCameraProperties, VivifyCulling } from '../core/vivify-camera';
+import type { VivifyMap } from '../core/vivify-data';
 import { takeLiveGradient } from './bloomfog/game-gradient';
 import { BloomfogPipeline } from './bloomfog/pipeline';
 import { fixedCameraPosition, GAMEPLAY_CAMERA_FAR, MAIN_MENU_CAMERA_DISTANCE } from './camera';
@@ -70,6 +73,8 @@ import { hudLayoutFor } from './replay/hud/hud-layouts';
 import { hudTextSyncing } from './replay/hud/primitives';
 import { ReplayOrthographicOverlay } from './replay/orthographic-overlay';
 import { ReplayView } from './replay/replay-view';
+import type { VivifyCameraFrame } from './vivify/vivify-cameras';
+import type { VivifyScene } from './vivify/vivify-scene';
 
 const GAME_LOOK_CAMERA_FAR = 20000;
 
@@ -188,6 +193,7 @@ export class MapView implements RenderView {
   private fogTransition = false;
   private fogTransitionBeat = Number.POSITIVE_INFINITY;
   private readonly drawingBufferSize = new Vector2();
+  private vivify: VivifyScene | null = null;
 
   constructor(
     quality = DEFAULT_QUALITY,
@@ -865,6 +871,13 @@ export class MapView implements RenderView {
     this.mirror.updateMaterials(this.scene);
     this.cover = cover;
     this.updateVideoScreen();
+    if (data.vivify !== undefined) void this.loadVivify(data, data.vivify);
+  }
+
+  private async loadVivify(data: MapRenderData, map: VivifyMap) {
+    const module = await Result.tryPromise(() => import('./vivify/vivify-scene'));
+    if (module.isErr()) console.warn('Vivify is off for this map:', module.error);
+    else if (this.data === data && this.vivify === null) this.vivify = new module.value.VivifyScene(map);
   }
 
   private updateVideoScreen() {
@@ -889,6 +902,8 @@ export class MapView implements RenderView {
   private clearMap() {
     this.mapObjects.clear();
     this.data = null;
+    this.vivify?.dispose();
+    this.vivify = null;
     this.rebuildLane();
     this.replayView.setMapHasNotes(false);
     this.replayView.setNoodleTrailLocalSpace(false);
@@ -939,7 +954,7 @@ export class MapView implements RenderView {
     return data.replayHeights[low - 1]?.height ?? data.initialPlayerHeight;
   }
 
-  private update(now: number) {
+  private update(now: number, orthographic: boolean, culling?: VivifyCulling | null) {
     const data = this.data;
     if (this.environment !== null) {
       const wanted = data !== null && this.environment.spectrum !== undefined;
@@ -954,8 +969,10 @@ export class MapView implements RenderView {
       if (!this.playerPlatformVisible) this.applyPlayerPlatformVisibility();
     }
     if (data === null) return;
-    if (!shouldShowMapObjects(this.lightshowMode, this.gameplayObjectsVisible)) return;
     const replayTime = songBpmTimeToSeconds(now, data.songBpm);
+    const vivifyObjects = this.vivify?.beginObjects(replayTime, culling);
+    if (!shouldShowMapObjects(this.lightshowMode, this.gameplayObjectsVisible)) return;
+    const objects = orthographic ? undefined : vivifyObjects;
     if (this.cameraMotion !== null) this.updateLane(replayTime);
     this.playerCameraRoot.position.set(0, 0, 0);
     this.playerCameraRoot.quaternion.identity();
@@ -977,13 +994,13 @@ export class MapView implements RenderView {
           rightHand: sampleNoodlePlayerTrack(data.noodle, 'RightHand', now, this.baseProviders, data.leftHanded),
         }
       : undefined;
-    this.replayView.update(replayTime, noodle, data.leftHanded);
+    this.replayView.update(replayTime, noodle, data.leftHanded, objects);
     // Every player follows the same player tracks, sampled once above
-    for (const view of this.renderOnlyViews) view.update(replayTime, noodle, data.leftHanded);
-    this.mapObjects.update(now, this.replayView, this.baseProviders);
+    for (const view of this.renderOnlyViews) view.update(replayTime, noodle, data.leftHanded, objects);
+    this.mapObjects.update(now, this.replayView, this.baseProviders, objects?.object, culling);
     if (!this.effectsRoot.visible) return;
     this.cutEffects.update(replayTime);
-    this.noteDebris.update(replayTime);
+    this.noteDebris.update(replayTime, objects?.object, data.vivifyDebrisNotes);
   }
 
   render(renderer: WebGLRenderer) {
@@ -1000,9 +1017,39 @@ export class MapView implements RenderView {
   private renderFrame(
     renderer: WebGLRenderer,
     output?: { x: number; y: number; width: number; height: number; renderWidth?: number; renderHeight?: number },
+    captureTime?: number,
   ) {
-    const now = this.environment === null && this.data === null ? 0 : this.beatSource();
-    this.update(now);
+    const data = this.data;
+    const vivify = this.vivify;
+    const now =
+      captureTime !== undefined && data !== null
+        ? secondsToSongBpmTime(captureTime, data.songBpm)
+        : this.environment === null && data === null
+          ? 0
+          : this.beatSource();
+    const songTime = data === null ? 0 : (captureTime ?? songBpmTimeToSeconds(now, data.songBpm));
+    let width = 0;
+    let height = 0;
+    if (vivify !== null && data !== null) {
+      const { x, y } = renderer.getDrawingBufferSize(this.drawingBufferSize);
+      width = Math.max(1, Math.floor(output?.renderWidth ?? x));
+      height = Math.max(1, Math.floor(output?.renderHeight ?? y));
+      if (captureTime === undefined) {
+        const times = vivify.screenEffects?.captureTimes(songTime, width, height, renderer.capabilities.maxTextureSize);
+        for (const time of times ?? []) this.renderFrame(renderer, output, time);
+      }
+    }
+    const mainOrthographic =
+      captureTime === undefined &&
+      output === undefined &&
+      this.replayView.hasReplay &&
+      !isForcedLightshowMode(this.lightshowMode)
+        ? this.mainOrthographic
+        : null;
+    const cameras = vivify?.cameras;
+    const settings = cameras?.mainSettings(songTime);
+    const mainCulling = mainOrthographic === null ? settings?.culling : undefined;
+    this.update(now, mainOrthographic !== null, mainCulling);
     if (this.look === 'game' && this.camera.far !== GAME_LOOK_CAMERA_FAR) {
       this.camera.far = GAME_LOOK_CAMERA_FAR;
       this.camera.updateProjectionMatrix();
@@ -1014,13 +1061,7 @@ export class MapView implements RenderView {
     const gameFrame = this.pipeline.gameFrame;
     gameFrame?.nextFrame(this.environmentLights.songTime.value);
     if (this.readGradientTint !== null) this.pipeline.setGradientTint(this.readGradientTint());
-    const mainOrthographic = this.mainOrthographic;
-    if (
-      mainOrthographic !== null &&
-      output === undefined &&
-      this.replayView.hasReplay &&
-      !isForcedLightshowMode(this.lightshowMode)
-    ) {
+    if (mainOrthographic !== null) {
       if (gameFrame !== null) {
         const { x, y } = renderer.getDrawingBufferSize(this.drawingBufferSize);
         gameFrame.beginView(x, y);
@@ -1036,17 +1077,36 @@ export class MapView implements RenderView {
         gameFrame?.beginView(this.mirror.resolution, this.mirror.resolution);
       });
     }
-    this.pipeline.render(renderer, this.camera, this.environmentLights.lightSegments);
-    this.postBloom.render(
-      renderer,
-      this.scene,
-      this.camera,
-      unionRegions(
-        this.mapRoot.visible ? this.mapObjects.wallDisplacementRegion(this.camera) : null,
-        this.effectsRoot.visible ? this.cutEffects.displacementRegion(this.camera) : null,
-      ),
-      output,
-    );
+    const extra = cameras?.update(songTime, width, height);
+    if (settings?.bloomPrePass !== false || extra?.some((frame) => frame.settings.bloomPrePass !== false) === true) {
+      this.pipeline.render(renderer, this.camera, this.environmentLights.lightSegments);
+    }
+    let culling = mainCulling;
+    for (const frame of extra ?? []) {
+      if (culling !== frame.settings.culling) {
+        culling = frame.settings.culling;
+        this.update(now, false, culling);
+        this.scene.updateMatrixWorld();
+      }
+      this.renderCameraFrame(
+        renderer,
+        vivify,
+        songTime,
+        width,
+        height,
+        captureTime !== undefined,
+        frame.settings,
+        undefined,
+        frame,
+      );
+      cameras?.publish(frame);
+    }
+    if (culling !== mainCulling) {
+      this.update(now, false, mainCulling);
+      this.scene.updateMatrixWorld();
+    }
+    this.renderCameraFrame(renderer, vivify, songTime, width, height, captureTime !== undefined, settings, output);
+    if (captureTime !== undefined) return;
     if (this.orthoCameraEnabled && this.replayView.hasReplay && !isForcedLightshowMode(this.lightshowMode)) {
       const element = this.orthoOverlayElement();
       if (element !== null) {
@@ -1056,6 +1116,57 @@ export class MapView implements RenderView {
           this.replayOrthographicOverlay.render(renderer, scene, element);
         });
       }
+    }
+  }
+
+  private renderCameraFrame(
+    renderer: WebGLRenderer,
+    vivify: VivifyScene | null,
+    time: number,
+    width: number,
+    height: number,
+    capture: boolean,
+    settings?: VivifyCameraProperties,
+    output?: Parameters<MapView['renderViewport']>[1],
+    extra?: VivifyCameraFrame,
+  ) {
+    const hideSky = settings?.clearFlags === 'SolidColor';
+    const hud = this.replayView.hudRoot;
+    const hidden =
+      settings?.culling?.whitelist !== true && !hideSky && extra === undefined
+        ? []
+        : this.scene.children.filter(
+            (child) =>
+              child.visible &&
+              ((settings?.culling?.whitelist === true && child !== this.mapRoot && !(child instanceof Light)) ||
+                (hideSky && child === this.skybox) ||
+                (extra !== undefined && child === hud)),
+          );
+    for (const child of hidden) child.visible = false;
+    try {
+      vivify?.attach(this.scene, renderer, this.camera, time, width, height, capture, settings?.culling);
+      const render = () =>
+        this.postBloom.render(
+          renderer,
+          this.scene,
+          this.camera,
+          unionRegions(
+            this.mapRoot.visible ? this.mapObjects.wallDisplacementRegion(this.camera) : null,
+            this.effectsRoot.visible ? this.cutEffects.displacementRegion(this.camera) : null,
+          ),
+          output,
+          extra === undefined ? vivify?.screenEffects : null,
+          hud,
+          capture && extra === undefined,
+        settings === undefined && vivify?.grabs === undefined
+          ? undefined
+          : { settings, target: extra?.color, depth: extra?.depth, grabs: vivify?.grabs },
+        );
+      if (settings?.bloomPrePass === false) this.pipeline.withoutPrePass(render);
+      else render();
+    } finally {
+      vivify?.detach();
+      for (const child of hidden) child.visible = true;
     }
   }
 
@@ -1120,6 +1231,7 @@ export class MapView implements RenderView {
 
   contextRestored() {
     this.pipeline.invalidate();
+    this.vivify?.contextRestored();
   }
 
   setSize(width: number, height: number) {
@@ -1134,6 +1246,10 @@ export class MapView implements RenderView {
       this.videoScreen?.dispose();
       this.environment.dispose();
     }
+    // A Vivify module that is still loading compares it
+    this.data = null;
+    this.vivify?.dispose();
+    this.vivify = null;
     this.mapObjects.dispose();
     this.clearReplayPlayers();
     this.replayView.dispose();

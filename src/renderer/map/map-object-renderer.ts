@@ -46,6 +46,7 @@ import type {
 } from '../../core/placement/map-render-data';
 import type { ReplayPose } from '../../core/replay/types';
 import { createSpawnState, type SpawnState } from '../../core/spawn/variable-njs';
+import { vivifyCullingAccepts, type VivifyCulling } from '../../core/vivify-camera';
 import type { FogUniforms } from '../bloomfog/pipeline';
 import { arcAttracted, arcIntensity, findArcHeads } from '../game-objects/arc-effects';
 import {
@@ -101,6 +102,7 @@ import {
   wallFrameGeometry,
 } from '../object-geometry';
 import type { ReplayView } from '../replay/replay-view';
+import type { DrawVivifyObject } from '../vivify/vivify-objects';
 import { wallTransform } from '../wall-transform';
 import { ActiveWindowIndex } from './active-window-index';
 import { InstancedGroup } from './instanced-group';
@@ -182,6 +184,8 @@ function createWindowIndex<T extends { despawnBeat: number; noodle?: NoodleObjec
 }
 
 export class MapObjectRenderer {
+  private drawVivifyObject: DrawVivifyObject | undefined;
+  private cameraCulling: VivifyCulling | null | undefined;
   private readonly hitLine = new Mesh(new PlaneGeometry(2.5, 0.025), createHitLineMaterial());
   private readonly hitboxes = new NoteHitboxes();
   private readonly noteReflection = createNoteReflection();
@@ -675,12 +679,26 @@ export class MapObjectRenderer {
     this.hitLine.quaternion.setFromAxisAngle(yAxis, yaw);
   }
 
-  update(now: number, replayView: ReplayView, context?: PointSampleContext) {
+  update(
+    now: number,
+    replayView: ReplayView,
+    context?: PointSampleContext,
+    vivify?: DrawVivifyObject,
+    culling?: VivifyCulling | null,
+  ) {
     const data = this.data;
     const colors = this.colors;
     if (data === null || colors === null) return;
     this.root.position.z = data.tracksPlayerZ && replayView.hasPoses ? replayView.trackedHeadZ : 0;
-    if (now === this.objectBeat) return;
+    if (
+      now === this.objectBeat &&
+      vivify === undefined &&
+      this.drawVivifyObject === undefined &&
+      culling === this.cameraCulling
+    )
+      return;
+    this.drawVivifyObject = vivify;
+    this.cameraCulling = culling;
     this.objectBeat = now;
     this.movement = data.variableNjs === true ? (data.movementStateAt?.(now, this.frameState) ?? null) : null;
     this.root.updateWorldMatrix(true, false);
@@ -720,6 +738,7 @@ export class MapObjectRenderer {
       for (const index of activeNotes) {
         const note = data.notes[index];
         if (note?.colorIndex !== colorIndex) continue;
+        if (!vivifyCullingAccepts(this.cameraCulling, note.noodle?.tracks)) continue;
         if (!this.gameplayNotesVisible) continue;
         const motion = this.motionAt(note, now, this.movement, this.frameMotion);
         const duration = motion.hjdBeats * 2;
@@ -781,10 +800,20 @@ export class MapObjectRenderer {
         );
         // Only chain heads never look at the player
         const bodies = this.chainHeads !== null && !note.lookAtPlayer ? this.chainHeads : this.noteBodies[colorIndex];
-        if (bodyDissolve > 0) bodies?.push(this.matrix, color, bodyDissolve, index + 1);
+        const hidden = this.drawVivifyObject?.({
+          slot: !note.lookAtPlayer ? 'chainHead' : note.dot ? 'dotNote' : 'note',
+          tracks: note.noodle?.tracks,
+          root: this.root.matrixWorld,
+          matrix: this.matrix,
+          start: songBpmTimeToSeconds(motion.enterBeat, data.songBpm),
+          color,
+          dissolve: noodle.dissolve,
+          seed: index * 4,
+        });
+        if (!hidden && bodyDissolve > 0) bodies?.push(this.matrix, color, bodyDissolve, index + 1);
         if (this.showHitboxes && interactable) this.hitboxes.pushNote(this.matrix, note.dot);
         const faceVisible = noodle.dissolveArrow !== undefined || movementBeat < motion.spawnBeat + duration * 0.75;
-        if (arrowDissolve > 0 && faceVisible) {
+        if (!hidden && arrowDissolve > 0 && faceVisible) {
           if (note.dot) {
             this.circleGlows[colorIndex]?.push(this.matrix, color, arrowDissolve, -index - 1);
           } else {
@@ -803,6 +832,7 @@ export class MapObjectRenderer {
     for (const index of this.bombWindows?.at(now) ?? []) {
       const bomb = data.bombs[index];
       if (bomb === undefined) continue;
+      if (!vivifyCullingAccepts(this.cameraCulling, bomb.noodle?.tracks)) continue;
       if (!this.gameplayNotesVisible) continue;
       const motion = this.motionAt(bomb, now, this.movement, this.frameMotion);
       const duration = motion.hjdBeats * 2;
@@ -817,7 +847,8 @@ export class MapObjectRenderer {
       const y = bomb.noodle?.disableGravity
         ? bomb.y
         : bomb.startY + (bomb.y - bomb.startY) * spawnProgress(motion, movementBeat);
-      if ((noodle.dissolve ?? 1) <= 0) continue;
+      const dissolve = noodle.dissolve ?? 1;
+      if (dissolve <= 0 && this.drawVivifyObject === undefined) continue;
       this.composeAt(motion, movementBeat, bomb.x, y, 0, true);
       const preJumpPosition =
         now < motion.spawnBeat && noodle.definitePosition !== undefined
@@ -833,15 +864,24 @@ export class MapObjectRenderer {
         bomb.worldRotation,
         preJumpPosition,
       );
-      if (this.showHitboxes && (noodle.interactable === undefined || noodle.interactable >= 1)) {
+      if (dissolve > 0 && this.showHitboxes && (noodle.interactable === undefined || noodle.interactable >= 1)) {
         this.hitboxes.pushBomb(this.matrix);
       }
-      this.bombs?.push(
-        this.matrix,
-        animatedNoodleColor(noodle.color, bomb.customColor ?? (this.pack === null ? BOMB_COLOR : GAME_BOMB_COLOR)),
-        noodle.dissolve ?? 1,
-        index + 1,
+      const color = animatedNoodleColor(
+        noodle.color,
+        bomb.customColor ?? (this.pack === null ? BOMB_COLOR : GAME_BOMB_COLOR),
       );
+      const hidden = this.drawVivifyObject?.({
+        slot: 'bomb',
+        tracks: bomb.noodle?.tracks,
+        root: this.root.matrixWorld,
+        matrix: this.matrix,
+        start: songBpmTimeToSeconds(motion.enterBeat, data.songBpm),
+        color,
+        dissolve: noodle.dissolve,
+        seed: index * 4 + 2,
+      });
+      if (!hidden && dissolve > 0) this.bombs?.push(this.matrix, color, dissolve, index + 1);
     }
   }
 
@@ -858,6 +898,7 @@ export class MapObjectRenderer {
       for (const index of activeLinks) {
         const link = data.chainLinks[index];
         if (link?.colorIndex !== colorIndex) continue;
+        if (!vivifyCullingAccepts(this.cameraCulling, link.noodle?.tracks)) continue;
         if (!this.gameplayNotesVisible) continue;
         const motion = this.motionAt(link, now, this.movement, this.frameMotion);
         const duration = motion.hjdBeats * 2;
@@ -871,7 +912,8 @@ export class MapObjectRenderer {
           noodleObjectVisible(motion, now, movementBeat, noodle) &&
           (!hitPreviewNotes || !interactable || isVisibleBeforeHit(motion, movementBeat));
         if (!visible || (link.replayEndTime !== undefined && replayTime >= link.replayEndTime)) continue;
-        if ((noodle.dissolve ?? 1) <= 0) continue;
+        const dissolve = noodle.dissolve ?? 1;
+        if (dissolve <= 0 && this.drawVivifyObject === undefined) continue;
         this.composeAt(motion, movementBeat, link.x, y, rotation);
         const preJumpPosition =
           now < motion.spawnBeat && noodle.definitePosition !== undefined
@@ -892,12 +934,22 @@ export class MapObjectRenderer {
           noodle.color,
           link.customColor ?? (link.colorIndex === 1 ? colors.rightNote : colors.leftNote),
         );
-        this.links[colorIndex]?.push(this.matrix, color, noodle.dissolve ?? 1, index + 1);
-        if (this.pack !== null) {
+        const hidden = this.drawVivifyObject?.({
+          slot: 'chainLink',
+          tracks: link.noodle?.tracks,
+          root: this.root.matrixWorld,
+          matrix: this.matrix,
+          start: songBpmTimeToSeconds(motion.enterBeat, data.songBpm),
+          color,
+          dissolve: noodle.dissolve,
+          seed: index * 4 + 3,
+        });
+        if (!hidden && dissolve > 0) this.links[colorIndex]?.push(this.matrix, color, dissolve, index + 1);
+        if (!hidden && dissolve > 0 && this.pack !== null) {
           this.linkDotMatrix.multiplyMatrices(this.matrix, chainLinkDotMatrix);
           this.circleGlows[colorIndex]?.push(this.linkDotMatrix, color, noodle.dissolveArrow ?? 1);
         }
-        if (this.showHitboxes && interactable) {
+        if (dissolve > 0 && this.showHitboxes && interactable) {
           this.hitboxes.pushChainLink(this.matrix, motion.unitsPerBeat * link.timeToPrevColorNoteBeats);
         }
       }
@@ -909,6 +961,7 @@ export class MapObjectRenderer {
     for (const index of this.wallWindows?.at(now) ?? []) {
       const wall = data.walls[index];
       if (wall === undefined) continue;
+      if (!vivifyCullingAccepts(this.cameraCulling, wall.noodle?.tracks)) continue;
       if (!this.gameplayNotesVisible && wall.interactable) continue;
       const motion = this.motionAt(wall, now, this.movement, this.frameMotion);
       const duration = motion.hjdBeats * 2 + (wall.durationBeats ?? wall.pullBeat - wall.beat);
@@ -1027,6 +1080,7 @@ export class MapObjectRenderer {
       const entry = this.arcEntries[index];
       if (entry === undefined) continue;
       const arc = entry.arc;
+      if (!vivifyCullingAccepts(this.cameraCulling, arc.noodle?.tracks)) continue;
       if (!this.gameplayNotesVisible) continue;
       const motion = this.arcMotionNow(arc);
       const duration = motion.hjdBeats * 1.5 + arc.tailBeat - arc.headBeat;
@@ -1143,6 +1197,7 @@ export class MapObjectRenderer {
     for (const index of this.noteReplayWindows?.current ?? []) {
       const note = data.notes[index];
       if (note === undefined) continue;
+      if (!vivifyCullingAccepts(this.cameraCulling, note.noodle?.tracks)) continue;
       const start = note.jumpStartBeat ?? note.spawnBeat;
       if (now < start || now >= start + duration) continue;
       this.composeSpawnPose(note, note.startX, note.startY, note.x, note.y, data, context);
@@ -1151,6 +1206,7 @@ export class MapObjectRenderer {
     for (const index of this.linkReplayWindows?.current ?? []) {
       const link = data.chainLinks[index];
       if (link === undefined) continue;
+      if (!vivifyCullingAccepts(this.cameraCulling, link.noodle?.tracks)) continue;
       const start = link.jumpStartBeat ?? link.spawnBeat;
       if (now < start || now >= start + duration) continue;
       this.composeSpawnPose(link, link.x, Y_OFFSET, link.x, link.y, data, context);
@@ -1159,6 +1215,7 @@ export class MapObjectRenderer {
     for (const index of this.bombWindows?.current ?? []) {
       const bomb = data.bombs[index];
       if (bomb === undefined) continue;
+      if (!vivifyCullingAccepts(this.cameraCulling, bomb.noodle?.tracks)) continue;
       const start = bomb.jumpStartBeat ?? bomb.spawnBeat;
       if (now < start || now >= start + duration) continue;
       this.composeSpawnPose(bomb, bomb.x, bomb.startY, bomb.x, bomb.y, data, context);

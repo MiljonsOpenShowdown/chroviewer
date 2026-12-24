@@ -94,6 +94,7 @@ uniform float _BloomIntensity;
 uniform float _BaseColorBoost;
 uniform float _BaseColorBoostThreshold;
 uniform float _Fade;
+uniform float _MinAlpha;
 varying vec2 vUv;
 void main() {
   vec2 d = _SourceTexelSize * 0.5;
@@ -104,7 +105,8 @@ void main() {
   alpha *= 0.25;
   float whiteSignal = alpha * alpha * _BaseColorBoost - _BaseColorBoostThreshold;
   float whiteBoost = min(max(whiteSignal, 0.0), 1.0);
-  vec3 color = min(texture2D(_SourceTex, vUv).rgb + vec3(whiteBoost), vec3(1.0));
+  vec4 scene = texture2D(_SourceTex, vUv);
+  vec3 color = min(scene.rgb + vec3(whiteBoost), vec3(1.0));
   vec2 noiseUv = (vUv + vec2(0.103, 0.197)) * _BlueNoiseScale + vec2(_RandomValue);
   float noise = (texture2D(_BlueNoiseTex, noiseUv).r - 0.5) / 255.0;
   vec4 bloom = texture2D(_BloomTex, vUv);
@@ -116,6 +118,23 @@ void main() {
   // while compositing the canvas over the overlay.
   gl_FragColor = vec4(color * _Fade, 1.0);
   #include <colorspace_fragment>
-  gl_FragColor.a = 1.0;
+  gl_FragColor.a = max(scene.a, _MinAlpha);
+}
+`;
+
+export const POST_BLOOM_COPY_FRAG = /* glsl */ `
+uniform sampler2D _SourceTex;
+uniform float _MinAlpha;
+uniform bool _ReverseDepth;
+varying vec2 vUv;
+void main() {
+  vec4 source = texture2D(_SourceTex, vUv);
+  if (_ReverseDepth) {
+    gl_FragColor = vec4(vec3(1.0 - source.r), 1.0);
+    return;
+  }
+  gl_FragColor = source;
+  #include <colorspace_fragment>
+  gl_FragColor.a = max(source.a, _MinAlpha);
 }
 `;

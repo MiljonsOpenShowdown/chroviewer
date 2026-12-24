@@ -1039,20 +1039,29 @@ function wrapTrackedObject(
   const target = data.objects[targetIndex];
   const trackNames = enhancement.track;
   if (target === undefined || trackNames.length === 0) return targetIndex;
-  const wrapperIndex = data.objects.length;
-  const wrapper: EnvironmentObjectData = {
-    name: `${trackWrapperPrefix}${trackNames.join('_')}`,
-    parent: target.parent,
-    active: true,
-    position: [...target.position],
-    rotation: [...target.rotation],
-    scale: [...target.scale],
-  };
-  data.objects.push(wrapper);
-  target.parent = wrapperIndex;
-  target.position = [0, 0, 0];
-  target.rotation = [...identityRotation];
-  target.scale = [...identityScale];
+  let wrapperIndex = target.parent;
+  if (data.objects[wrapperIndex]?.name.startsWith(trackWrapperPrefix) !== true) {
+    wrapperIndex = data.objects.length;
+    data.objects.push({
+      name: `${trackWrapperPrefix}${trackNames.join('_')}`,
+      parent: target.parent,
+      active: true,
+      position: [...target.position],
+      rotation: [...target.rotation],
+      scale: [...target.scale],
+    });
+    target.parent = wrapperIndex;
+    target.position = [0, 0, 0];
+    target.rotation = [...identityRotation];
+    target.scale = [...identityScale];
+  }
+  // Chroma replaces the object's TransformController: only the last entry's tracks move it.
+  // A geometry object is on its own tracks without a wrapper, so both indices are removed.
+  for (const [track, indices] of tracks) {
+    const kept = indices.filter((index) => index !== wrapperIndex && index !== targetIndex);
+    if (kept.length === 0) tracks.delete(track);
+    else tracks.set(track, kept);
+  }
   applyTransform(data, wrapperIndex, enhancement, version);
   for (const track of trackNames) addTrack(tracks, track, wrapperIndex);
   return wrapperIndex;

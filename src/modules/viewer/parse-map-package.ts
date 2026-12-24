@@ -9,6 +9,7 @@ import {
 import type { Difficulty } from '../../core/beatmap/types';
 import { convertLegacyScoreSaberReplay } from '../../core/replay/legacy-scoresaber';
 import type { Replay } from '../../core/replay/types';
+import { createVivifyMap } from '../../core/vivify-data';
 import type { MapCover } from '../../renderer/game-stage/video-screen';
 import type { MapSourceFile } from '../../sources/source-types';
 import type { DifficultyRow, MapMeta } from './viewer-types';
@@ -135,6 +136,8 @@ export async function parseMapPackage(
           bookmarkText: texts.get(infoDifficulty.bookmarkFilename.toLowerCase()),
         });
         if (replayMatch) convertLegacyScoreSaberReplay(replay, difficulty, info.beatsPerMinute);
+        if (infoDifficulty.requiresVivify)
+          difficulty.vivify = createVivifyMap(text, difficulty.bpmEvents, info, files, difficulty.noodle);
         const mapScheme = colorSchemeForDifficulty(info, infoDifficulty);
         return {
           key,

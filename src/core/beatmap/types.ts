@@ -1,5 +1,6 @@
 import { EMPTY_CHROMA_ENVIRONMENT, type ChromaEnvironmentData } from '../chroma-environment';
 import { EMPTY_NOODLE_BEATMAP, type NoodleBeatmapData } from '../noodle-data';
+import type { VivifyMap } from '../vivify-data';
 
 export type BeatmapCustomDataValue = string | number | boolean | null | BeatmapCustomDataValue[] | BeatmapCustomData;
 
@@ -228,6 +229,8 @@ export interface Difficulty {
   lightRotationEventBoxGroups: EventBoxGroup<LightTransformEventBox<LightRotationEvent>>[];
   lightTranslationEventBoxGroups: EventBoxGroup<LightTransformEventBox<LightTranslationEvent>>[];
   fxEventBoxGroups: FxEventBoxGroup[];
+  /** Set where the difficulty requires Vivify. */
+  vivify?: VivifyMap;
 }
 
 export function sortByJsonTime<T extends { jsonTime: number }>(items: T[]): T[] {

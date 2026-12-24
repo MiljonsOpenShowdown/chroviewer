@@ -1,5 +1,6 @@
 import { Matrix4, Quaternion, Vector3 } from 'three';
 
+import { easing } from './animation/easing';
 import { eventProgress, eventProviderBeat } from './animation/event-timing';
 import {
   multiplyQuaternions,
@@ -279,6 +280,184 @@ export function sampleNoodleParent(
   };
 }
 
+/** The parent object owns the prefab from the last adoption after spawn, or from track order at spawn. */
+export function sampleNoodlePrefabParent(
+  data: NoodleBeatmapData,
+  tracks: readonly string[],
+  beat: number,
+  spawn: number,
+) {
+  if (beat < spawn || data.parentEvents.length === 0) return undefined;
+  let event: NoodleParentEvent | undefined;
+  for (const track of tracks) {
+    const adoption = latestParentEvent(data, [track], beat);
+    if (adoption === undefined) continue;
+    const previous = event?.songBpmTime ?? -Infinity;
+    if (adoption.songBpmTime >= previous || previous <= spawn) event = adoption;
+  }
+  if (event === undefined) return undefined;
+  const adoption = event;
+  const matrixAt = (at: number) => parentObjectMatrix(data, adoption, at, undefined, false, new Set(), false);
+  const attachment = Math.max(adoption.songBpmTime, spawn);
+  const matrixAtAttachment = () => {
+    if (adoption.songBpmTime <= spawn) return matrixAt(spawn);
+    // The parent runs its first TransformController update after handing over the child.
+    const outer = latestParentEvent(data, [adoption.parentTrack], attachment, adoption, {
+      songBpmTime: adoption.songBpmTime,
+      order: eventOrder(adoption),
+    });
+    return outer !== undefined && !outer.worldPositionStays
+      ? parentObjectMatrix(data, outer, attachment, undefined, false, new Set(), false)
+      : new Matrix4();
+  };
+  return { attachment, matrixAt, matrixAtAttachment, worldPositionStays: adoption.worldPositionStays };
+}
+
+/** The last beat at which a property on any of these tracks changed. */
+export function lastNoodleTrackUpdate(data: NoodleBeatmapData, tracks: readonly string[], beat: number) {
+  let last = -Infinity;
+  for (const track of tracks) {
+    for (const key of animationPropertyKeys) {
+      const events = indexedTrackEvents(data, track, key, 'AnimateTrack');
+      const event = events[lastEventIndex(events, beat)];
+      if (event === undefined) continue;
+      last = Math.max(last, lastPropertyUpdate(event, event.animation[key], beat));
+      if (last === beat) return beat;
+    }
+  }
+  return last;
+}
+
+type TrackPoint = NumberPoint | VectorPoint | Vector4Point | RotationPoint;
+
+const monotoneEase = [0, 1];
+const easingTurns = new Map<string, number[]>();
+
+function trackEase(progress: number, name: string | undefined) {
+  return progress === 1 ? 1 : easing(progress, name);
+}
+
+function trackEaseTurns(name: string | undefined) {
+  if (name === undefined || !/^ease(?:In|Out|InOut)(?:Back|Bounce|Elastic)$/.test(name)) return monotoneEase;
+  let turns = easingTurns.get(name);
+  if (turns !== undefined) return turns;
+
+  // These easing families reverse direction. Locate each extremum once, then solve crossings within the resulting spans.
+  const steps = 128;
+  turns = [0];
+  for (let i = 1; i < steps; i++) {
+    let low = (i - 1) / steps;
+    let high = (i + 1) / steps;
+    const middle = trackEase(i / steps, name);
+    const left = trackEase(low, name);
+    const right = trackEase(high, name);
+    const direction = middle > left && middle >= right ? 1 : middle < left && middle <= right ? -1 : 0;
+    if (direction === 0) continue;
+    for (let search = 0; search < 44; search++) {
+      const a = (2 * low + high) / 3;
+      const b = (low + 2 * high) / 3;
+      if (direction * trackEase(a, name) < direction * trackEase(b, name)) low = a;
+      else high = b;
+    }
+    turns.push((low + high) / 2);
+  }
+  turns.push(1);
+  easingTurns.set(name, turns);
+  return turns;
+}
+
+function findEaseCrossing(name: string | undefined, low: number, high: number, target: number, increasing: boolean) {
+  for (let search = 0; search < 40; search++) {
+    const mid = (low + high) / 2;
+    if (trackEase(mid, name) >= target === increasing) high = mid;
+    else low = mid;
+  }
+  return high;
+}
+
+/** A static point definition stops updating after it has delivered its last point once. */
+function firstEaseReach(name: string | undefined, turns: readonly number[], progress: number, target: number) {
+  let low = 0;
+  if (trackEase(low, name) >= target) return low;
+  for (const turn of turns.slice(1)) {
+    const high = Math.min(progress, turn);
+    if (trackEase(high, name) >= target) return findEaseCrossing(name, low, high, target, true);
+    if (high === progress) break;
+    low = high;
+  }
+  return undefined;
+}
+
+function trackPointTime<P>(points: readonly P[], event: NoodleTrackEvent, beat: number) {
+  const { songBpmTime, durationSongBpmTime, repeat, easing: ease } = event;
+  const progress = eventProgress(beat, songBpmTime, durationSongBpmTime, repeat);
+  const turns = trackEaseTurns(ease);
+  if (turns !== monotoneEase && progress < 1) {
+    const trackPoints = points as readonly TrackPoint[];
+    const last = trackPoints.at(-1);
+    if (
+      last !== undefined &&
+      !trackPoints.some((point) => point.expression !== undefined) &&
+      firstEaseReach(ease, turns, progress, last.time) !== undefined
+    )
+      return last.time;
+  }
+  return trackEase(progress, ease);
+}
+
+function lastPropertyUpdate(
+  { songBpmTime: start, durationSongBpmTime: duration, repeat, easing: ease }: NoodleTrackEvent,
+  points: readonly TrackPoint[] | null | undefined,
+  beat: number,
+) {
+  if (duration <= 0 || !points?.length) return start;
+  const end = Math.min(beat, start + duration * (repeat + 1));
+  if (points.some((point) => point.expression !== undefined)) return end;
+  if (points.length === 1) return start;
+  const cycle = Math.min(Math.floor((end - start) / duration), repeat);
+  const cycleStart = start + cycle * duration;
+  const progress = Math.min(1, (end - cycleStart) / duration);
+  const turns = trackEaseTurns(ease);
+  const completion = firstEaseReach(ease, turns, progress, points.at(-1)?.time ?? 1);
+  const lastProgress = completion ?? progress;
+  const pointTime = completion === undefined ? trackEase(progress, ease) : (points.at(-1)?.time ?? 1);
+  const changes = (left: TrackPoint, right: TrackPoint) => {
+    const from = left.value;
+    const to = right.value;
+    return (
+      ('spline' in right && right.spline) ||
+      (typeof from === 'number' || typeof to === 'number' ? from !== to : from.some((value, i) => value !== to[i]))
+    );
+  };
+  let heldFrom = -Infinity;
+  let heldUntil = Infinity;
+  for (let i = 1; i < points.length; i++) {
+    const left = points[i - 1];
+    const right = points[i];
+    if (left === undefined || right === undefined || !changes(left, right)) continue;
+    const begins = right.easing === 'easeStep' ? right.time : left.time;
+    if (pointTime >= right.time) heldFrom = right.time;
+    else {
+      if (pointTime > begins) return cycleStart + lastProgress * duration;
+      heldUntil = begins;
+      break;
+    }
+  }
+  let high = lastProgress;
+  for (let i = turns.length - 2; i >= 0; i--) {
+    const low = turns[i];
+    if (low === undefined || low >= high) continue;
+    const atLow = trackEase(low, ease);
+    if (atLow < heldFrom || atLow >= heldUntil) {
+      const increasing = atLow < heldFrom;
+      const target = increasing ? heldFrom : heldUntil;
+      return cycleStart + findEaseCrossing(ease, low, high, target, increasing) * duration;
+    }
+    high = low;
+  }
+  return cycleStart;
+}
+
 export function noodleTrackControlsTime(object: NoodleObjectData | undefined, data: NoodleBeatmapData) {
   if (object === undefined || object.tracks.length === 0) return false;
   return object.tracks.some((track) => indexedTrackEvents(data, track, 'time', 'AnimateTrack').length > 0);
@@ -383,7 +562,7 @@ function staticProperty<T, P>(
   if (points === null || points === undefined) return undefined;
   return property.sample(
     points,
-    eventProgress(beat, latest.songBpmTime, latest.durationSongBpmTime, latest.repeat, latest.easing),
+    trackPointTime(points, latest, beat),
     context,
     eventProviderBeat(beat, latest.songBpmTime, latest.durationSongBpmTime, latest.repeat),
   );
@@ -460,13 +639,7 @@ function persistentStaticProperty<T, P>(
   const sampleBeat = firstClear?.songBpmTime ?? beat;
   return property.sample(
     points,
-    eventProgress(
-      sampleBeat,
-      latestValue.songBpmTime,
-      latestValue.durationSongBpmTime,
-      latestValue.repeat,
-      latestValue.easing,
-    ),
+    trackPointTime(points, latestValue, sampleBeat),
     context,
     eventProviderBeat(sampleBeat, latestValue.songBpmTime, latestValue.durationSongBpmTime, latestValue.repeat),
   );
@@ -617,6 +790,7 @@ function latestParentEvent(
   tracks: readonly string[],
   beat: number,
   ignored?: NoodleParentEvent,
+  limit?: EventLimit,
 ) {
   let index = parentEventIndexes.get(data);
   if (index === undefined) {
@@ -635,7 +809,7 @@ function latestParentEvent(
   for (const [trackIndex, track] of tracks.entries()) {
     if (tracks.indexOf(track) !== trackIndex) continue;
     const events = index.get(track) ?? noParentEvents;
-    for (let eventIndex = lastEventIndex(events, beat); eventIndex >= 0; eventIndex--) {
+    for (let eventIndex = lastEventIndex(events, beat, limit); eventIndex >= 0; eventIndex--) {
       const event = events[eventIndex];
       if (event === undefined || event === ignored) continue;
       if (newer(latest, event)) latest = event;

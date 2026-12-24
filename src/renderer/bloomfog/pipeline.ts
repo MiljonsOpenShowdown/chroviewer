@@ -258,7 +258,7 @@ export class BloomfogPipeline {
   private reflection: BloomfogPipeline | null = null;
   private fogScene: Scene | null = null;
   private readonly fogObjectCamera: PerspectiveCamera | null;
-  private readonly black: DataTexture | null;
+  private black: DataTexture | null;
 
   constructor(
     captureSize = BLOOMFOG_CAPTURE_SIZE,
@@ -605,6 +605,21 @@ export class BloomfogPipeline {
       this.reflection.setFogScene(this.fogScene);
     }
     this.reflection.render(renderer, camera, lights);
+  }
+
+  withoutPrePass(draw: () => void) {
+    if (this.black === null) {
+      this.black = new DataTexture(new Uint8Array(4), 1, 1, RGBAFormat);
+      this.black.needsUpdate = true;
+    }
+    const uniform = this.fogUniforms._BloomPrePassTexture;
+    const texture = uniform.value;
+    uniform.value = this.black;
+    try {
+      draw();
+    } finally {
+      uniform.value = texture;
+    }
   }
 
   private renderFogObjects(

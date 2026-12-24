@@ -64,13 +64,14 @@ void main() {
 }
 `;
 
-/** No tone mapping here. The output is opaque for the same reason as in POST_BLOOM_COMPOSITE_FRAG. */
+/** No tone mapping here. On the canvas the output is opaque for the same reason as in POST_BLOOM_COMPOSITE_FRAG. */
 export const GAME_COMPOSITE_FRAG = /* glsl */ `
 uniform sampler2D _SourceTex;
 uniform sampler2D _BloomTex;
 uniform sampler2D _GameBlueNoiseTex;
 uniform vec4 _GameNoise;
 uniform vec2 _SourceTexelSize;
+uniform float _MinAlpha;
 varying vec2 vUv;
 void main() {
   vec2 t = _SourceTexelSize;
@@ -88,6 +89,6 @@ void main() {
   vec3 color = clamp(scene.rgb + vec3(alpha * alpha), vec3(0.0), vec3(1.0)) + bloom * 0.3 + vec3((noise - 0.5) / 255.0);
   gl_FragColor = vec4(color, 1.0);
   #include <colorspace_fragment>
-  gl_FragColor.a = 1.0;
+  gl_FragColor.a = max(scene.a, _MinAlpha);
 }
 `;
