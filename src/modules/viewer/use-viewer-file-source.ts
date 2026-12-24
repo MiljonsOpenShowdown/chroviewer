@@ -176,12 +176,15 @@ export function useViewerFileSource({
       setCoverUrl(url);
     }
     audioDataRef.current = mapPackage.value.audioData;
-    setRows(mapPackage.value.rows);
+    // on the rows, so that a difficulty is never reported under the ID of another map
+    const mapId = context.identity?.key || context.identity?.hash;
+    const loadedRows = mapPackage.value.rows.map((row) => ({ ...row, mapId }));
+    setRows(loadedRows);
     sourceFilesRef.current = files;
     onSourceLoaded();
     onMapLoaded();
     setMapIdentity(context.identity ?? null);
-    return Result.ok(mapPackage.value.rows);
+    return Result.ok(loadedRows);
   }
 
   function clearSource() {

@@ -11,5 +11,10 @@ services:
         - VITE_LUDUS_URL=${VITE_LUDUS_URL:-https://ludus-1.scoresaber.com}
     ports:
       - "4000:4000"
+    volumes:
+      - vivify-reports:/data/vivify-reports
     mem_limit: 1G
     restart: unless-stopped
+
+volumes:
+  vivify-reports:

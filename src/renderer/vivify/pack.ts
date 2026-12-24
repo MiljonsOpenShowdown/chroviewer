@@ -101,6 +101,8 @@ export interface VivifyMaterial {
   passes: VivifyPass[];
   /** POINT variant of the ForwardAdd pass, where the shader includes one. */
   add?: VivifyPass | null;
+  /** What draws it into the camera's depth texture: its ShadowCaster pass, in an opaque queue. */
+  caster?: VivifyPass | null;
   textures: { name: string; texture: number | null; scale: [number, number]; offset: [number, number] }[];
   floats: [string, number][];
   colors: [string, [number, number, number, number]][];

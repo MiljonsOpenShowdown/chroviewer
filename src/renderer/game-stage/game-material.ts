@@ -198,6 +198,9 @@ function applyStencil(material: ShaderMaterial, stencil: GameStencil) {
   material.stencilZFail = STENCIL_OPS[zFail] ?? KeepStencilOp;
 }
 
+/** The shaders with a ShadowCaster pass, which the camera depth texture of Vivify draws. */
+const DEPTH_CASTERS = ['Custom/SimpleLit', 'Custom/Spectrogram', 'Custom/Mirror'];
+
 /** The vertex shader leaves the bounds of the mesh. */
 const MOVING_DEFINES = ['SL_DISPLACEMENT', 'SL_TEX3D_LOOKUP', 'CP_DISPLACEMENT', 'CP_CURVE_Z', 'CP_BILLBOARD'];
 
@@ -229,6 +232,7 @@ export function createGameStageMaterial(
   });
   if (entry.stencil) applyStencil(material, entry.stencil);
   material.userData.gameStage = true;
+  material.userData.castsDepth = queue <= 2500 && DEPTH_CASTERS.includes(entry.shader ?? '');
   material.userData.movesVertices =
     '_TargetPoint' in uniforms || MOVING_DEFINES.some((name) => defines[name] !== undefined && defines[name] !== '0');
   // Inside a queue the blended draws come last. Below 2500 they stay in the opaque list, among the other queues

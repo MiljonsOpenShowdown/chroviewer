@@ -24,6 +24,7 @@ import type {
 import { blitMesh, createVivifyGeometries, vivifyMesh } from './vivify-geometry';
 import { createVivifyFalloff } from './vivify-lights';
 import { VIVIFY_OBJECT_PROPERTIES } from './vivify-objects';
+import { hasVivifyProbes } from './vivify-probes';
 import type { VivifyPropertyValues } from './vivify-property-values';
 import { CULL_FRONT, vivifyRenderState } from './vivify-render-state';
 import { VivifyShaderGeometry, type VivifyGeometryUniforms } from './vivify-shader-geometry';
@@ -38,6 +39,14 @@ const FULL_COLOR_MASK = 15;
 
 /** The pass index of a material's ForwardAdd pass, which comes after the others. */
 const ADD_PASS = -1;
+
+/** The pass index of a material's ShadowCaster pass. */
+const CASTER_PASS = -2;
+
+const isDepthTexture = (name: string) => name === '_CameraDepthTexture' || name === '_LastCameraDepthTexture';
+
+const readsDepthTexture = ({ reflection }: VivifyPack['programs'][number]) =>
+  reflection.textures.some(({ name }) => isDepthTexture(name));
 
 /** The textures that the game sets for every shader, by our name for them. */
 const GAME_TEXTURES: Partial<Record<string, '_BloomPrePassTexture' | '_GameBlueNoiseTex'>> = {
@@ -67,6 +76,10 @@ export interface VivifyShader {
   textures: { name: string; is2D: boolean; uniform: IUniform<Texture>; own: Texture; written: Map<string, Texture> }[];
   clampOutput?: IUniform<boolean>;
   grabBefore?: string[];
+  /** It reads _CameraDepthTexture. */
+  readsDepth: boolean;
+  /** Its unity_SpecCube0 and 1, where a prefab has a reflection probe: they follow the renderer. */
+  specCubes: { uniform: IUniform<Texture>; own: Texture }[];
 }
 
 /** The material of a Blit, with the numbers and the textures that events write into it. */
@@ -93,6 +106,8 @@ export interface VivifyDraw {
   keywords: [name: string, on: boolean][];
   /** A ForwardAdd pass: drawn once for each per-pixel light that reaches the renderer. */
   pixelLight: boolean;
+  /** A ShadowCaster pass: drawn into the camera's depth texture only. */
+  caster: boolean;
   /** A ParticleSystemRenderer's: the geometry here is only a stand-in with the shader's attributes. */
   particle?: 'particles' | 'trail';
 }
@@ -115,14 +130,17 @@ type PendingDraw = Omit<VivifyDraw, 'geometry'> & { mesh: string; submesh: numbe
 
 const withoutVersion = (source: string) => source.replace(/^#version 300 es\s*/, '');
 
-/** The reference draws into 8 bit colours, which stop at 0 and 1 before they are blended; ours can be half float. */
-const clampOutput = (source: string, canDrawHDR: boolean) =>
+/**
+ * The reference draws into 8 bit colours, which stop at 0 and 1 before they are blended; ours can be half float. A Blit
+ * can switch that off, a reflection probe has a higher limit: without one a NaN would spread over the mips.
+ */
+const clampOutput = (source: string, uniform?: '_VivifyClampOutput' | '_VivifyOutputLimit') =>
   /out vec4 _fs2p_location0;/.test(source)
     ? `${source.replace('void main()', 'void vivify_main()')}
-${canDrawHDR ? 'uniform bool _VivifyClampOutput;' : ''}
+${uniform === undefined ? '' : `uniform ${uniform === '_VivifyClampOutput' ? 'bool' : 'float'} ${uniform};`}
 void main() {
   vivify_main();
-  ${canDrawHDR ? 'if (_VivifyClampOutput) ' : ''}_fs2p_location0 = clamp(_fs2p_location0, 0.0, 1.0);
+  ${uniform === '_VivifyClampOutput' ? 'if (_VivifyClampOutput) ' : ''}_fs2p_location0 = clamp(_fs2p_location0, 0.0, ${uniform === '_VivifyOutputLimit' ? uniform : '1.0'});
 }`
     : source;
 
@@ -181,7 +199,17 @@ export class VivifyGpu {
   /** What cannot be drawn, for the console. */
   readonly problems = new Set<string>();
   readonly ready: Promise<boolean>;
+  /** Why `ready` is false, unless the context was lost. */
+  failure: unknown;
   readonly skinning: VivifySkinning;
+  /** Whether a program of the pack reads the camera's depth. */
+  readonly readsDepth: boolean;
+  /** The _CameraDepthTexture of the view that draws next. */
+  depthTexture: Texture | undefined;
+  /** Whether a prefab has a reflection probe. */
+  readonly hasProbes: boolean;
+  /** The brightest colour that the materials of the prefabs give in the view that draws next. */
+  readonly outputLimit = { value: 1 };
 
   private readonly textures: VivifyTextures;
   private readonly namedTextures: ReadonlySet<string>;
@@ -212,8 +240,10 @@ export class VivifyGpu {
     namedTextures: readonly string[],
     private readonly pixelLights: boolean,
   ) {
-    this.values = new VivifyValues(namedTextures);
+    this.hasProbes = assets.some((asset) => hasVivifyProbes(pack.prefabs[asset]));
+    this.values = new VivifyValues(namedTextures, this.hasProbes);
     this.namedTextures = new Set(namedTextures);
+    this.readsDepth = pack.programs.some(readsDepthTexture);
     this.textures = new VivifyTextures(pack, renderer);
     this.shaderGeometry = new VivifyShaderGeometry(pack, renderer);
     this.skinning = new VivifySkinning(renderer, pack);
@@ -229,6 +259,7 @@ export class VivifyGpu {
     );
     this.ready = this.load(assets).catch((error: unknown) => {
       console.warn('Vivify is off for this map:', error);
+      this.failure = error;
       return false;
     });
   }
@@ -305,6 +336,11 @@ export class VivifyGpu {
     this.values.setGameValues(fog);
   }
 
+  /** The cubemap of a custom reflection probe. */
+  cubemap(texture: number) {
+    return this.textures.cubemap(texture) ?? undefined;
+  }
+
   private collect(asset: string) {
     const nodes = this.pack.prefabs[asset] ?? [];
     const swaps = swappedMaterials(this.pack, nodes);
@@ -328,7 +364,7 @@ export class VivifyGpu {
           for (const material of options) {
             const entry = this.pack.materials[material];
             if (entry === undefined) continue;
-            for (const { pass, index, pixelLight } of this.passes(entry)) {
+            for (const { pass, index, pixelLight, caster } of this.passes(entry)) {
               for (const { program, keywords } of this.keywordPrograms(entry, pass)) {
                 const shader = this.shader(material, index, { ...pass, program }, entry.queue);
                 if (shader === null) continue;
@@ -347,6 +383,7 @@ export class VivifyGpu {
                   skinned,
                   keywords,
                   pixelLight,
+                  caster,
                 });
               }
             }
@@ -369,7 +406,7 @@ export class VivifyGpu {
         for (const material of options) {
           const entry = this.pack.materials[material];
           if (entry === undefined) continue;
-          for (const { pass, index, pixelLight } of this.passes(entry)) {
+          for (const { pass, index, pixelLight, caster } of this.passes(entry)) {
             for (const { program, keywords } of this.keywordPrograms(entry, pass)) {
               const shader = this.shader(material, index, { ...pass, program }, entry.queue);
               if (shader === null) continue;
@@ -392,6 +429,7 @@ export class VivifyGpu {
                 skinned: null,
                 keywords,
                 pixelLight,
+                caster,
                 particle: slot === 0 ? 'particles' : 'trail',
               });
             }
@@ -408,7 +446,7 @@ export class VivifyGpu {
       const entry = this.pack.materials[material];
       if (entry === undefined) continue;
       const draws: PendingDraw[] = [];
-      for (const { pass, index, pixelLight } of this.passes(entry)) {
+      for (const { pass, index, pixelLight, caster } of this.passes(entry)) {
         for (const { program, keywords } of this.keywordPrograms(entry, pass)) {
           const shader = this.shader(material, index, { ...pass, program }, entry.queue);
           if (shader === null) continue;
@@ -431,6 +469,7 @@ export class VivifyGpu {
             shader,
             keywords,
             pixelLight,
+            caster,
           });
         }
       }
@@ -438,9 +477,13 @@ export class VivifyGpu {
     }
   }
 
-  private passes({ passes, add }: VivifyMaterial) {
-    const list = passes.map((pass, index) => ({ pass, index, pixelLight: false }));
-    if (this.pixelLights && add != null) list.push({ pass: add, index: ADD_PASS, pixelLight: true });
+  private passes({ passes, add, caster }: VivifyMaterial) {
+    const list = passes.map((pass, index) => ({ pass, index, pixelLight: false, caster: false }));
+    if (this.pixelLights && add != null) list.push({ pass: add, index: ADD_PASS, pixelLight: true, caster: false });
+    const casts = this.readsDepth && caster != null ? this.pack.programs[caster.program] : undefined;
+    // one that reads the depth itself would read the frame before
+    if (caster != null && casts !== undefined && !readsDepthTexture(casts))
+      list.push({ pass: caster, index: CASTER_PASS, pixelLight: false, caster: true });
     return list;
   }
 
@@ -518,8 +561,11 @@ export class VivifyGpu {
     const uniforms: Record<string, IUniform> = {};
     const geometryUniforms: VivifyGeometryUniforms = {};
     const clamp = isBlit ? { value: true } : undefined;
+    const limited = !isBlit && this.hasProbes;
     if (clamp !== undefined) uniforms._VivifyClampOutput = clamp;
+    if (limited) uniforms._VivifyOutputLimit = this.outputLimit;
     const textures: VivifyShader['textures'] = [];
+    let readsDepth = false;
     for (const { name, texture, sampler } of glsl.textures) {
       const input =
         geometry?.vertex_binding === texture ? 'vertex' : geometry?.index_binding === texture ? 'index' : undefined;
@@ -552,6 +598,16 @@ export class VivifyGpu {
         };
         continue;
       }
+      if (isGlobal && slot.dim === 'D2' && isDepthTexture(slot.name)) {
+        const read = () => this.depthTexture ?? uniform.value;
+        uniforms[name] = {
+          get value() {
+            return read();
+          },
+        };
+        readsDepth = true;
+        continue;
+      }
       const written = new Map<string, Texture>();
       for (const [property, asset] of writes) {
         if (property !== slot.name || asset === '') continue;
@@ -559,7 +615,7 @@ export class VivifyGpu {
         if (index === undefined) this.problems.add(`texture ${asset}: not in the bundle`);
         else written.set(asset, this.textures.resolve(reflection, slot, sampler, material, index));
       }
-      // the scene reports the camera's depth and reflection probes; without a probe the game has black too
+      // the scene reports the camera's depth; without a reflection probe the game has black too
       if (
         isGlobal &&
         !falloff &&
@@ -579,7 +635,10 @@ export class VivifyGpu {
       name: shader,
       glslVersion: GLSL3,
       vertexShader: invariant + withoutVersion(glsl.vertex),
-      fragmentShader: clampOutput(withoutVersion(glsl.fragment), isBlit),
+      fragmentShader: clampOutput(
+        withoutVersion(glsl.fragment),
+        isBlit ? '_VivifyClampOutput' : limited ? '_VivifyOutputLimit' : undefined,
+      ),
       uniforms,
       colorWrite: mask !== 0,
       ...vivifyRenderState(state, queue),
@@ -598,6 +657,8 @@ export class VivifyGpu {
       colorMask: partial ? [(mask & 8) !== 0, (mask & 4) !== 0, (mask & 2) !== 0, (mask & 1) !== 0] : null,
       textures,
       clampOutput: clamp,
+      readsDepth,
+      specCubes: this.hasProbes && !isBlit ? textures.filter(({ name }) => /^unity_SpecCube[01]$/.test(name)) : [],
     };
   }
 

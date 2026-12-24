@@ -38,6 +38,8 @@ export const AFTER_SCREEN_DISPLACEMENT_LAYER = 3;
 // Game look: objects the environment also draws into the bloom fog, before or after its blur
 export const FOG_BEFORE_BLUR_LAYER = 4;
 export const FOG_AFTER_BLUR_LAYER = 5;
+/** What the camera depth texture of Vivify materials is drawn from. */
+export const DEPTH_TEXTURE_LAYER = 6;
 
 const FOG_LAYERS = (1 << FOG_BEFORE_BLUR_LAYER) | (1 << FOG_AFTER_BLUR_LAYER);
 const MEDIUM_REFLECTION_LAYERS = 536885504;

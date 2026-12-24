@@ -1,4 +1,4 @@
-import { Matrix4, PerspectiveCamera, Vector2, Vector3, Vector4 } from 'three';
+import { Box3, Matrix4, PerspectiveCamera, Vector2, Vector3, Vector4 } from 'three';
 import { describe, expect, test } from 'vite-plus/test';
 
 import type { FogUniforms } from '../bloomfog/pipeline';
@@ -75,6 +75,37 @@ function fill(members: VivifyBlockMember[], size: number, d3d = false, animated:
 }
 
 describe('Vivify uniform blocks', () => {
+  test('writes the reflection probe of each draw, and shares the block where no prefab has one', () => {
+    const block = {
+      name: '',
+      binding: 1,
+      size: 32,
+      members: [member('unity_SpecCube0_HDR', 0), member('unity_SpecCube1_BoxMin', 16)],
+      vertex: true,
+      fragment: true,
+    };
+    const write = (probes: boolean) => {
+      const values = new VivifyValues([], probes);
+      const plan = planVivifyBlock(pack(false), 0, block, 0, values, new Set());
+      const box = new Box3(new Vector3(-1, -2, -3), new Vector3(1, 2, 3));
+      const memory = vivifyBlockMemory(new ArrayBuffer(32));
+      return [undefined, { intensity: 2, box, position: new Vector3(), projects: true }].map((probe) => {
+        values.setProbe(probe);
+        writeVivifyBlock(plan, memory, 0);
+        return [plan.shared, ...memory.floats];
+      });
+    };
+    const none = [1, 1, 0, 0, 0, 0, 0, 1];
+    expect(write(false)).toEqual([
+      [true, ...none],
+      [true, ...none],
+    ]);
+    expect(write(true)).toEqual([
+      [false, ...none],
+      [false, 2, 1, 0, 0, -1, -2, -3, 1],
+    ]);
+  });
+
   test('writes material values in linear space, integers as integers', () => {
     const { floats, ints, plan } = fill(
       [

@@ -91,6 +91,23 @@ test('tries the embedded, local, mirrored and official bundles in that order', a
   ]);
 });
 
+test('reports a bundle that does not exist, not one that did not download', async () => {
+  trackConversion();
+  const map = (crc: number) => ({ request: { windows_crc: crc }, bundles: {} }) as VivifyMap;
+  const failed = vi.fn();
+  for (const answer of [
+    () => Promise.reject(new TypeError('Network error')),
+    () => Promise.resolve(new Response(null, { status: 503 })),
+  ]) {
+    vi.stubGlobal('fetch', answer);
+    expect(await loadVivify(map(11), failed)).toBeNull();
+  }
+  expect(failed).not.toHaveBeenCalled();
+  vi.stubGlobal('fetch', () => Promise.resolve(new Response(null, { status: 404 })));
+  await loadVivify(map(11), failed);
+  expect(failed).toHaveBeenCalledTimes(1);
+});
+
 test('uses the CRC of the Windows Unity version selected for conversion', async () => {
   const converted = trackConversion();
   const fetched = vi.fn((url: URL) =>

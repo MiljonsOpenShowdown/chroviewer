@@ -1,5 +1,5 @@
 // Ported from BeatLeader-Replayer (GPL-3.0-or-later), crates/bsr-engine/src/vivify/uniforms/, changed for WebGL2/three.js
-import { Matrix4, type PerspectiveCamera } from 'three';
+import { Box3, Matrix4, Vector3, type PerspectiveCamera } from 'three';
 
 import type { FogUniforms } from '../bloomfog/pipeline';
 import { gammaToLinear } from '../game-stage/stage-lights';
@@ -23,6 +23,13 @@ const GAME_NUMBERS = [
   '_CustomFogHeightFogStartY',
   '_CustomFogHeightFogHeight',
 ] as const;
+
+const SPEC_CUBE_VALUES = ['HDR', 'BoxMin', 'BoxMax', 'ProbePosition'].flatMap((name) => [
+  `unity_SpecCube0_${name}`,
+  `unity_SpecCube1_${name}`,
+]);
+
+const NO_BOX = new Box3(new Vector3(), new Vector3());
 
 const matrix = () => new Float32Array(16);
 const vector = () => new Float32Array(4);
@@ -80,6 +87,8 @@ export class VivifyValues {
   readonly game = new Map(
     [...GAME_NUMBERS, '_CustomFogTextureToScreenRatio', '_GlobalBlueNoiseParams'].map((name) => [name, vector()]),
   );
+  /** unity_SpecCube0 and 1 of the current draw; empty where no prefab has a reflection probe. */
+  private readonly specCubes: Map<string, Float32Array>;
   readonly gl = clipValues();
   readonly d3d = clipValues();
 
@@ -89,7 +98,9 @@ export class VivifyValues {
   private readonly work = new Matrix4();
   private readonly namedTexels: Map<string, Float32Array>;
 
-  constructor(namedTextures: readonly string[] = []) {
+  constructor(namedTextures: readonly string[] = [], probes = false) {
+    this.specCubes = new Map(probes ? SPEC_CUBE_VALUES.map((name) => [name, vector()]) : []);
+    this.setProbe();
     this.namedTexels = new Map(namedTextures.map((name) => [`${name}_TexelSize`, vector()]));
   }
 
@@ -172,6 +183,20 @@ export class VivifyValues {
     work.multiplyMatrices(this.glViewProjection, world).toArray(this.gl.modelViewProjection);
     work.multiplyMatrices(this.d3dViewProjection, world).toArray(this.d3d.modelViewProjection);
     this.worldTransformParams[3] = world.determinant() < 0 ? -1 : 1;
+  }
+
+  /** Both cubemaps are those of one probe; without one its values are those of the default reflection. */
+  setProbe(probe?: { intensity: number; box: Box3; position: Vector3; projects: boolean }) {
+    if (this.specCubes.size === 0) return;
+    const { min, max } = probe?.box ?? NO_BOX;
+    const { x, y, z } = probe?.position ?? NO_BOX.min;
+    for (const cube of ['unity_SpecCube0', 'unity_SpecCube1']) {
+      this.specCubes.get(`${cube}_HDR`)?.set([probe?.intensity ?? 1, 1, 0, 0]);
+      // w: how much of the first cubemap shows
+      this.specCubes.get(`${cube}_BoxMin`)?.set([min.x, min.y, min.z, 1]);
+      this.specCubes.get(`${cube}_BoxMax`)?.set([max.x, max.y, max.z, 1]);
+      this.specCubes.get(`${cube}_ProbePosition`)?.set([x, y, z, probe?.projects === true ? 1 : 0]);
+    }
   }
 
   setPointLight(position: { x: number; y: number; z: number }, range: number, color: readonly number[]) {
@@ -301,7 +326,7 @@ export class VivifyValues {
       case '_LastCameraDepthTexture_TexelSize':
         return this.screenTexelSize;
       default:
-        return this.namedTexels.get(name);
+        return this.namedTexels.get(name) ?? this.specCubes.get(name);
     }
   }
 
@@ -319,7 +344,8 @@ export class VivifyValues {
       value === this.worldToLight ||
       value === this.vertexLightColors ||
       this.vertexLights.some((source) => source === value) ||
-      this.sh.some((source) => source === value)
+      this.sh.some((source) => source === value) ||
+      [...this.specCubes.values()].includes(value)
     );
   }
 }
@@ -337,6 +363,8 @@ const CONSTANTS: Partial<Record<string, Vector>> = {
   // a fixed frame time, so that a frame depends on the song time only
   unity_DeltaTime: [1 / 60, 60, 1 / 60, 60],
   unity_LODFade: HDR_DECODE,
+  // the ShadowCaster passes draw the camera's depth, which has no bias
+  unity_LightShadowBias: [0, 0, 0, 0],
   unity_StereoScaleOffset: HDR_DECODE,
   unity_SpecCube0_HDR: HDR_DECODE,
   unity_SpecCube1_HDR: HDR_DECODE,

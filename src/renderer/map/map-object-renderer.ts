@@ -503,6 +503,9 @@ export class MapObjectRenderer {
     if (pack === null) this.createClassicGroups(data, colors);
     else this.createGameGroups(data, colors, pack);
     for (const group of this.instanceGroups) this.root.add(group.mesh);
+    // the game puts the box of a wall into the camera's depth, and not its frame
+    if (this.wallCores !== null) this.wallCores.mesh.userData.castsDepth = true;
+    if (this.wallFrames !== null) this.wallFrames.mesh.userData.castsDepth = false;
     this.hitboxes.setCapacity(data.capacity.notes + data.capacity.chainLinks, data.capacity.bombs);
     this.setScreenDisplacementEffects(this.screenDisplacementEffects);
 

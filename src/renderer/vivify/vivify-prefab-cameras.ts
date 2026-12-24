@@ -41,6 +41,8 @@ export interface VivifyPrefabCamera extends Pick<Camera, 'clear' | 'background' 
   instance: VivifyCameraInstance;
   node: number;
   camera: Camera;
+  /** It draws a face of a reflection probe. */
+  probe?: boolean;
   /** When it is on, in song seconds. */
   spans?: [start: number, end: number][];
 }

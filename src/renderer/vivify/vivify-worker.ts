@@ -8,7 +8,7 @@ export type VivifyWorkerRequest =
 export type VivifyWorkerResponse =
   | { type: 'android' }
   | { type: 'done'; output: ArrayBuffer }
-  | { type: 'error'; error: string };
+  | { type: 'error'; error: string; download: boolean };
 
 interface Converter {
   memory: WebAssembly.Memory;
@@ -78,6 +78,8 @@ self.addEventListener('message', (event: MessageEvent<VivifyWorkerRequest>) => {
     const response: VivifyWorkerResponse = {
       type: 'error',
       error: error instanceof Error ? error.message : String(error),
+      // the converter module never arrived
+      download: converter === undefined,
     };
     self.postMessage(response);
   });

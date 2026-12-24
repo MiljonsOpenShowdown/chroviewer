@@ -41,7 +41,10 @@ RUN apt-get update \
 
 ENV NODE_ENV=production \
     HOST=0.0.0.0 \
-    PORT=4000
+    PORT=4000 \
+    VIVIFY_REPORT_DIR=/data/vivify-reports
+
+RUN mkdir -p /data/vivify-reports && chown nobody:nogroup /data/vivify-reports
 
 COPY --from=builder /tmp/node /usr/local/bin/node
 COPY --from=builder --chown=nobody:nogroup /app/.output ./.output

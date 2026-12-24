@@ -14,6 +14,7 @@ import {
 } from './animator-plan';
 import type { VivifyAnimatorState, VivifyClip, VivifyNode, VivifyPack } from './pack';
 import { PrefabAnimation, type VivifyRootPlacement } from './prefab-animation';
+import { VivifyDownloadError } from './vivify-assets';
 import { vivifyMesh } from './vivify-geometry';
 import { VivifyParticleGpu, type VivifyParticleShape, VivifyParticleSlot } from './vivify-particles-gpu';
 import particlesUrl from './vivify-particles.wasm?url';
@@ -371,9 +372,15 @@ type ParticleRenderer = Pick<WebGLRenderer, 'getContext' | 'state'>;
 let compiled: Promise<WebAssembly.Module> | undefined;
 
 async function compile() {
-  const response = await fetch(particlesUrl);
-  if (!response.ok) throw new Error(`the Vivify particle module failed to load (${String(response.status)})`);
-  return WebAssembly.compile(await response.arrayBuffer());
+  const bytes = await fetch(particlesUrl)
+    .then((response) => {
+      if (!response.ok) throw new Error(String(response.status));
+      return response.arrayBuffer();
+    })
+    .catch((cause: unknown) => {
+      throw new VivifyDownloadError('the Vivify particle module failed to load', { cause });
+    });
+  return WebAssembly.compile(bytes);
 }
 
 /** The particle systems of one view. */

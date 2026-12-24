@@ -26,6 +26,7 @@ import { useSongTransport } from '../viewer/use-song-transport';
 import { useViewerRenderer } from '../viewer/use-viewer-renderer';
 import { useViewerSettingsSync } from '../viewer/use-viewer-settings-sync';
 import type { ActiveSelection, MapMeta } from '../viewer/viewer-types';
+import { vivifyReporter } from '../viewer/vivify-report';
 import type { BrSession } from './br-load';
 import {
   brPlayerKeys,
@@ -203,6 +204,7 @@ export function useBrViewer(session: BrSession) {
           usesChromaOrNoodle: row.infoDifficulty.usesChromaOrNoodle,
           mapColorScheme: row.colorScheme,
           cover: parsed.value.cover,
+          onVivifyReport: vivifyReporter(session.map.key || session.map.hash),
         },
         clock,
       });
@@ -251,6 +253,7 @@ export function useBrViewer(session: BrSession) {
         selection.data,
         colorOverride(currentSettings, selection.mapColorScheme, focusedReplay?.metadata),
         selection.cover,
+        selection.onVivifyReport,
       );
       view.setReplayPlayers(
         players.map((player, index) => ({ ...player, name: namesRef.current[index] ?? player.name })),

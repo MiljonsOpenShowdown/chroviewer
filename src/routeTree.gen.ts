@@ -14,6 +14,7 @@ import { Route as BrRouteImport } from './routes/br'
 import { Route as HealthRouteImport } from './routes/health'
 import { Route as OverlayRouteImport } from './routes/overlay'
 import { Route as ApiSourceRouteImport } from './routes/api/source'
+import { Route as ApiVivifyReportRouteImport } from './routes/api/vivify-report'
 import { Route as ApiPreviewMapRouteImport } from './routes/api/preview.map'
 import { Route as ApiPreviewPartyRouteImport } from './routes/api/preview.party'
 import { Route as ApiPreviewReplayRouteImport } from './routes/api/preview.replay'
@@ -43,6 +44,11 @@ const ApiSourceRoute = ApiSourceRouteImport.update({
   path: '/api/source',
   getParentRoute: () => rootRouteImport,
 } as any)
+const ApiVivifyReportRoute = ApiVivifyReportRouteImport.update({
+  id: '/api/vivify-report',
+  path: '/api/vivify-report',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const ApiPreviewMapRoute = ApiPreviewMapRouteImport.update({
   id: '/api/preview/map',
   path: '/api/preview/map',
@@ -65,6 +71,7 @@ export interface FileRoutesByFullPath {
   '/health': typeof HealthRoute
   '/overlay': typeof OverlayRoute
   '/api/source': typeof ApiSourceRoute
+  '/api/vivify-report': typeof ApiVivifyReportRoute
   '/api/preview/map': typeof ApiPreviewMapRoute
   '/api/preview/party': typeof ApiPreviewPartyRoute
   '/api/preview/replay': typeof ApiPreviewReplayRoute
@@ -75,6 +82,7 @@ export interface FileRoutesByTo {
   '/health': typeof HealthRoute
   '/overlay': typeof OverlayRoute
   '/api/source': typeof ApiSourceRoute
+  '/api/vivify-report': typeof ApiVivifyReportRoute
   '/api/preview/map': typeof ApiPreviewMapRoute
   '/api/preview/party': typeof ApiPreviewPartyRoute
   '/api/preview/replay': typeof ApiPreviewReplayRoute
@@ -86,6 +94,7 @@ export interface FileRoutesById {
   '/health': typeof HealthRoute
   '/overlay': typeof OverlayRoute
   '/api/source': typeof ApiSourceRoute
+  '/api/vivify-report': typeof ApiVivifyReportRoute
   '/api/preview/map': typeof ApiPreviewMapRoute
   '/api/preview/party': typeof ApiPreviewPartyRoute
   '/api/preview/replay': typeof ApiPreviewReplayRoute
@@ -98,6 +107,7 @@ export interface FileRouteTypes {
     | '/health'
     | '/overlay'
     | '/api/source'
+    | '/api/vivify-report'
     | '/api/preview/map'
     | '/api/preview/party'
     | '/api/preview/replay'
@@ -108,6 +118,7 @@ export interface FileRouteTypes {
     | '/health'
     | '/overlay'
     | '/api/source'
+    | '/api/vivify-report'
     | '/api/preview/map'
     | '/api/preview/party'
     | '/api/preview/replay'
@@ -118,6 +129,7 @@ export interface FileRouteTypes {
     | '/health'
     | '/overlay'
     | '/api/source'
+    | '/api/vivify-report'
     | '/api/preview/map'
     | '/api/preview/party'
     | '/api/preview/replay'
@@ -129,6 +141,7 @@ export interface RootRouteChildren {
   HealthRoute: typeof HealthRoute
   OverlayRoute: typeof OverlayRoute
   ApiSourceRoute: typeof ApiSourceRoute
+  ApiVivifyReportRoute: typeof ApiVivifyReportRoute
   ApiPreviewMapRoute: typeof ApiPreviewMapRoute
   ApiPreviewPartyRoute: typeof ApiPreviewPartyRoute
   ApiPreviewReplayRoute: typeof ApiPreviewReplayRoute
@@ -171,6 +184,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ApiSourceRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/api/vivify-report': {
+      id: '/api/vivify-report'
+      path: '/api/vivify-report'
+      fullPath: '/api/vivify-report'
+      preLoaderRoute: typeof ApiVivifyReportRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/api/preview/map': {
       id: '/api/preview/map'
       path: '/api/preview/map'
@@ -201,6 +221,7 @@ const rootRouteChildren: RootRouteChildren = {
   HealthRoute: HealthRoute,
   OverlayRoute: OverlayRoute,
   ApiSourceRoute: ApiSourceRoute,
+  ApiVivifyReportRoute: ApiVivifyReportRoute,
   ApiPreviewMapRoute: ApiPreviewMapRoute,
   ApiPreviewPartyRoute: ApiPreviewPartyRoute,
   ApiPreviewReplayRoute: ApiPreviewReplayRoute,

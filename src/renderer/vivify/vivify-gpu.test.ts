@@ -16,7 +16,7 @@ const slot = (name: string, binding: number) => ({
   kind: 'f',
 });
 
-test('names what a shader misses, and reads the fog texture of the view that draws', async () => {
+test('names what a shader misses, and reads the fog and the depth texture of the view that draws', async () => {
   vi.stubGlobal('requestAnimationFrame', (run: () => void) => setTimeout(run, 0));
   const member = { name: '_SongTime', offset: 0, kind: 'f', components: 4, count: 1, stride: 0 };
   const pack = {
@@ -25,7 +25,7 @@ test('names what a shader misses, and reads the fog texture of the view that dra
         vertex: '',
         fragment: '',
         blocks: [{ name: 'b', binding: 0, stage: 'vertex' }],
-        textures: ['_BloomPrePassTexture', '_LightMap1', '_Screen'].map((name, i) => ({
+        textures: ['_BloomPrePassTexture', '_LightMap1', '_Screen', '_CameraDepthTexture'].map((name, i) => ({
           name,
           texture: i,
           sampler: i,
@@ -37,7 +37,12 @@ test('names what a shader misses, and reads the fog texture of the view that dra
         shader: 'Map/Fog',
         reflection: {
           blocks: [{ name: 'b', binding: 0, size: 16, members: [member], vertex: true, fragment: false }],
-          textures: [slot('_BloomPrePassTexture', 0), slot('_LightMap1', 1), slot('_Screen', 2)],
+          textures: [
+            slot('_BloomPrePassTexture', 0),
+            slot('_LightMap1', 1),
+            slot('_Screen', 2),
+            slot('_CameraDepthTexture', 3),
+          ],
           inputs: [],
           samplers: [],
           d3d: true,
@@ -97,6 +102,11 @@ test('names what a shader misses, and reads the fog texture of the view that dra
   expect(uniform?.value).toBe(prepass.value);
   prepass.value = new Texture();
   expect(uniform?.value).toBe(prepass.value);
+
+  const [glass] = gpu.blits.get('glass.mat') ?? [];
+  gpu.depthTexture = new Texture();
+  expect(glass?.shader.readsDepth).toBe(true);
+  expect(glass?.shader.material.uniforms._CameraDepthTexture?.value).toBe(gpu.depthTexture);
 
   expect([...gpu.problems]).toEqual([
     'materials with a pass that is not converted: Glass (pass 1: no DXBC)',

@@ -303,15 +303,25 @@ export class VivifyTextures {
     return source !== undefined && textureDim(source) === dim ? source : undefined;
   }
 
+  /** A cubemap of the pack, for a reflection probe. */
+  cubemap(index: number) {
+    const source = this.pack.textures[index];
+    return source !== undefined && textureDim(source) === 'Cube' ? this.load(source, index) : null;
+  }
+
+  private load(source: VivifyTexture, index: number) {
+    let texture = this.bundled.get(index);
+    if (texture === undefined) {
+      texture = this.create(source, index);
+      this.bundled.set(index, texture);
+    }
+    return texture;
+  }
+
   private lookup(slot: TextureSlot, material: number, written?: number) {
     const source = this.bundledTexture(slot, material, written) ?? this.bundledTexture(slot, material);
     if (source !== undefined) {
-      const index = this.pack.textures.indexOf(source);
-      let texture = this.bundled.get(index);
-      if (texture === undefined) {
-        texture = this.create(source, index);
-        this.bundled.set(index, texture);
-      }
+      const texture = this.load(source, this.pack.textures.indexOf(source));
       if (texture !== null) return texture;
     }
     const shader = this.pack.shaders[this.pack.materials[material]?.shader ?? -1];

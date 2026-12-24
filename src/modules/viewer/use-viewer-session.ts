@@ -22,6 +22,7 @@ import { useViewerRenderer } from './use-viewer-renderer';
 import { useViewerSettingsSync } from './use-viewer-settings-sync';
 import type { useViewerSources } from './use-viewer-sources';
 import type { ActiveSelection, DifficultyRow, ViewerPanel } from './viewer-types';
+import { vivifyReporter } from './vivify-report';
 
 type SongTransport = ReturnType<typeof useSongTransport>;
 type ViewerSources = ReturnType<typeof useViewerSources>;
@@ -239,6 +240,7 @@ export function useViewerSession({
       usesChromaOrNoodle: row.infoDifficulty.usesChromaOrNoodle,
       mapColorScheme: row.colorScheme,
       cover: sources.coverRef.current,
+      onVivifyReport: vivifyReporter(row.mapId),
     };
 
     const currentReplayHeights = sources.replayRef.current?.heights ?? [];
@@ -248,6 +250,7 @@ export function useViewerSession({
       data,
       colorOverride(settings, row.colorScheme, sources.replayRef.current?.metadata),
       sources.coverRef.current,
+      activeSelectionRef.current.onVivifyReport,
     );
     viewer.view.setReplay(
       sources.replayRef.current,

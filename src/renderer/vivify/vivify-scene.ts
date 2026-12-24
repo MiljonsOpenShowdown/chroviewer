@@ -19,12 +19,14 @@ import { VivifyAssignments } from '../../core/vivify-assign';
 import { vivifyCullingAccepts, type VivifyCulling } from '../../core/vivify-camera';
 import { sampleVivifySetting, type VivifyMap, type VivifyProviders } from '../../core/vivify-data';
 import type { FogUniforms } from '../bloomfog/pipeline';
+import { DEPTH_TEXTURE_LAYER } from '../mirror/planar-mirror';
 import type { VivifyPack } from './pack';
 import { PrefabAnimation } from './prefab-animation';
-import { loadVivify } from './vivify-assets';
+import { loadVivify, VivifyDownloadError } from './vivify-assets';
 import { readsMissingScreen, unsupportedVivifyScreenTextures, vivifyBlitMaterials, VivifyBlits } from './vivify-blits';
 import { VivifyCameras } from './vivify-cameras';
 import { unsupportedVivifyComponents, VivifyLods } from './vivify-components';
+import { VivifyDepth } from './vivify-depth';
 import { acquireVivifyGpu, vivifyLoadSteps, type VivifyDraw, type VivifyGpu } from './vivify-gpu';
 import { vivifyGrabName, VivifyGrabs } from './vivify-grabs';
 import {
@@ -51,6 +53,7 @@ import {
   type VivifyCameraInstance,
   type VivifyPrefabCamera,
 } from './vivify-prefab-cameras';
+import { hasVivifyProbes, unsupportedVivifyProbes, VivifyProbes, type VivifyProbe } from './vivify-probes';
 import { vivifyAnimatorInputs, VivifyPropertyValues } from './vivify-property-values';
 import { vivifyRenderOrder } from './vivify-render-state';
 import type { VivifySkin } from './vivify-skin';
@@ -78,6 +81,8 @@ interface Part extends ShaderDraw {
   swap: PrefabAnimation['materialSlots'][number] | undefined;
   particle: VivifyParticleSlot | undefined;
   skin: VivifySkin | undefined;
+  /** The reflection probe of its materials in this view. */
+  probe?: VivifyProbe;
   lightBounds?: Box3;
   /** Of a ForwardAdd draw: one part for each light, this one first. */
   lights?: Part[];
@@ -128,10 +133,13 @@ export interface VivifyCameraView {
   texture?: VivifyRenderTexture;
   /** The height of the whole target; the camera can fill a part of it. */
   height: number;
+  /** It is a face of a reflection probe. */
+  probe?: boolean;
 }
 
 const FRAME_BLOCK_SIZE = 16;
 const MAX_TRAIL_ROWS = 4096;
+const MAX_HALF_FLOAT = 65504;
 /** The game's layer of the sabers. */
 const SABER_LAYER = 12;
 
@@ -143,6 +151,7 @@ const eye = new Vector3();
 const identity = new Matrix4();
 const cameraWorld = new Matrix4();
 const projection = new Matrix4();
+const probeBounds = new Box3();
 
 const reportedMaps = new WeakSet<VivifyMap>();
 const reportedAssets = new WeakSet<VivifyMap>();
@@ -217,12 +226,12 @@ function unsupported(map: VivifyMap, pack: VivifyPack, assets: readonly string[]
     ),
     ...unsupportedMovement(map, pack),
     ...count(
-      'materials that read the depth or a screen texture',
+      'materials that read the normals of the camera',
       pack.materials.filter(({ passes }, i) => materials.has(i) && passes.some(missingScreen)).length,
     ),
     ...unsupportedVivifyParticles(nodes, pack.clips),
     ...unsupportedVivifyLights(nodes, automaticPixelLights(map)),
-    ...count('reflection probes', nodes.filter(({ probe }) => probe != null).length),
+    ...unsupportedVivifyProbes(nodes),
     ...unsupportedVivifyCameras(nodes),
     ...unsupportedVivifyComponents(nodes),
     ...count('videos', nodes.filter(({ video }) => video != null).length),
@@ -262,10 +271,18 @@ export class VivifyScene {
   private textures: SwitchedTexture[] = [];
   /** The cameras of the prefabs; null without one. */
   prefabCameras: VivifyPrefabCameras | null = null;
+  /** The reflection probes of the prefabs; null without one. */
+  probes: VivifyProbes | null = null;
   /** The parts that can show a RenderTexture. */
   private pictureParts: { instance: Instance; part: Part }[] = [];
+  /** Of the main camera and of the prefab cameras, made when something first reads it. */
+  private readonly depths = new Map<'main' | 'prefab', VivifyDepth>();
+  /** Whether something in this frame reads the camera's depth. */
+  private depthRead = false;
   private ready = false;
   private disposed = false;
+  /** What is not drawn, for the report. */
+  private readonly messages = new Set<string>();
 
   private buffer: WebGLBuffer | null = null;
   private memory = vivifyBlockMemory(new ArrayBuffer(1 << 16));
@@ -280,6 +297,7 @@ export class VivifyScene {
     private readonly map: VivifyMap,
     private readonly providers?: PointSampleContext,
     private readonly fog?: FogUniforms,
+    private onReport?: (messages: string[]) => void,
   ) {
     this.settingProviders = providers && { context: providers, songBpm: map.songBpm };
     this.cameras = map.cameras.length > 0 || map.cameraWrites.has('_Main') ? new VivifyCameras(map) : null;
@@ -291,14 +309,28 @@ export class VivifyScene {
     ].sort();
     this.assets = [...new Set([...map.prefabs.map(({ asset }) => asset), ...this.assignedAssets])].sort();
     this.hasCopies = map.blits.some(({ asset }) => asset === null);
+    const missing = [...map.unsupportedEvents, ...unsupportedVivifyScreenTextures(map)];
+    // one report message for each setting, so that the list groups maps by it
+    this.note([...missing, ...map.unsupportedSettings.map((setting) => `rendering setting ${setting}`)]);
+    if (map.unsupportedSettings.length > 0) missing.push(`rendering settings (${map.unsupportedSettings.join(', ')})`);
     if (!reportedMaps.has(map)) {
       reportedMaps.add(map);
-      const missing = [...map.unsupportedEvents, ...unsupportedVivifyScreenTextures(map)];
-      if (map.unsupportedSettings.length > 0)
-        missing.push(`rendering settings (${map.unsupportedSettings.join(', ')})`);
       reportUnsupported(missing);
     }
     void this.load();
+  }
+
+  private note(messages: Iterable<string>) {
+    for (const message of messages) this.messages.add(message);
+  }
+
+  private noteFailure(what: string, error: unknown) {
+    this.messages.add(`${what}: ${error instanceof Error ? error.message : String(error)}`);
+  }
+
+  private sendReport() {
+    this.onReport?.([...this.messages]);
+    this.onReport = undefined;
   }
 
   private async load() {
@@ -306,11 +338,21 @@ export class VivifyScene {
       this.assets.length === 0 &&
       this.trailMaterials.length === 0 &&
       this.map.blits.every(({ asset }) => asset === null)
-    )
+    ) {
+      this.sendReport();
       return;
-    const loaded = await loadVivify(this.map);
+    }
+    // not called for a download that failed: then nothing is reported
+    const loaded = await loadVivify(this.map, (error) => {
+      if (this.disposed) return;
+      this.noteFailure('Vivify is off', error);
+      this.sendReport();
+    });
     if (this.disposed) loaded?.release();
-    else this.loaded = loaded;
+    else {
+      this.loaded = loaded;
+      if (loaded?.partial) this.onReport = undefined;
+    }
   }
 
   private async prepare(renderer: WebGLRenderer, pack: VivifyPack) {
@@ -342,7 +384,16 @@ export class VivifyScene {
     const gpu = { renderer, resources, release };
     this.gpu = gpu;
     const works = await resources.ready;
-    if (this.gpu !== gpu || !works) return;
+    if (this.gpu !== gpu) return;
+    if (!works) {
+      // without a failure the context was lost
+      if (resources.failure !== undefined) {
+        this.note(resources.problems);
+        this.noteFailure('Vivify is off', resources.failure);
+        this.sendReport();
+      }
+      return;
+    }
     const available = new Set(
       [...this.assignedAssets].filter((asset) =>
         resources.draws.get(asset)?.some(({ particle }) => particle === undefined),
@@ -351,19 +402,22 @@ export class VivifyScene {
     const availableTrails = this.trailMaterials.filter((asset) => (resources.trailDraws.get(asset)?.length ?? 0) > 0);
     const supported = new Set([...available, ...availableTrails]);
     if (supported.size > 0) this.assignments = new VivifyAssignments(this.map.assigns, (asset) => supported.has(asset));
+    const missing = unsupported(this.map, pack, this.assets);
+    for (const asset of this.assignedAssets) {
+      if (!available.has(asset)) missing.push(`assigned prefab ${asset} has no drawable meshes`);
+      if (hasVivifyParticles(pack, [asset])) missing.push(`particles on assigned prefab ${asset}`);
+      if (hasVivifyProbes(pack.prefabs[asset])) missing.push(`reflection probes on assigned prefab ${asset}`);
+    }
+    for (const asset of this.trailMaterials)
+      if (!supported.has(asset)) missing.push(`assigned saber trail ${asset} has no drawable material`);
+    if (this.map.assigns.some(({ trail }) => (trail?.granularity ?? 0) > MAX_TRAIL_ROWS))
+      missing.push(`saber trails with more than ${String(MAX_TRAIL_ROWS)} rows`);
+    this.note(missing);
     if (!reportedAssets.has(this.map)) {
       reportedAssets.add(this.map);
-      const missing = unsupported(this.map, pack, this.assets);
-      for (const asset of this.assignedAssets) {
-        if (!available.has(asset)) missing.push(`assigned prefab ${asset} has no drawable meshes`);
-        if (hasVivifyParticles(pack, [asset])) missing.push(`particles on assigned prefab ${asset}`);
-      }
-      for (const asset of this.trailMaterials)
-        if (!supported.has(asset)) missing.push(`assigned saber trail ${asset} has no drawable material`);
-      if (this.map.assigns.some(({ trail }) => (trail?.granularity ?? 0) > MAX_TRAIL_ROWS))
-        missing.push(`saber trails with more than ${String(MAX_TRAIL_ROWS)} rows`);
       reportUnsupported(missing);
     }
+    this.note(resources.problems);
     if (!reportedGpu.has(resources)) {
       reportedGpu.add(resources);
       reportUnsupported([...resources.problems]);
@@ -377,6 +431,8 @@ export class VivifyScene {
     ) {
       particles = await VivifyParticles.load(pack, renderer).catch((error: unknown) => {
         console.warn('Vivify particle systems are off for this map:', error);
+        if (error instanceof VivifyDownloadError) this.onReport = undefined;
+        else this.noteFailure('Vivify particle systems are off', error);
         return null;
       });
       if (this.gpu !== gpu) return;
@@ -387,13 +443,16 @@ export class VivifyScene {
     // from here on, so that a stop of the loading releases their skins
     this.instances = instances;
     const cameraInstances: VivifyCameraInstance[] = [];
+    const probeInstances: VivifyCameraInstance[] = [];
     for (const [index, event] of this.map.prefabs.entries()) {
       const draws = resources.draws.get(event.asset) ?? [];
       const inputs = vivifyAnimatorInputs(this.map.animatorEvents, event, pack, this.settingProviders);
       const placeRoot = vivifyPrefabTrackPlacement(this.map, event, this.providers);
       const handle = particles?.add(event, inputs, placeRoot) ?? -1;
       const lit = pack.prefabs[event.asset]?.some(({ lights }) => (lights?.length ?? 0) > 0) === true;
-      if (draws.length > 0 || handle >= 0 || lit || hasVivifyCameras(pack.prefabs[event.asset])) {
+      const hasCameras = hasVivifyCameras(pack.prefabs[event.asset]);
+      const hasProbes = hasVivifyProbes(pack.prefabs[event.asset]);
+      if (draws.length > 0 || handle >= 0 || lit || hasCameras || hasProbes) {
         const animation = new PrefabAnimation(pack, event, inputs, placeRoot);
         const instance = this.createInstance(
           animation,
@@ -404,13 +463,14 @@ export class VivifyScene {
           `${String(index)}/${event.asset}`,
         );
         instance.tracks = event.tracks;
-        if (hasVivifyCameras(animation.nodes))
-          cameraInstances.push({
-            animation,
-            worlds: instance.worlds,
-            span: [event.time, event.destroyed ?? Infinity],
-            sample: (time) => this.sample(instance, time),
-          });
+        const sampled: VivifyCameraInstance = {
+          animation,
+          worlds: instance.worlds,
+          span: [event.time, event.destroyed ?? Infinity],
+          sample: (time) => this.sample(instance, time),
+        };
+        if (hasCameras) cameraInstances.push(sampled);
+        if (hasProbes) probeInstances.push(sampled);
         instances.push(instance);
       }
       await step();
@@ -435,6 +495,13 @@ export class VivifyScene {
       );
       this.prefabCameras = new VivifyPrefabCameras(pack, cameraInstances, (time, mask) =>
         this.picturesSeen(time, mask),
+      );
+    }
+    if (probeInstances.length > 0) {
+      this.probes = new VivifyProbes(
+        probeInstances,
+        (texture) => resources.cubemap(texture),
+        (time) => (sampleVivifySetting(this.map.realtimeReflectionProbes, time, this.settingProviders)?.[0] ?? 0) > 0,
       );
     }
     this.root.clear();
@@ -535,8 +602,10 @@ export class VivifyScene {
   private setupPart(part: Part, plans: VivifyBlockPlan[]) {
     const { mesh, draw } = part;
     mesh.frustumCulled = false;
+    if (draw.caster) mesh.layers.set(DEPTH_TEXTURE_LAYER);
     mesh.onBeforeRender = (renderer) => {
       this.bindGrabs(renderer, draw);
+      bindProbe(part);
       this.beginDraw(renderer, part, plans);
     };
     if (draw.shader.cullFront || draw.shader.colorMask !== null)
@@ -605,6 +674,26 @@ export class VivifyScene {
     }
     if (mask === undefined) this.blits?.texturesAt(time).forEach(add);
     return seen;
+  }
+
+  /**
+   * The faces of reflection probes to draw before a camera draws `time`: of those that a visible material reads. The
+   * gameplay objects are those of the last beginObjects.
+   */
+  planProbes(time: number) {
+    const { probes } = this;
+    if (probes === null || !probes.update(time)) return [];
+    const seen = new Set<VivifyProbe>();
+    const add = (instance: Instance) => {
+      for (const part of instance.parts) {
+        if (part.draw.shader.specCubes.length === 0 || !this.isPartOn(instance, part, time)) continue;
+        const probe = probes.pick(partBounds(instance, part));
+        if (probe !== undefined) seen.add(probe);
+      }
+    };
+    for (const instance of this.instances) if (this.sample(instance, time)) add(instance);
+    for (const object of this.activeObjects) if (sampleObject(object, time)) add(object.instance);
+    return probes.plan(seen);
   }
 
   /** Clears last frame's assignments and returns the sink for this frame's gameplay objects. */
@@ -740,6 +829,8 @@ export class VivifyScene {
     if (this.gpu === null && this.loaded !== null) {
       this.prepare(renderer, this.loaded.pack).catch((error: unknown) => {
         console.warn('Vivify is off for this map:', error);
+        this.noteFailure('Vivify is off', error);
+        this.sendReport();
       });
     }
     const gpu = this.gpu;
@@ -762,10 +853,9 @@ export class VivifyScene {
     let index = 0;
     for (const instance of this.instances)
       instance.root.visible = vivifyCullingAccepts(culling, instance.tracks) && this.sample(instance, time);
-    for (const { instance, start } of this.activeObjects) {
-      instance.root.visible = instance.animation.sample(Math.max(0, time - start));
-      if (instance.root.visible) placeInstance(instance);
-    }
+    for (const object of this.activeObjects) object.instance.root.visible = sampleObject(object, time);
+    if (view?.probe !== true) this.probes?.update(time);
+    resources.outputLimit.value = view?.probe === true ? MAX_HALF_FLOAT : 1;
     this.properties?.update(time);
     if (this.cameras !== null) this.blits?.setExternalTextures(this.cameras.textures);
     const passes =
@@ -779,6 +869,9 @@ export class VivifyScene {
       texture.uniform.value = screen ?? texture.written.get(asset ?? '') ?? texture.own;
     }
     this.updateParticles(camera, time);
+    // here, so that the warnings of the first particle update are in it
+    this.sendReport();
+    this.depthRead = resources.readsDepth && view?.probe !== true && this.readsDepth(time, view, passes);
     // the light values need every instance's matrices, the blocks need the light values
     setVivifyAmbient(resources.values, this.map.ambient, time, this.settingProviders);
     setVivifyFog(resources.values, this.map.fog, time, this.settingProviders);
@@ -807,6 +900,7 @@ export class VivifyScene {
           const { mesh, draw } = part;
           hidePart(part);
           mesh.visible =
+            (!draw.caster || this.depthRead) &&
             isSeen(view?.mask, SABER_LAYER) &&
             !readsOwnTarget(part, view) &&
             draw.keywords.every(
@@ -841,6 +935,31 @@ export class VivifyScene {
     gl.bindBuffer(gl.UNIFORM_BUFFER, this.buffer);
     gl.bufferData(gl.UNIFORM_BUFFER, this.memory.bytes, gl.DYNAMIC_DRAW, 0, this.used);
     scene.add(this.root);
+    if (!this.depthRead) return;
+    const key = view === undefined ? 'main' : 'prefab';
+    const depth = this.depths.get(key) ?? new VivifyDepth();
+    this.depths.set(key, depth);
+    resources.depthTexture = depth.render(renderer, scene, camera, width, height, this.root);
+  }
+
+  /** Whether a part that this view shows, or one of its Blits, reads the camera's depth. */
+  private readsDepth(time: number, view: VivifyCameraView | undefined, passes: ShaderDraw[] = []) {
+    const reads = ({ draw }: Pick<ShaderDraw, 'draw'>) => draw.shader.readsDepth;
+    const shows = (instance: Instance) =>
+      instance.root.visible &&
+      instance.parts.some(
+        (part) =>
+          reads(part) &&
+          part.particle?.count !== 0 &&
+          isSeen(view?.mask, instance.animation.nodes[part.draw.node]?.layer ?? 0) &&
+          this.isPartOn(instance, part, time),
+      );
+    return (
+      passes.some(reads) ||
+      this.instances.some(shows) ||
+      this.activeObjects.some(({ instance }) => shows(instance)) ||
+      this.activeTrails.some(({ parts }) => parts.some(reads))
+    );
   }
 
   /** The Blits of the last `attach`, to run around the main effect; null while nothing is loaded. */
@@ -879,8 +998,10 @@ export class VivifyScene {
       }));
     cameraWorld.makeScale(1, 1, -1).multiply(camera.matrixWorld);
     const focalX = camera.projectionMatrix.elements[0] ?? 1;
-    for (const warning of this.particles.update(time, poses, cameraWorld.elements, focalX))
+    for (const warning of this.particles.update(time, poses, cameraWorld.elements, focalX)) {
       console.info(`Vivify: not drawn yet: ${warning}`);
+      this.messages.add(warning);
+    }
   }
 
   /** Draws a ForwardAdd part once for each light of the last `lighting.apply`. */
@@ -900,6 +1021,7 @@ export class VivifyScene {
       copy.mesh.geometry = mesh.geometry;
       copy.mesh.matrixWorld.copy(mesh.matrixWorld);
       copy.mesh.renderOrder = mesh.renderOrder;
+      copy.probe = part.probe;
       this.writeBlocks(copy, plans);
     }
     this.lighting.setBase(values, layer);
@@ -929,6 +1051,7 @@ export class VivifyScene {
       hidePart(part);
       const layer = animation.nodes[node]?.layer ?? 0;
       mesh.visible =
+        (!draw.caster || this.depthRead) &&
         isSeen(view?.mask, layer) &&
         lods.hidden[node] === 0 &&
         !readsOwnTarget(part, view) &&
@@ -979,9 +1102,24 @@ export class VivifyScene {
         firstIndex + i,
         animation.nodes[node]?.sorting,
       );
+      if (draw.shader.specCubes.length > 0) this.setProbe(instance, part, values, view);
       if (draw.pixelLight) this.drawPixelLights(part, resources, layer);
       else this.writeBlocks(part, plans);
     }
+  }
+
+  /** What a probe itself sees has the default reflection: its probe could hold another moment. */
+  private setProbe(instance: Instance, part: Part, values: VivifyGpu['values'], view: VivifyCameraView | undefined) {
+    const probe = view?.probe === true ? undefined : this.probes?.pick(partBounds(instance, part));
+    part.probe = probe !== undefined && this.probes?.isDrawn(probe) === true ? probe : undefined;
+    values.setProbe(
+      part.probe && {
+        intensity: part.probe.settings.intensity,
+        projects: part.probe.settings.box_projection,
+        box: part.probe.box,
+        position: part.probe.position,
+      },
+    );
   }
 
   private writeBlocks({ draw, offsets, animated }: ShaderDraw, plans: VivifyBlockPlan[], frame = 0) {
@@ -1059,6 +1197,8 @@ export class VivifyScene {
     for (const { skins } of this.instances) for (const skin of skins) skinning?.release(skin);
     this.instances = [];
     this.prefabCameras = null;
+    this.probes?.dispose();
+    this.probes = null;
     this.pictureParts = [];
     for (const { entries } of this.objectPools.values())
       for (const { instance } of entries) for (const skin of instance.skins) skinning?.release(skin);
@@ -1071,6 +1211,8 @@ export class VivifyScene {
     this.textures = [];
     this.blits?.dispose();
     this.blits = null;
+    for (const depth of this.depths.values()) depth.dispose();
+    this.depths.clear();
     this.particles?.dispose();
     this.particles = null;
     if (this.gpu === null) return;
@@ -1089,10 +1231,42 @@ export class VivifyScene {
   }
 }
 
-/** Whether the part shows the RenderTexture that the camera draws into. Call after the textures of the frame are set. */
+/**
+ * Whether the part shows the RenderTexture that the camera draws into, or in a probe what is drawn after the probes: a
+ * RenderTexture and the camera's depth. Call after the textures of the frame are set.
+ */
 function readsOwnTarget({ draw }: Part, view: VivifyCameraView | undefined) {
+  if (view?.probe === true)
+    return (
+      draw.shader.readsDepth ||
+      draw.shader.textures.some(({ uniform }) => vivifyRenderTexture(uniform.value) !== undefined)
+    );
   const own = view?.texture?.target.texture;
   return own !== undefined && draw.shader.textures.some(({ uniform }) => uniform.value === own);
+}
+
+/** The place of a part in Unity's space: its box, or for particles its node. */
+function partBounds({ worlds }: Instance, { draw, particle, skin, lightBounds }: Part) {
+  const world = worlds[skin?.root ?? draw.node] ?? identity;
+  if (particle === undefined && lightBounds !== undefined) return probeBounds.copy(lightBounds).applyMatrix4(world);
+  position.setFromMatrixPosition(world);
+  return probeBounds.set(position, position);
+}
+
+function bindProbe({ draw: { shader }, probe }: Part) {
+  for (const { uniform, own } of shader.specCubes) {
+    const texture = probe?.texture ?? own;
+    if (uniform.value === texture) continue;
+    uniform.value = texture;
+    shader.material.uniformsNeedUpdate = true;
+  }
+}
+
+/** The state of a gameplay object at a time; false where it does not show. */
+function sampleObject({ instance, start }: AssignedInstance, time: number) {
+  const shown = instance.animation.sample(Math.max(0, time - start));
+  if (shown) placeInstance(instance);
+  return shown;
 }
 
 /** The world matrices of the active nodes, in Unity's space. */

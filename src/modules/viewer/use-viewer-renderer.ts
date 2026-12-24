@@ -159,6 +159,7 @@ export function useViewerRenderer({
         active.data,
         colorOverride(settingsRef.current, active.mapColorScheme, replayRef.current?.metadata),
         active.cover,
+        active.onVivifyReport,
       );
       view.setReplay(replayRef.current, hitScoreVisualizerForSettings(settingsRef.current, replayRef.current));
       view.setBeatSource(

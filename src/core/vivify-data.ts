@@ -123,6 +123,8 @@ export interface VivifyMap {
   ambient: VivifyAmbientSettings;
   fog: VivifyFogSettings;
   pixelLightCount: VivifySetting[];
+  /** Realtime reflection probes are on above 0. */
+  realtimeReflectionProbes: VivifySetting[];
   /** Rendering settings that are not applied. */
   unsupportedSettings: string[];
   /** Events that are not applied. */
@@ -264,6 +266,8 @@ function parseVivifyEvents(
   const textures = new Set<string>();
   const keywords = new Map<string, [string, string]>();
   const pixelLightCount: VivifySetting[] = [];
+  const realtimeReflectionProbes: VivifySetting[] = [];
+  const qualitySettings: Partial<Record<string, VivifySetting[]>> = { pixelLightCount, realtimeReflectionProbes };
   const ambient: VivifyAmbientSettings = {};
   const fog: VivifyFogSettings = {};
   const unsupportedSettings = new Set<string>();
@@ -302,14 +306,14 @@ function parseVivifyEvents(
       for (const [key, value] of Object.entries(object(settings))) {
         const name = category === 'renderSettings' ? ambientSettings[key] : undefined;
         const fogName = category === 'renderSettings' ? fogSettings[key] : undefined;
-        const pixelLights = category === 'qualitySettings' && key === 'pixelLightCount';
+        const quality = category === 'qualitySettings' ? qualitySettings[key] : undefined;
         const points = vector4Points(
           (typeof value === 'number' ? [value] : value) as BeatmapCustomDataValue,
           definitions,
         );
         // the game has it off
         if (category === 'renderSettings' && key === 'fog' && (value === 0 || value === false)) continue;
-        if ((name === undefined && fogName === undefined && !pixelLights) || points.length === 0) {
+        if ((name === undefined && fogName === undefined && quality === undefined) || points.length === 0) {
           unsupportedSettings.add(`${category}.${key}`);
           continue;
         }
@@ -317,7 +321,7 @@ function parseVivifyEvents(
         if (name === 'mode' && points.some(({ value: [mode], expression }) => !expression && mode !== 1 && mode !== 3))
           unsupportedSettings.add('ambient light from a skybox or probe');
         const setting = { time, duration, easing: text(data.easing), points };
-        if (pixelLights) pixelLightCount.push(setting);
+        if (quality !== undefined) quality.push(setting);
         else if (name !== undefined) (ambient[name] ??= []).push(setting);
         else if (fogName !== undefined) (fog[fogName] ??= []).push(setting);
       }
@@ -519,6 +523,7 @@ function parseVivifyEvents(
     textures: [...textures].sort(),
     keywords: [...keywords].sort(([left], [right]) => (left < right ? -1 : 1)).map(([, pair]) => pair),
     pixelLightCount,
+    realtimeReflectionProbes,
     ambient,
     fog,
     unsupportedSettings: [...unsupportedSettings].sort(),
@@ -562,6 +567,7 @@ export function createVivifyMap(
     ambient: events.ambient,
     fog: events.fog,
     pixelLightCount: events.pixelLightCount,
+    realtimeReflectionProbes: events.realtimeReflectionProbes,
     unsupportedSettings: events.unsupportedSettings,
     unsupportedEvents: events.unsupportedEvents,
     namedTextures: events.namedTextures,

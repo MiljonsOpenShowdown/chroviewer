@@ -21,6 +21,8 @@ export interface DifficultyRow {
   colorScheme?: InfoColorScheme;
   replayMatch?: boolean;
   legacyNoodleV2Semantics?: boolean;
+  /** BeatSaver key or hash; only for a map from BeatSaver. */
+  mapId?: string;
 }
 
 export interface MapIdentity {
@@ -41,6 +43,7 @@ export interface ActiveSelection {
   usesChromaOrNoodle: boolean;
   mapColorScheme?: InfoColorScheme;
   cover: MapCover | null;
+  onVivifyReport?: (messages: string[]) => void;
 }
 
 export type ViewerPanel = 'about' | 'share' | 'speed' | 'lights' | 'camera' | 'volume' | null;

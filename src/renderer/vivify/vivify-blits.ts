@@ -63,10 +63,10 @@ export function vivifyBlitMaterials(map: VivifyMap): VivifyBlitMaterial[] {
   });
 }
 
-/** Whether a pass needs one of the depth images still unavailable to Vivify materials. */
+/** Whether a pass needs the depth and the normals of the camera, which are not drawn. */
 export function readsMissingScreen(pack: VivifyPack) {
   return ({ program }: { program: number }) =>
-    pack.programs[program]?.reflection.textures.some(({ name }) => /^_(Last)?CameraDepth/.test(name)) === true;
+    pack.programs[program]?.reflection.textures.some(({ name }) => name === '_CameraDepthNormalsTexture') === true;
 }
 
 /** One pass of a Blit material. */

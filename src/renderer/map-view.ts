@@ -397,6 +397,7 @@ export class MapView implements RenderView {
       this.environmentMeshes.push({ mesh, layer: typeof layer === 'number' ? layer : UNITY_LAYERS.environment });
     });
     this.vivify?.prefabCameras?.forget();
+    this.vivify?.probes?.forget();
     this.scene.add(environment.root);
     this.environmentLights.setEnvironment(environment);
     this.replayView.setHudLayout(hudLayoutFor(id));
@@ -876,7 +877,13 @@ export class MapView implements RenderView {
     this.mapObjects.setPreviewHitLine(enabled);
   }
 
-  setMap(data: MapRenderData, override?: InfoColorScheme, cover: MapCover | null = null) {
+  /** `onVivifyReport` gets what the Vivify part of the map asks for that is not drawn. */
+  setMap(
+    data: MapRenderData,
+    override?: InfoColorScheme,
+    cover: MapCover | null = null,
+    onVivifyReport?: (messages: string[]) => void,
+  ) {
     this.replayView.setPreviewCameraDistanceOverride(null);
     this.clearMap();
     this.data = data;
@@ -901,14 +908,14 @@ export class MapView implements RenderView {
     this.mirror.updateMaterials(this.scene);
     this.cover = cover;
     this.updateVideoScreen();
-    if (data.vivify !== undefined) void this.loadVivify(data, data.vivify);
+    if (data.vivify !== undefined) void this.loadVivify(data, data.vivify, onVivifyReport);
   }
 
-  private async loadVivify(data: MapRenderData, map: VivifyMap) {
+  private async loadVivify(data: MapRenderData, map: VivifyMap, onReport?: (messages: string[]) => void) {
     const module = await Result.tryPromise(() => import('./vivify/vivify-scene'));
     if (module.isErr()) console.warn('Vivify is off for this map:', module.error);
     else if (this.data === data && this.vivify === null)
-      this.vivify = new module.value.VivifyScene(map, this.vivifyProviders, this.pipeline.fogUniforms);
+      this.vivify = new module.value.VivifyScene(map, this.vivifyProviders, this.pipeline.fogUniforms, onReport);
   }
 
   private updateVideoScreen() {
@@ -1072,7 +1079,7 @@ export class MapView implements RenderView {
     if (this.readGradientTint !== null) this.pipeline.setGradientTint(this.readGradientTint());
   }
 
-  /** Draws the RenderTextures that show in this frame. The scene is at `now` before and after it. */
+  /** Draws the reflection probes and RenderTextures that show in this frame. The scene is at `now` before and after it. */
   private renderPrefabPictures(
     renderer: WebGLRenderer,
     vivify: VivifyScene,
@@ -1081,17 +1088,30 @@ export class MapView implements RenderView {
     songBpm: number,
     mainCulling: VivifyCulling | null | undefined,
   ) {
+    const { probes } = vivify;
+    const probePlan = vivify.planProbes(time);
     const cameras = vivify.prefabCameras;
     const plan = cameras?.plan(time) ?? [];
     let at = time;
     let culling = mainCulling ?? null;
+    const prepare = (next: number) => {
+      if (next === at && culling === null) return;
+      at = next;
+      culling = null;
+      this.prepareScene(at === time ? now : secondsToSongBpmTime(at, songBpm), false, null, at !== time);
+    };
+    for (const { probe, time: next } of probePlan) {
+      const face = probe.target?.face;
+      if (probes === null || face === undefined) continue;
+      prepare(next);
+      probes.cameras(probe, at).forEach((camera, index) => {
+        this.renderPrefabCameras(renderer, vivify, at, [camera], face.target, at !== time, face);
+        probes.store(renderer, probe, index, at);
+      });
+    }
     for (const picture of plan) {
       const { texture } = picture;
-      if (picture.cameras.length > 0 && (picture.time !== at || culling !== null)) {
-        at = picture.time;
-        culling = null;
-        this.prepareScene(at === time ? now : secondsToSongBpmTime(at, songBpm), false, null, at !== time);
-      }
+      if (picture.cameras.length > 0) prepare(picture.time);
       this.renderPrefabCameras(renderer, vivify, at, picture.cameras, texture.target, at !== time, texture);
       cameras?.drawn(picture);
     }
@@ -1125,7 +1145,7 @@ export class MapView implements RenderView {
             const hidden = this.hideFromPrefabCamera(mask, past);
             try {
               vivify.placePrefabCamera(camera, entry, time, viewWidth / viewHeight, this.camera.fov);
-              const view = { mask, texture, height };
+              const view = { mask, texture, height, probe: entry.probe };
               vivify.attach(this.scene, renderer, camera, time, viewWidth, viewHeight, false, null, view);
               vivify.grabs?.beginPass();
               renderer.render(this.scene, camera);

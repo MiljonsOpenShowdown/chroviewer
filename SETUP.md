@@ -104,3 +104,5 @@ You can also build the production container:
 docker build -t chroviewer .
 docker run --rm -p 4000:4000 chroviewer
 ```
+
+The server keeps a list of what the viewer does not draw of Vivify maps, at `/api/vivify-report`. Viewers report only maps from BeatSaver: the map ID and the messages, nothing about the viewer. The list is a JSON file in `VIVIFY_REPORT_DIR`; without this variable nothing is saved. The image sets it to `/data/vivify-reports`, and `docker-compose.yml` keeps that folder in a volume.
