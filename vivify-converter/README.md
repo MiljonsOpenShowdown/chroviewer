@@ -6,7 +6,7 @@ A separate WASM module uses `bsr-particles` to sample particle systems at song t
 
 ## License and source
 
-This folder and the built files `vivify-converter.wasm` and `vivify-particles.wasm` in `src/renderer/vivify/` are GPL-3.0-or-later (see [LICENSE](LICENSE)). Both modules contain code of [BeatLeader-Replayer](https://github.com/BeatLeader/BeatLeader-Replayer) (GPL-3.0-or-later) at commit `ffdc702e693fd78444d2d598a172d0e0350ec6d7`. Their source is this folder plus that commit.
+This folder and the built files `vivify-converter.wasm` and `vivify-particles.wasm` in `src/renderer/vivify/` are GPL-3.0-or-later (see [LICENSE](LICENSE)). Both modules contain code of [BeatLeader-Replayer](https://github.com/BeatLeader/BeatLeader-Replayer) (GPL-3.0-or-later) at commit `ffdc702e693fd78444d2d598a172d0e0350ec6d7`. Their source is this folder plus that commit, with the one change `build.mjs` makes (see Build).
 
 ## Build
 
@@ -15,6 +15,8 @@ node vivify-converter/build.mjs
 ```
 
 This needs rustup and node. `rust-toolchain.toml` picks the Rust version. The script writes both WASM files into `src/renderer/vivify/`.
+
+`bsr-vivify` refuses varyings past location 15, a limit of WebGPU. The script copies the dependencies to `target/vendor` (`cargo vendor`) and raises this limit in the copy to the 32 registers of D3D. WebGL2 links varyings by name; a program with more than the device has does not link, and the viewer reports it.
 
 The release build uses `opt-level = 3`. With `"s"` the file is about 25% smaller after gzip, but a large map converts about 60% slower.
 
@@ -30,6 +32,8 @@ A plain C ABI without imports. A panic is a trap: use a new instance after one.
 - `output_ptr()`, `output_len()`: the result for status 0, a UTF-8 error text for status 1
 
 The result, little endian: u32 JSON length, the JSON, zeros to a multiple of 16, the unchanged `BSRVIVPK` pack.
+
+SpriteRenderer and TextMesh are not in the pack: `src/renderers.rs` adds them as meshes to `components.drawn` of the JSON, only for maps that have them. A font that Unity rasterizes itself is drawn from its file in the bundle. Unity's built-in font, and characters that a font lacks, use Geist (`public/fonts/geist-regular.ttf`, SIL Open Font License 1.1), which is compiled in.
 
 The JSON is `{ "programs": [...] }` with the index of the pack programs. A program is either `{ "error": "..." }` or:
 

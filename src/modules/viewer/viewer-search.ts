@@ -169,6 +169,7 @@ export const viewerSearchSchema = z.pipe(
     noteDebris: z.catch(z.optional(z.boolean()), undefined),
     worldSmoke: z.catch(z.optional(z.boolean()), undefined),
     worldParticles: z.catch(z.optional(z.boolean()), undefined),
+    cinema: z.catch(z.optional(z.boolean()), undefined),
     outputWidth: z.catch(z.optional(outputWidthSchema), undefined),
     outputHeight: z.catch(z.optional(outputHeightSchema), undefined),
     camera: z.catch(z.optional(z.enum(['static', 'follow', 'first-person'])), undefined),
@@ -273,6 +274,7 @@ export function hasExternallyConfiguredSettings(search: ViewerSearch) {
     search.noteDebris !== undefined ||
     search.worldSmoke !== undefined ||
     search.worldParticles !== undefined ||
+    search.cinema !== undefined ||
     search.outputWidth !== undefined ||
     search.outputHeight !== undefined ||
     search.masterVolume !== undefined ||

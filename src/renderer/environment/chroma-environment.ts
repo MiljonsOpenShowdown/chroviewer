@@ -42,7 +42,7 @@ export interface ChromaEnvironmentVariant {
 const laneSize = 0.6;
 const identityRotation: [number, number, number, number] = [0, 0, 0, 1];
 const identityScale: [number, number, number] = [1, 1, 1];
-const trackWrapperPrefix = '__chroma_track_';
+export const trackWrapperPrefix = '__chroma_track_';
 const lightShaders = new Set(['OpaqueLight', 'TransparentLight', 'BillieWater']);
 
 interface LookupEntry {
@@ -182,19 +182,19 @@ export function buildChromaEnvironmentVariant(
   return { data, tracks, materialTracks, fogTracks, tubeTracks, source };
 }
 
-function mapPosition(value: ChromaVector, version: number): [number, number, number] {
+export function mapPosition(value: ChromaVector, version: number): [number, number, number] {
   const scale = version === 2 ? laneSize : 1;
   return [value[0] * scale, value[1] * scale, -value[2] * scale];
 }
 
-function mapRotation(value: ChromaVector): [number, number, number, number] {
+export function mapRotation(value: ChromaVector): [number, number, number, number] {
   const rotation = new Quaternion().setFromEuler(
     new Euler((-value[0] * Math.PI) / 180, (-value[1] * Math.PI) / 180, (value[2] * Math.PI) / 180, 'YXZ'),
   );
   return [rotation.x, rotation.y, rotation.z, rotation.w];
 }
 
-function objectWorldMatrix(data: EnvironmentData, index: number): Matrix4 {
+export function objectWorldMatrix(data: EnvironmentData, index: number): Matrix4 {
   const object = data.objects[index];
   if (object === undefined) return new Matrix4();
   const matrix = new Matrix4().compose(
@@ -205,7 +205,7 @@ function objectWorldMatrix(data: EnvironmentData, index: number): Matrix4 {
   return object.parent < 0 ? matrix : objectWorldMatrix(data, object.parent).multiply(matrix);
 }
 
-function setWorldPosition(data: EnvironmentData, index: number, position: ChromaVector, version: number) {
+export function setWorldPosition(data: EnvironmentData, index: number, position: ChromaVector, version: number) {
   const object = data.objects[index];
   if (object === undefined) return;
   const mapped = mapPosition(position, version);
@@ -215,7 +215,7 @@ function setWorldPosition(data: EnvironmentData, index: number, position: Chroma
   object.position = Number.isFinite(local.x + local.y + local.z) ? [local.x, local.y, local.z] : mapped;
 }
 
-function setWorldRotation(data: EnvironmentData, index: number, rotation: ChromaVector) {
+export function setWorldRotation(data: EnvironmentData, index: number, rotation: ChromaVector) {
   const object = data.objects[index];
   if (object === undefined) return;
   const local = new Quaternion().fromArray(mapRotation(rotation));

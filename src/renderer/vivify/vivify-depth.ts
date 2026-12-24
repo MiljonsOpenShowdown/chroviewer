@@ -19,6 +19,7 @@ import {
 import { environmentMaterialFamily } from '../environment/materials/create-environment-material';
 import { DEPTH_TEXTURE_LAYER } from '../mirror/planar-mirror';
 import { POST_BLOOM_COPY_FRAG, POST_BLOOM_VERT } from '../post-bloom/shaders';
+import { compileFor } from '../warm-up';
 
 /** `userData.castsDepth` of a material or its mesh says it where the state of the material does not. */
 interface CasterMetadata {
@@ -63,27 +64,39 @@ export class VivifyDepth {
     }),
   );
   private readonly quadCamera = new OrthographicCamera();
+  /** Of the running `render`: the casters, and the state of their materials before it. */
+  private readonly meshes: Mesh[] = [];
+  private readonly depthWrites = new Map<Material, boolean>();
 
   constructor() {
     this.quad.frustumCulled = false;
   }
 
+  compile(renderer: WebGLRenderer) {
+    compileFor(renderer, this.output, this.quad, this.quadCamera);
+  }
+
   /** Draws the casters that the camera sees; those in `vivify` have the layer already. */
   render(renderer: WebGLRenderer, scene: Scene, camera: Camera, width: number, height: number, vivify: Object3D) {
-    const meshes: Mesh[] = [];
-    const depthWrites = new Map<Material, boolean>();
+    const { meshes, depthWrites } = this;
+    const add = (mesh: Mesh, material: Material) => {
+      const casts = castsDepth(mesh, material);
+      if (!depthWrites.has(material)) depthWrites.set(material, material.depthWrite);
+      material.depthWrite = casts;
+    };
     for (const child of scene.children) {
       if (child === vivify) continue;
       child.traverseVisible((mesh) => {
         if (!(mesh instanceof Mesh) || !mesh.layers.test(camera.layers)) return;
-        const materials = [mesh.material as Material | Material[]].flat();
-        const casts = materials.map((material) => castsDepth(mesh, material));
-        if (!casts.includes(true)) return;
+        const material = mesh.material as Material | Material[];
+        if (Array.isArray(material)) {
+          if (!material.some((entry) => castsDepth(mesh, entry))) return;
+          for (const entry of material) add(mesh, entry);
+        } else {
+          if (!castsDepth(mesh, material)) return;
+          add(mesh, material);
+        }
         meshes.push(mesh);
-        materials.forEach((material, i) => {
-          if (!depthWrites.has(material)) depthWrites.set(material, material.depthWrite);
-          material.depthWrite = casts[i] === true;
-        });
       });
     }
     const previousTarget = renderer.getRenderTarget();
@@ -106,6 +119,8 @@ export class VivifyDepth {
     } finally {
       for (const mesh of meshes) mesh.layers.disable(DEPTH_TEXTURE_LAYER);
       for (const [material, depthWrite] of depthWrites) material.depthWrite = depthWrite;
+      meshes.length = 0;
+      depthWrites.clear();
       camera.layers.mask = previousLayers;
       renderer.autoClear = previousAutoClear;
       renderer.setRenderTarget(previousTarget);

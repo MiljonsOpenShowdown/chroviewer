@@ -16,6 +16,8 @@ export interface ViewerSettings {
   noteDebris: boolean;
   worldSmoke: boolean;
   worldParticles: boolean;
+  /** The video of maps with a Cinema file. */
+  cinema: boolean;
   previewHitNotes: boolean;
   previewHitLine: boolean;
   showHitboxes: boolean;
@@ -288,6 +290,7 @@ export const DEFAULT_VIEWER_SETTINGS: ViewerSettings = {
   noteDebris: false,
   worldSmoke: true,
   worldParticles: false,
+  cinema: true,
   previewHitNotes: true,
   previewHitLine: false,
   showHitboxes: false,
@@ -397,6 +400,7 @@ const viewerSettingsObjectSchema = z.object({
   noteDebris: z.catch(z.boolean(), DEFAULT_VIEWER_SETTINGS.noteDebris),
   worldSmoke: z.catch(z.boolean(), DEFAULT_VIEWER_SETTINGS.worldSmoke),
   worldParticles: z.catch(z.boolean(), DEFAULT_VIEWER_SETTINGS.worldParticles),
+  cinema: z.catch(z.boolean(), DEFAULT_VIEWER_SETTINGS.cinema),
   previewHitNotes: z.catch(z.boolean(), DEFAULT_VIEWER_SETTINGS.previewHitNotes),
   previewHitLine: z.catch(z.boolean(), DEFAULT_VIEWER_SETTINGS.previewHitLine),
   showHitboxes: z.catch(z.boolean(), DEFAULT_VIEWER_SETTINGS.showHitboxes),

@@ -19,6 +19,7 @@ import {
 } from 'three';
 
 import { POST_BLOOM_COPY_FRAG, POST_BLOOM_VERT } from '../post-bloom/shaders';
+import { compileFor } from '../warm-up';
 import type { VivifyNode } from './pack';
 import type { VivifyCameraInstance, VivifyPrefabCamera } from './vivify-prefab-cameras';
 import { NO_PICTURE, type VivifyRenderTexture } from './vivify-textures';
@@ -175,6 +176,12 @@ export class VivifyProbes {
         }
       }
     }
+  }
+
+  /** For the probes that are drawn here. */
+  compile(renderer: WebGLRenderer) {
+    const drawn = this.probes.find(({ target }) => target !== undefined)?.target;
+    if (drawn !== undefined) compileFor(renderer, drawn.cube, this.quad, this.quadCamera);
   }
 
   /** Finds the probes that are on at a time. */

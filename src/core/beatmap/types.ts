@@ -1,4 +1,5 @@
 import { EMPTY_CHROMA_ENVIRONMENT, type ChromaEnvironmentData } from '../chroma-environment';
+import type { CinemaMap } from '../cinema';
 import { EMPTY_NOODLE_BEATMAP, type NoodleBeatmapData } from '../noodle-data';
 import type { VivifyMap } from '../vivify-data';
 
@@ -231,6 +232,8 @@ export interface Difficulty {
   fxEventBoxGroups: FxEventBoxGroup[];
   /** Set where the difficulty requires Vivify. */
   vivify?: VivifyMap;
+  /** Set where the map has a video for the difficulty. */
+  cinema?: CinemaMap;
 }
 
 export function sortByJsonTime<T extends { jsonTime: number }>(items: T[]): T[] {

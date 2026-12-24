@@ -50,6 +50,8 @@ interface ActiveLight {
   spot?: { box: Box3; planes: Vector3[] };
   light: VivifyLight;
   world: Matrix4;
+  /** Its place among the lights of the draw that `apply` is for. */
+  key: number;
   /** Of a point light, in this view. */
   shadow?: VivifyPointShadow;
 }
@@ -153,7 +155,7 @@ export class VivifyLighting {
   private readonly clip = new Matrix4();
   private readonly sphere = new Sphere();
   private readonly active: ActiveLight[] = [];
-  private readonly candidates: { light: ActiveLight; key: number }[] = [];
+  private readonly candidates: ActiveLight[] = [];
   private readonly vertex: ActiveLight[] = [];
   private readonly pixels: ActiveLight[] = [];
   private main: ActiveLight | undefined;
@@ -166,10 +168,12 @@ export class VivifyLighting {
     this.pixelCount = pixelCount;
     for (const { root, animation, worlds } of instances) {
       if (!root.visible) continue;
-      for (const [node, data] of animation.nodes.entries()) {
+      // indexed: entries() would allocate for every node
+      for (let node = 0; node < animation.nodes.length; node++) {
+        const lights = animation.nodes[node]?.lights;
         const world = worlds[node];
-        if (world === undefined || animation.active[node] !== 1 || data.lights === undefined) continue;
-        for (const own of data.lights) {
+        if (world === undefined || animation.active[node] !== 1 || lights === undefined) continue;
+        for (const own of lights) {
           const light = animation.light(node, own);
           const { kind, range, spot_angle: angle, render_mode: mode, intensity, culling_mask: mask } = light;
           if (!light.enabled || mask === 0 || intensity < 0.001 || kind < 0 || kind > 2) continue;
@@ -194,6 +198,7 @@ export class VivifyLighting {
             spot: kind === 0 ? spotBounds(world, position, forward, range, angle) : undefined,
             light,
             world,
+            key: 0,
           };
           this.active.push(entry);
           if (kind === 1 && mode !== 2 && (this.main === undefined || importance > this.main.importance))
@@ -288,13 +293,13 @@ export class VivifyLighting {
     for (const light of this.active) {
       if ((light.mask & mask) === 0 || !reaches(light, local, world)) continue;
       const attenuation = light.kind === 1 ? 1 : 1 + (center.distanceToSquared(light.position) * 25) / light.range ** 2;
-      const key = light.importance / attenuation + (light.mode === 1 ? 1000 : light.mode === 2 ? -1000 : 0);
-      this.candidates.push({ light, key });
+      light.key = light.importance / attenuation + (light.mode === 1 ? 1000 : light.mode === 2 ? -1000 : 0);
+      this.candidates.push(light);
     }
     this.candidates.sort((a, b) => b.key - a.key);
     let pixels = 0;
     this.vertex.length = 0;
-    for (const { light } of this.candidates) {
+    for (const light of this.candidates) {
       if (light === this.main || (this.main === undefined && light.kind === 1 && light.mode !== 2)) continue;
       if (light.mode === 1 || (light.mode !== 2 && pixels < this.pixelCount)) {
         pixels++;
@@ -323,16 +328,15 @@ export class VivifyLighting {
         : 1;
     const [x, y, z, attenuation] = values.vertexLights;
     if (x === undefined || y === undefined || z === undefined || attenuation === undefined) return false;
-    for (const [i, light] of this.vertex.entries()) {
+    for (let i = 0; i < this.vertex.length; i++) {
+      const light = this.vertex[i];
+      if (light === undefined) continue;
       x[i] = light.position.x;
       y[i] = light.position.y;
       z[i] = light.position.z;
       attenuation[i] = 25 / light.range ** 2;
       const factor = i === this.vertex.length - 1 ? fade : 1;
-      values.vertexLightColors.set(
-        light.color.map((value) => value * factor),
-        i * 4,
-      );
+      for (let c = 0; c < 4; c++) values.vertexLightColors[i * 4 + c] = (light.color[c] ?? 0) * factor;
     }
     return this.vertex.length > 0;
   }

@@ -10,12 +10,15 @@ use bsr_vivify::{class, keep_drawable, keep_serialized, AssetBundle, ObjRef, Val
 use serde_json::{json, Map, Value as Json};
 
 use crate::point_shadows::PointShadows;
+use crate::renderers::{sprite_curve, Renderers, SPRITE_RENDERER};
 
 const LOD_GROUP: i32 = 205;
 const CANVAS_RENDERER: i32 = 222;
 
 /// BindingCustomType of a blend shape weight; the attribute is the CRC-32 of the shape's name.
 const BLEND_SHAPE: i64 = 20;
+/// Of a material property: the converter reads those of every renderer.
+const MATERIAL_PROPERTY: i64 = 22;
 
 /// The game's sorting layer above Default. Unity takes an id that the game lacks as Default.
 const OVERLAY_LAYER: i64 = 397_723_049;
@@ -28,8 +31,8 @@ type StateClips = Vec<Vec<Option<ObjRef>>>;
 
 struct Clip {
     root_motion: Json,
-    /// (path, name hash of the shape, keys)
-    shapes: Vec<(u32, u32, Blob)>,
+    /// (path, target, component, keys)
+    curves: Vec<(u32, Json, usize, Blob)>,
 }
 
 struct Shapes {
@@ -57,12 +60,13 @@ pub struct Components {
     shapes: Vec<Shapes>,
     /// TextMeshPro texts that draw with their font's material: (prefab, node, material, atlas)
     fonts: Vec<(String, usize, Json, (i64, i64, Blob))>,
+    pub renderers: Renderers,
     writer: PackWriter,
     /// The objects that were not read, and why. The conversion goes on without them.
     failed: Vec<String>,
 }
 
-fn need<'a>(value: &'a Value, path: &str) -> Result<&'a Value, String> {
+pub fn need<'a>(value: &'a Value, path: &str) -> Result<&'a Value, String> {
     value.path(path).ok_or_else(|| format!("no {path}"))
 }
 
@@ -284,6 +288,7 @@ impl Components {
                 prefabs.push((name, prefab));
             }
         }
+        out.renderers.read(&bundle, &prefabs, &mut out.writer);
         // without per-pixel lights nothing has a shadow of a point light
         let point_shadows = if request.pixel_lights {
             PointShadows::read(&bundle, &prefabs)
@@ -384,6 +389,7 @@ impl Components {
                     | class::SKINNED_MESH_RENDERER
                     | class::PARTICLE_SYSTEM_RENDERER
                     | class::ANIMATOR
+                    | SPRITE_RENDERER
                     | LOD_GROUP => {}
                     class::MONO_BEHAVIOUR if has(CANVAS_RENDERER) => {}
                     _ => continue,
@@ -551,11 +557,35 @@ impl Components {
         let bindings = value.path("m_ClipBindingConstant.genericBindings");
         for binding in bindings.map_or(&[][..], |b| b.as_array()) {
             let (class, attribute) = (binding.int("typeID"), binding.int("attribute"));
-            if class == class::SKINNED_MESH_RENDERER as i64
-                && binding.int("customType") == BLEND_SHAPE
-            {
+            let custom = binding.int("customType");
+            let target = match class as i32 {
+                class::SKINNED_MESH_RENDERER if custom == BLEND_SHAPE => {
+                    Some((json!({ "BlendShape": attribute as u32 }), 0))
+                }
+                SPRITE_RENDERER | class::TEXT_MESH if custom != MATERIAL_PROPERTY => {
+                    let sprite = class == SPRITE_RENDERER as i64 && binding.int("isPPtrCurve") == 0;
+                    let known = sprite.then(|| sprite_curve(attribute as u32)).flatten();
+                    if known.is_none() {
+                        let kind = if class == SPRITE_RENDERER as i64 {
+                            "SpriteRenderer"
+                        } else {
+                            "TextMesh"
+                        };
+                        let line = format!(
+                            "clip {}: a property of a {kind} is not animated",
+                            value.string("m_Name")
+                        );
+                        if !self.renderers.log.contains(&line) {
+                            self.renderers.log.push(line);
+                        }
+                    }
+                    known
+                }
+                _ => None,
+            };
+            if let Some((target, component)) = target {
                 wanted.push(curve);
-                names.push((binding.int("path") as u32, attribute as u32));
+                names.push((binding.int("path") as u32, target, component));
             }
             curve += match (class as i32, attribute) {
                 (class::TRANSFORM, 1 | 3 | 4) => 3,
@@ -571,17 +601,19 @@ impl Components {
             }
             _ => Vec::new(),
         };
-        let shapes = names
+        let curves = names
             .into_iter()
             .zip(&keys)
             .filter(|(_, keys)| !keys.is_empty())
-            .map(|((path, hash), keys)| (path, hash, self.writer.floats(keys)))
+            .map(|((path, target, component), keys)| {
+                (path, target, component, self.writer.floats(keys))
+            })
             .collect();
         self.clips.insert(
             clip,
             Clip {
                 root_motion,
-                shapes,
+                curves,
             },
         );
         Ok(())
@@ -589,7 +621,7 @@ impl Components {
 
     /// The JSON for the viewer, and the bytes to put after the pack, whose data section is `data_len` long: the blobs are
     /// in the same space as the pack's.
-    pub fn finish(self, tables: &PackTables, data_len: usize) -> (Json, Vec<u8>) {
+    pub fn finish(mut self, tables: &PackTables, data_len: usize) -> (Json, Vec<u8>) {
         let start = data_len.next_multiple_of(4);
         let blob = |b: Blob| json!({ "offset": b.offset + start as u64, "len": b.len });
         let mut clips = BTreeMap::new();
@@ -614,10 +646,10 @@ impl Components {
                     };
                     clips.entry(index).or_insert_with(|| {
                         let curves: Vec<Json> = clip
-                            .shapes
+                            .curves
                             .iter()
-                            .map(|&(path, hash, keys)| {
-                                json!({ "path": path, "target": { "BlendShape": hash }, "comp": 0, "keys": blob(keys) })
+                            .map(|(path, target, component, keys)| {
+                                json!({ "path": path, "target": target, "comp": component, "keys": blob(*keys) })
                             })
                             .collect();
                         json!({ "root_motion": clip.root_motion, "curves": curves })
@@ -643,6 +675,7 @@ impl Components {
                 json!([prefab, node, material, atlas])
             })
             .collect();
+        let drawn = self.renderers.finish(tables, &mut self.writer, &blob);
         let log: Vec<String> = self
             .failed
             .first()
@@ -651,8 +684,9 @@ impl Components {
                 format!("prefab components: {count} not read, first {first}")
             })
             .into_iter()
+            .chain(self.renderers.log)
             .collect();
-        let json = json!({
+        let mut json = json!({
             "log": log,
             "nodes": self.nodes,
             "clips": clips.into_iter().collect::<Vec<_>>(),
@@ -661,6 +695,9 @@ impl Components {
             "shapes": shapes,
             "fonts": fonts,
         });
+        if let Some(drawn) = drawn {
+            json["drawn"] = drawn;
+        }
         let mut bytes = vec![0; start - data_len];
         bytes.extend_from_slice(&self.writer.data);
         (json, bytes)

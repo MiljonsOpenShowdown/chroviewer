@@ -144,7 +144,7 @@ export class RendererLifecycle {
     if (this.paused) return;
     this.scheduleFrame();
     if (this.renderer === null || this.view === null) return;
-    const nextFrameAt = nextRenderDeadline(timestamp, this.nextFrameAt, this.performance.maxFps);
+    const nextFrameAt = nextRenderDeadline(timestamp, this.nextFrameAt, this.performance.maxFps ?? Infinity);
     if (nextFrameAt === null) return;
     this.nextFrameAt = nextFrameAt;
     this.view.render(this.renderer);

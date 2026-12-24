@@ -20,6 +20,7 @@ import { HeckBaseProviderRuntime, HeckWindowBaseProviders } from '../core/animat
 import { secondsToSongBpmTime, songBpmTimeToSeconds } from '../core/beatmap/bpm';
 import type { InfoColorScheme } from '../core/beatmap/info';
 import type { ChromaEnvironmentData } from '../core/chroma-environment';
+import type { CinemaMap } from '../core/cinema';
 import type { SongAudio } from '../core/clock/song-clock';
 import { DEFAULT_COLORS, resolveColorScheme, type ColorScheme, type Rgb } from '../core/colors';
 import { isForcedLightshowMode, shouldShowMapObjects, type LightshowMode } from '../core/lighting/basic-light';
@@ -39,6 +40,7 @@ import type { VivifyMap } from '../core/vivify-data';
 import { takeLiveGradient } from './bloomfog/game-gradient';
 import { BloomfogPipeline } from './bloomfog/pipeline';
 import { fixedCameraPosition, GAMEPLAY_CAMERA_FAR, MAIN_MENU_CAMERA_DISTANCE } from './camera';
+import type { CinemaPlayer } from './cinema/cinema-player';
 import { CutEffects } from './effects/cut-effects';
 import { NoteDebris } from './effects/note-debris';
 import {
@@ -59,7 +61,7 @@ import { EnvironmentLightRuntime } from './map/environment-light-runtime';
 import { MapObjectRenderer } from './map/map-object-renderer';
 import { NoodlePlayerTransform } from './map/noodle-player-transform';
 import { createMirrorMaterial, createSkyboxMaterial } from './materials/scene-materials';
-import { collectMirrorConsumers, hasVisibleMirrorConsumer } from './mirror/mirror-consumers';
+import { collectMirrorConsumers, hasVisibleMirrorConsumer, isMirrorConsumerInView } from './mirror/mirror-consumers';
 import {
   AFTER_SCREEN_DISPLACEMENT_LAYER,
   FOG_AFTER_BLUR_LAYER,
@@ -80,6 +82,7 @@ import type { VivifyCameraFrame } from './vivify/vivify-cameras';
 import type { VivifyPrefabCamera } from './vivify/vivify-prefab-cameras';
 import type { VivifyScene } from './vivify/vivify-scene';
 import type { VivifyRenderTexture } from './vivify/vivify-textures';
+import { SceneWarmUp } from './warm-up';
 
 const GAME_LOOK_CAMERA_FAR = 20000;
 
@@ -180,6 +183,7 @@ export class MapView implements RenderView {
   private environmentRequest: {
     id: string;
     chromaEnvironment?: ChromaEnvironmentData;
+    edited: boolean;
     controller: AbortController;
     result: Promise<Result<void, EnvironmentLoadFailure>>;
   } | null = null;
@@ -215,6 +219,17 @@ export class MapView implements RenderView {
   private fogTransitionBeat = Number.POSITIVE_INFINITY;
   private readonly drawingBufferSize = new Vector2();
   private vivify: VivifyScene | null = null;
+  private readonly warmUp = new SceneWarmUp();
+
+  private cinema: CinemaPlayer | null = null;
+  private cinemaEnabled = true;
+  /** The environment makes room for the video: only while there is one to show. */
+  private cinemaEnvironment = false;
+  /** What setEnvironment and setMap asked for last, for the change to and from the environment with the video. */
+  private environmentChoice: { id: string; chromaEnvironment?: ChromaEnvironmentData } | null = null;
+  private colorOverride: InfoColorScheme | undefined;
+  private environmentEdited = false;
+  private replacedEnvironment: LoadedEnvironment | null = null;
 
   constructor(
     quality = DEFAULT_QUALITY,
@@ -303,14 +318,30 @@ export class MapView implements RenderView {
     this.mirror.updateMaterials(this.scene);
   }
 
-  setEnvironment(id: string, chromaEnvironment?: ChromaEnvironmentData): Promise<Result<void, EnvironmentLoadFailure>> {
-    if (this.environment?.data.id === id && this.environment.chromaEnvironment === chromaEnvironment) {
+  setEnvironment(
+    requestedId: string,
+    chromaEnvironment?: ChromaEnvironmentData,
+  ): Promise<Result<void, EnvironmentLoadFailure>> {
+    this.environmentChoice = { id: requestedId, chromaEnvironment };
+    // The environment of the next map is loaded before its setMap
+    const cinema = this.cinemaEnvironment && chromaEnvironment === this.data?.chromaEnvironment ? this.cinema : null;
+    const id = cinema?.environmentFor(requestedId) ?? requestedId;
+    const edited = cinema !== null;
+    if (
+      this.environment?.data.id === id &&
+      this.environment.chromaEnvironment === chromaEnvironment &&
+      this.environmentEdited === edited
+    ) {
       this.environmentRequest?.controller.abort();
       this.environmentRequest = null;
       this.reportGameStageError();
       return Promise.resolve(Result.ok(undefined));
     }
-    if (this.environmentRequest?.id === id && this.environmentRequest.chromaEnvironment === chromaEnvironment) {
+    if (
+      this.environmentRequest?.id === id &&
+      this.environmentRequest.chromaEnvironment === chromaEnvironment &&
+      this.environmentRequest.edited === edited
+    ) {
       return this.environmentRequest.result;
     }
     this.environmentRequest?.controller.abort();
@@ -321,15 +352,16 @@ export class MapView implements RenderView {
       id,
       (smoke) => !packed && (smoke ? this.worldSmoke : this.worldParticles),
     );
-    const result = this.loadAndApplyEnvironment(id, controller, chromaEnvironment).finally(releaseTextures);
-    this.environmentRequest = { id, chromaEnvironment, controller, result };
+    const result = this.loadAndApplyEnvironment(id, controller, chromaEnvironment, cinema).finally(releaseTextures);
+    this.environmentRequest = { id, chromaEnvironment, edited, controller, result };
     return result;
   }
 
   private async loadAndApplyEnvironment(
     id: string,
     controller: AbortController,
-    chromaEnvironment?: ChromaEnvironmentData,
+    chromaEnvironment: ChromaEnvironmentData | undefined,
+    cinema: CinemaPlayer | null,
   ): Promise<Result<void, EnvironmentLoadFailure>> {
     const loadResult = await Result.tryPromise({
       try: () =>
@@ -350,6 +382,7 @@ export class MapView implements RenderView {
           controller.signal,
           chromaEnvironment,
           this.look,
+          cinema === null ? undefined : (data) => cinema.editEnvironment(data),
         ),
       catch: (cause) => environmentLoadFailure(id, cause),
     });
@@ -374,9 +407,13 @@ export class MapView implements RenderView {
     if (this.environment !== null) {
       this.scene.remove(this.environment.root);
       this.videoScreen?.dispose();
-      this.environment.dispose();
+      this.disposeReplacedEnvironment();
+      // During the song, the next frame takes over the shader programs of the old one before they are freed
+      if (cinema !== null || this.environmentEdited) this.replacedEnvironment = this.environment;
+      else this.environment.dispose();
     }
     this.environment = environment;
+    this.environmentEdited = cinema !== null;
     this.videoScreen = this.look === 'game' ? findVideoScreen(environment) : null;
     this.updateVideoScreen();
     this.environmentRequest = null;
@@ -399,6 +436,7 @@ export class MapView implements RenderView {
     this.vivify?.prefabCameras?.forget();
     this.vivify?.probes?.forget();
     this.scene.add(environment.root);
+    this.warmUp.restart();
     this.environmentLights.setEnvironment(environment);
     this.replayView.setHudLayout(hudLayoutFor(id));
     this.mirror.updateMaterials(this.scene);
@@ -504,6 +542,7 @@ export class MapView implements RenderView {
     this.setLaneReplay(replay);
     this.baseProviders.reset();
     this.mapObjects.invalidate();
+    this.warmUp.restart();
   }
 
   /**
@@ -541,6 +580,7 @@ export class MapView implements RenderView {
     }
     this.baseProviders.reset();
     this.mapObjects.invalidate();
+    this.warmUp.restart();
   }
 
   /** Moves the camera, HUD and player tracks to another player of setReplayPlayers. */
@@ -830,10 +870,12 @@ export class MapView implements RenderView {
 
   setShockwaves(enabled: boolean) {
     this.cutEffects.setShockwaveEnabled(enabled);
+    this.warmUp.restart();
   }
 
   setCutEffects(enabled: boolean) {
     this.cutEffects.setSparklesEnabled(enabled);
+    this.warmUp.restart();
   }
 
   setNoteSpawnLight(enabled: boolean) {
@@ -842,6 +884,7 @@ export class MapView implements RenderView {
 
   setNoteDebris(enabled: boolean) {
     this.noteDebris.setEnabled(enabled);
+    this.warmUp.restart();
   }
 
   setWorldSmoke(enabled: boolean) {
@@ -852,6 +895,13 @@ export class MapView implements RenderView {
   setWorldParticles(enabled: boolean) {
     this.worldParticles = enabled;
     this.environment?.setWorldParticlesVisible(enabled);
+  }
+
+  setCinema(enabled: boolean) {
+    if (enabled === this.cinemaEnabled) return;
+    this.cinemaEnabled = enabled;
+    if (!enabled) this.stopCinema();
+    else if (this.data?.cinema !== undefined) void this.loadCinema(this.data, this.data.cinema);
   }
 
   setRenderPerformance(performance: RenderPerformanceOptions) {
@@ -891,6 +941,7 @@ export class MapView implements RenderView {
     this.replayView.setNoodleTrailLocalSpace(data.noodle.localSpaceSaberTrail);
     for (const view of this.renderOnlyViews) view.setNoodleTrailLocalSpace(data.noodle.localSpaceSaberTrail);
 
+    this.colorOverride = override;
     const colors = this.resolveMapColors(override);
     this.colors = colors;
     this.baseProviders.reset();
@@ -906,9 +957,46 @@ export class MapView implements RenderView {
     this.mapObjects.setMap(data, colors);
     this.rebuildLane();
     this.mirror.updateMaterials(this.scene);
+    this.warmUp.restart();
     this.cover = cover;
     this.updateVideoScreen();
     if (data.vivify !== undefined) void this.loadVivify(data, data.vivify, onVivifyReport);
+    if (data.cinema !== undefined && this.cinemaEnabled) void this.loadCinema(data, data.cinema);
+  }
+
+  private async loadCinema(data: MapRenderData, map: CinemaMap) {
+    const module = await Result.tryPromise(() => import('./cinema/cinema-player'));
+    if (module.isErr()) console.warn('Cinema is off for this map:', module.error);
+    else if (this.data === data && this.cinemaEnabled && this.cinema === null) {
+      this.cinema = new module.value.CinemaPlayer(map, this.pipeline.fogUniforms, this.look);
+      this.scene.add(this.cinema.root);
+    }
+  }
+
+  private stopCinema() {
+    this.pipeline.setGlow(null);
+    this.cinema?.dispose();
+    this.cinema = null;
+  }
+
+  private updateCinema(songTime: number) {
+    const { cinema, environmentChoice } = this;
+    const ready = cinema?.ready === true;
+    if (ready !== this.cinemaEnvironment && this.environmentRequest === null && environmentChoice !== null) {
+      this.cinemaEnvironment = ready;
+      void this.setEnvironment(environmentChoice.id, environmentChoice.chromaEnvironment).then(() => {
+        this.refreshMapColors(this.colorOverride);
+      });
+    }
+    if (cinema === null) return;
+    const hasEnvironment = this.cinemaEnvironment && this.environmentRequest === null;
+    cinema.update(songTime, hasEnvironment ? (this.environment?.data.id ?? null) : null);
+    this.pipeline.setGlow(cinema.glow);
+  }
+
+  private disposeReplacedEnvironment() {
+    this.replacedEnvironment?.dispose();
+    this.replacedEnvironment = null;
   }
 
   private async loadVivify(data: MapRenderData, map: VivifyMap, onReport?: (messages: string[]) => void) {
@@ -924,6 +1012,7 @@ export class MapView implements RenderView {
 
   refreshMapColors(override?: InfoColorScheme) {
     if (this.data === null) return;
+    this.colorOverride = override;
     const colors = this.resolveMapColors(override);
     this.colors = colors;
     this.baseProviders.reset();
@@ -942,6 +1031,9 @@ export class MapView implements RenderView {
     this.data = null;
     this.vivify?.dispose();
     this.vivify = null;
+    this.stopCinema();
+    // The next frame replaces an edited environment that the next map keeps
+    this.cinemaEnvironment = this.environmentEdited;
     this.rebuildLane();
     this.replayView.setMapHasNotes(false);
     this.replayView.setNoodleTrailLocalSpace(false);
@@ -1180,6 +1272,7 @@ export class MapView implements RenderView {
 
   render(renderer: WebGLRenderer) {
     this.renderFrame(renderer);
+    this.warmUpScene(renderer);
   }
 
   renderViewport(
@@ -1187,6 +1280,14 @@ export class MapView implements RenderView {
     output: { x: number; y: number; width: number; height: number; renderWidth?: number; renderHeight?: number },
   ) {
     this.renderFrame(renderer, output);
+    this.warmUpScene(renderer);
+  }
+
+  private warmUpScene(renderer: WebGLRenderer) {
+    if (this.data === null || this.warmUp.done) return;
+    const mirrored =
+      this.mirror.resolution > 0 && hasVisibleMirrorConsumer(this.environmentMirrorConsumers, this.camera);
+    this.warmUp.run(renderer, this.scene, this.camera, this.environment, mirrored);
   }
 
   private renderFrame(
@@ -1203,6 +1304,7 @@ export class MapView implements RenderView {
           ? 0
           : this.beatSource();
     const songTime = data === null ? 0 : (captureTime ?? songBpmTimeToSeconds(now, data.songBpm));
+    if (captureTime === undefined && (this.cinema !== null || this.cinemaEnvironment)) this.updateCinema(songTime);
     let width = 0;
     let height = 0;
     if (vivify !== null && data !== null) {
@@ -1239,10 +1341,16 @@ export class MapView implements RenderView {
       return;
     }
     if (hasVisibleMirrorConsumer(this.environmentMirrorConsumers, this.camera)) {
-      this.mirror.render(renderer, this.scene, this.camera, (mirrorRenderer, mirrorCamera) => {
-        this.pipeline.renderReflection(mirrorRenderer, mirrorCamera, this.environmentLights.lightSegments);
+      // Vivify cameras can read the reflection from other views
+      if (vivify !== null || isMirrorConsumerInView(this.environmentMirrorConsumers, this.camera)) {
+        this.mirror.render(renderer, this.scene, this.camera, (mirrorRenderer, mirrorCamera) => {
+          this.pipeline.renderReflection(mirrorRenderer, mirrorCamera, this.environmentLights.lightSegments);
+          gameFrame?.beginView(this.mirror.resolution, this.mirror.resolution);
+        });
+      } else if (this.mirror.resolution > 0) {
+        // the fog of the game look reads the size of the view set last, as after a mirror pass
         gameFrame?.beginView(this.mirror.resolution, this.mirror.resolution);
-      });
+      }
     }
     const extra = cameras?.update(songTime, width, height);
     if (settings?.bloomPrePass !== false || extra?.some((frame) => frame.settings.bloomPrePass !== false) === true) {
@@ -1274,6 +1382,7 @@ export class MapView implements RenderView {
     }
     this.renderCameraFrame(renderer, vivify, songTime, width, height, captureTime !== undefined, settings, output);
     if (captureTime !== undefined) return;
+    this.disposeReplacedEnvironment();
     const headset = vivify?.prefabCameras?.headset(songTime) ?? [];
     if (vivify !== null && headset.length > 0) {
       if (mainCulling != null) this.prepareScene(now, false);
@@ -1351,6 +1460,8 @@ export class MapView implements RenderView {
     const mirrorVisible = this.mirror.mesh.visible;
     const hudVisible = this.replayView.hudRoot.visible;
     const effectsVisible = this.effectsRoot.visible;
+    const cinemaRoot = this.cinema?.root;
+    const cinemaVisible = cinemaRoot?.visible ?? false;
     const fog = this.pipeline.fogUniforms;
     const fogAttenuation = fog._CustomFogAttenuation.value;
     const fogHeight = fog._CustomFogHeightFogHeight.value;
@@ -1362,6 +1473,7 @@ export class MapView implements RenderView {
       this.mirror.mesh.visible = false;
       this.replayView.hudRoot.visible = false;
       this.effectsRoot.visible = false;
+      if (cinemaRoot !== undefined) cinemaRoot.visible = false;
       this.replayView.setOrthographicOverlayRendering(true, forceHeadsets);
       for (const view of this.renderOnlyViews) view.setOrthographicOverlayRendering(true, forceHeadsets);
       fog._CustomFogAttenuation.value = 0;
@@ -1380,6 +1492,7 @@ export class MapView implements RenderView {
       this.replayView.setOrthographicOverlayRendering(false);
       for (const view of this.renderOnlyViews) view.setOrthographicOverlayRendering(false);
       this.effectsRoot.visible = effectsVisible;
+      if (cinemaRoot !== undefined) cinemaRoot.visible = cinemaVisible;
       this.replayView.hudRoot.visible = hudVisible;
       this.mirror.mesh.visible = mirrorVisible;
       this.skybox.visible = skyboxVisible;
@@ -1403,6 +1516,7 @@ export class MapView implements RenderView {
 
   contextRestored() {
     this.pipeline.invalidate();
+    this.warmUp.restart();
     this.vivify?.contextRestored();
   }
 
@@ -1418,10 +1532,12 @@ export class MapView implements RenderView {
       this.videoScreen?.dispose();
       this.environment.dispose();
     }
-    // A Vivify module that is still loading compares it
+    this.disposeReplacedEnvironment();
+    // A Vivify or Cinema module that is still loading compares it
     this.data = null;
     this.vivify?.dispose();
     this.vivify = null;
+    this.stopCinema();
     this.mapObjects.dispose();
     this.clearReplayPlayers();
     this.replayView.dispose();
@@ -1436,5 +1552,6 @@ export class MapView implements RenderView {
     this.mirror.dispose();
     this.pipeline.dispose();
     this.postBloom.dispose();
+    this.warmUp.dispose();
   }
 }

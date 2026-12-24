@@ -10,15 +10,14 @@ import {
   type WebGLRenderer,
 } from 'three';
 
+import { SongRate } from '../song-rate';
+import { compileFor } from '../warm-up';
 import type { VivifyNode, VivifyPack } from './pack';
 import type { VivifyCameraInstance } from './vivify-prefab-cameras';
 import type { VivifyRenderTexture } from './vivify-textures';
 
 /** VideoPlayerSyncController's drift before a seek while playing, seconds. */
 const DRIFT = 0.2;
-/** The song stands still when its time does not change for this long. */
-const STILL_MS = 100;
-const RATE_WINDOW_MS = 250;
 
 interface VideoPlayer {
   video: number | null;
@@ -98,12 +97,7 @@ export class VivifyVideos {
     new MeshBasicMaterial({ depthTest: false, depthWrite: false, toneMapped: false }),
   );
   private readonly clearColor = new Color();
-  // The view gets no transport state, so the rate of the song is measured
-  private time = Number.NaN;
-  private movedAt = 0;
-  private anchor = { time: 0, at: 0 };
-  private songRate = 1;
-  private rate = 0;
+  private readonly song = new SongRate();
 
   constructor(
     private readonly pack: VivifyPack,
@@ -123,7 +117,7 @@ export class VivifyVideos {
 
   /** Call before the main view draws `time`. */
   update(renderer: WebGLRenderer, time: number, renderTexture: (index: number) => VivifyRenderTexture | undefined) {
-    this.measure(time, performance.now());
+    this.song.measure(time, performance.now());
     for (const [index, players] of this.targets) {
       const target = renderTexture(index);
       if (target === undefined) continue;
@@ -137,7 +131,7 @@ export class VivifyVideos {
       let playing: Element | undefined;
       // every clip is opened here, so that it is ready before its spawn
       for (const player of players) {
-        const element = this.element(index, player.clip, target);
+        const element = this.element(renderer, index, player.clip, target);
         if (element === null) continue;
         if (player === current) playing = element;
         else if (player.clip !== current?.clip && !element.video.paused) element.video.pause();
@@ -153,29 +147,7 @@ export class VivifyVideos {
     }
   }
 
-  private measure(time: number, now: number) {
-    const step = time - this.time;
-    if (step === 0) {
-      if (now - this.movedAt > STILL_MS) this.rate = 0;
-      return;
-    }
-    // a jump, or the first step after a stop
-    if (!(step > 0 && step <= 0.5) || now - this.movedAt > STILL_MS) {
-      this.rate = 0;
-      this.anchor = { time, at: now };
-    } else {
-      if (now - this.anchor.at >= RATE_WINDOW_MS) {
-        const measured = (time - this.anchor.time) / ((now - this.anchor.at) / 1000);
-        if (Math.abs(measured / this.songRate - 1) > 0.05) this.songRate = Math.min(Math.max(measured, 0.0625), 16);
-        this.anchor = { time, at: now };
-      }
-      this.rate = this.songRate;
-    }
-    this.time = time;
-    this.movedAt = now;
-  }
-
-  private element(texture: number, clip: number, target: VivifyRenderTexture) {
+  private element(renderer: WebGLRenderer, texture: number, clip: number, target: VivifyRenderTexture) {
     const key = `${String(texture)}/${String(clip)}`;
     let element = this.elements.get(key);
     if (element !== undefined) return element;
@@ -191,6 +163,8 @@ export class VivifyVideos {
         video.src = url;
         const picture = new VideoTexture(video);
         picture.colorSpace = target.target.texture.colorSpace;
+        this.quad.material.map = picture;
+        compileFor(renderer, target.target, this.scene, this.camera);
         const made: Element = { video, picture, url, seekStart: 0, seekSeconds: 0 };
         video.addEventListener('seeked', () => {
           made.seekSeconds = Math.min((performance.now() - made.seekStart) / 1000, 1);
@@ -217,13 +191,13 @@ export class VivifyVideos {
     const frame = fps > 0 ? 1 / fps : 1 / 30;
     const [start, end] = instance.span;
     const since = Math.min(time, end) - start;
-    const running = this.rate > 0 && time < end && (looping || since < length);
+    const running = this.song.current > 0 && time < end && (looping || since < length);
     let at = looping ? since % length : Math.min(since, length - frame);
     // standing still: the middle of the frame, so that rounding cannot show its neighbour
     if (!running) at = (Math.floor(at / frame + 1e-3) + 0.5) * frame;
     video.loop = looping;
     if (running) {
-      if (Math.abs(video.playbackRate - this.rate) > 0.02) video.playbackRate = this.rate;
+      if (Math.abs(video.playbackRate - this.song.current) > 0.02) video.playbackRate = this.song.current;
       // rejected when a pause or a seek comes first
       if (video.paused) video.play().catch(() => undefined);
     } else if (!video.paused) video.pause();
@@ -232,7 +206,7 @@ export class VivifyVideos {
     if (looping && Number.isFinite(length)) drift -= Math.round(drift / length) * length;
     if (Math.abs(drift) <= (running ? DRIFT : frame / 2)) return;
     element.seekStart = performance.now();
-    const ahead = running ? at + element.seekSeconds * this.rate : at;
+    const ahead = running ? at + element.seekSeconds * this.song.current : at;
     video.currentTime = looping ? ahead % length : Math.min(ahead, length);
   }
 

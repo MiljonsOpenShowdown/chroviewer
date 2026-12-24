@@ -110,6 +110,7 @@ export function useViewerRenderer({
       view.setNoteDebris(settingsRef.current.noteDebris);
       view.setWorldSmoke(settingsRef.current.worldSmoke);
       view.setWorldParticles(settingsRef.current.worldParticles);
+      view.setCinema(settingsRef.current.cinema);
       view.setPreviewHitNotes(settingsRef.current.previewHitNotes);
       view.setPreviewHitLine(settingsRef.current.previewHitLine);
       view.setShowHitboxes(settingsRef.current.showHitboxes);

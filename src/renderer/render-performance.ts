@@ -7,7 +7,8 @@ export const DEFAULT_POST_BLOOM_WIDTH = 928;
 export const DEFAULT_BLOOM_FOG_SIZE = 512;
 
 export interface RenderPerformanceOptions {
-  maxFps: number;
+  /** Unset: a single view draws at the screen's refresh rate, multiview at DEFAULT_MAX_FPS. */
+  maxFps?: number;
   msaaSamples: number;
   mirrorResolution?: number;
   mirrorMsaaSamples?: number;
@@ -18,7 +19,6 @@ export interface RenderPerformanceOptions {
 }
 
 export const DEFAULT_RENDER_PERFORMANCE: RenderPerformanceOptions = {
-  maxFps: DEFAULT_MAX_FPS,
   msaaSamples: DEFAULT_MSAA_SAMPLES,
   postBloomWidth: DEFAULT_POST_BLOOM_WIDTH,
   bloomFogSize: DEFAULT_BLOOM_FOG_SIZE,

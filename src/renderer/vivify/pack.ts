@@ -130,6 +130,8 @@ export interface VivifyMaterial {
   problem: string | null;
   /** Each GrabPass and the pass it comes before. */
   grabs?: { before: number; name: string }[];
+  /** The material that this is a copy of. */
+  source?: number;
 }
 
 export interface VivifyBlendShapes {
@@ -421,6 +423,18 @@ interface VivifyComponents {
     material: Pick<VivifyMaterial, 'floats' | 'colors'>,
     atlas: { width: number; height: number; data: VivifyBlob },
   ][];
+  /** SpriteRenderers and TextMeshes as meshes. Their indices go on where the pack's end. */
+  drawn?: {
+    programs: (VivifyProgram & { glsl: VivifyWebGlProgram })[];
+    shaders: VivifyShader[];
+    materials: VivifyMaterial[];
+    textures: VivifyTexture[];
+    meshes: VivifyMesh[];
+    /** A null renderer shows nothing in Unity either. */
+    renderers: [prefab: string, node: number, component: number, renderer: VivifyRenderer | null][];
+    /** How the log names font textures that have no texels in the bundle. */
+    empty: string[];
+  };
 }
 
 /** What the converter's `point_shadows` gives. */
@@ -490,6 +504,32 @@ function addFonts(
         ),
       }) - 1;
   }
+}
+
+/** Before anything else is added to the pack. */
+function addDrawn(
+  { programs: found, renderers, empty, ...own }: NonNullable<VivifyComponents['drawn']>,
+  pack: Pick<VivifyPack, 'glsl' | 'programs' | 'shaders' | 'materials' | 'textures' | 'meshes' | 'prefabs' | 'log'>,
+) {
+  for (const { glsl, ...program } of found) {
+    pack.glsl.push(glsl);
+    pack.programs.push(program);
+  }
+  pack.shaders.push(...own.shaders);
+  pack.materials.push(...own.materials);
+  pack.textures.push(...own.textures);
+  pack.meshes.push(...own.meshes);
+  for (const [prefab, index, component, renderer] of renderers) {
+    const node = pack.prefabs[prefab]?.[index];
+    if (node === undefined) continue;
+    node.other = node.other?.filter((id) => id !== component);
+    if (renderer === null) continue;
+    // the MeshRenderer of a text is there already, without a mesh
+    const bare = node.renderers.findIndex(({ kind, mesh }) => kind === 'mesh' && mesh === null);
+    node.renderers.splice(bare < 0 ? node.renderers.length : bare, bare < 0 ? 0 : 1, renderer);
+  }
+  const kept = pack.log.filter((line) => !empty.some((name) => line.startsWith(name)));
+  pack.log.splice(0, pack.log.length, ...kept);
 }
 
 function addComponents(
@@ -588,17 +628,30 @@ export function readVivifyPack(buffer: ArrayBuffer, pointShadows = ''): VivifyPa
   );
   const prefabs = section<Record<string, VivifyNode[]>>('prefabs', {});
   const textures = section<VivifyTexture[]>('textures', []);
+  const programs = section<VivifyProgram[]>('programs', []);
+  const shaders = section<VivifyShader[]>('shaders', []);
+  const meshes = section<VivifyMesh[]>('meshes', []);
   const log = [...head.log];
   // the map is drawn without them when they do not fit
   try {
     if (components !== undefined) {
       log.push(...components.log);
+      if (components.drawn !== undefined)
+        addDrawn(components.drawn, {
+          glsl,
+          programs,
+          shaders,
+          materials: materials.materials,
+          textures,
+          meshes,
+          prefabs,
+          log,
+        });
       addComponents(components, { prefabs, materials: materials.materials, textures, ...animation });
     }
   } catch (error) {
     log.push(`prefab components: ${String(error)}`);
   }
-  const programs = section<VivifyProgram[]>('programs', []);
   try {
     if (pointShadows !== '')
       addPointShadows(JSON.parse(pointShadows) as VivifyPointShadowPrograms, {
@@ -613,12 +666,12 @@ export function readVivifyPack(buffer: ArrayBuffer, pointShadows = ''): VivifyPa
   return {
     glsl,
     programs,
-    shaders: section<VivifyShader[]>('shaders', []),
+    shaders,
     materials: materials.materials,
     materialNames: materials.material_names,
     textureNames: materials.texture_names ?? {},
     prefabs,
-    meshes: section<VivifyMesh[]>('meshes', []),
+    meshes,
     textures,
     controllers: animation.controllers,
     clips: animation.clips,

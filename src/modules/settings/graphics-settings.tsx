@@ -130,6 +130,14 @@ export function GraphicsSettings({ settings, onChange }: GraphicsSettingsProps) 
               update('worldParticles', worldParticles);
             }}
           />
+          <SwitchRow
+            id="settings-cinema"
+            title={t('cinema')}
+            checked={settings.cinema}
+            onCheckedChange={(cinema) => {
+              update('cinema', cinema);
+            }}
+          />
         </SettingsSection>
         <SettingsSection title={t('lighting')}>
           <SwitchRow

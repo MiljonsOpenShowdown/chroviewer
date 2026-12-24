@@ -75,6 +75,11 @@ export interface FogUniforms extends Partial<GameFrameUniforms> {
   _CustomFogHeightFogHeight: { value: number };
 }
 
+/** Adds light to the finished fog texture. */
+export interface FogGlow {
+  draw(renderer: WebGLRenderer, camera: PerspectiveCamera, projection: Matrix4, fog: WebGLRenderTarget): void;
+}
+
 const MASK_X = [
   0, 0, 11, 27, 44, 65, 87, 109, 134, 156, 180, 201, 219, 236, 250, 255, 255, 255, 250, 236, 220, 201, 180, 157, 134,
   110, 87, 64, 44, 27, 11, 0,
@@ -257,6 +262,7 @@ export class BloomfogPipeline {
   // Game look: the reflection has its own, smaller fog at half the size
   private reflection: BloomfogPipeline | null = null;
   private fogScene: Scene | null = null;
+  private glow: FogGlow | null = null;
   private readonly fogObjectCamera: PerspectiveCamera | null;
   private black: DataTexture | null;
 
@@ -585,6 +591,16 @@ export class BloomfogPipeline {
     this.invalidate();
   }
 
+  /**
+   * The glow of a video screen, which changes every frame, so the fog is then drawn every frame. The smaller fog of the
+   * broadcast preset goes without.
+   */
+  setGlow(glow: FogGlow | null) {
+    if (glow === this.glow) return;
+    this.glow = glow;
+    this.invalidate();
+  }
+
   /** The fog of the mirrored view. The game look has a smaller fog for it, so both stay cached. */
   renderReflection(renderer: WebGLRenderer, camera: PerspectiveCamera, lights: readonly LightSegment[]) {
     if (this.look === 'classic') {
@@ -669,7 +685,8 @@ export class BloomfogPipeline {
     }
     const { quadCount, additiveQuadCount } = this.writeQuads(lights, camera.matrixWorldInverse.elements, elements);
 
-    if (this.fogScene === null && this.outputMatches(renderer, quadCount, additiveQuadCount)) return;
+    const glow = this.captureSize >= BLOOMFOG_CAPTURE_SIZE ? this.glow : null;
+    if (this.fogScene === null && glow === null && this.outputMatches(renderer, quadCount, additiveQuadCount)) return;
     if (this.look === 'game' && !this.hasGameFormat) {
       useGameBloomFormat(renderer, [this.raw, this.prepass], this.downs, this.ups);
       this.hasGameFormat = true;
@@ -677,6 +694,7 @@ export class BloomfogPipeline {
     if (quadCount === 0 && this.fogScene === null) {
       this.clearPrepass(renderer);
       if (this.gradientTexture !== null) this.renderGradientPass(renderer);
+      glow?.draw(renderer, camera, projection, this.prepass);
       this.commitOutput(renderer, quadCount, additiveQuadCount);
       return;
     }
@@ -734,6 +752,7 @@ export class BloomfogPipeline {
 
     if (this.gradientTexture !== null) this.renderGradientPass(renderer);
     this.renderFogObjects(renderer, camera, FOG_AFTER_BLUR_LAYER, this.prepass);
+    glow?.draw(renderer, camera, projection, this.prepass);
 
     renderer.setRenderTarget(previousTarget);
     renderer.setClearColor(this.clearColorTmp, previousClearAlpha);

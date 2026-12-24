@@ -51,7 +51,8 @@ const pointZ = (value: unknown, fallback: number) =>
 /** Undefined for a slot that the event leaves alone. */
 function assetOf(value: unknown) {
   if (value === undefined || value === '') return undefined;
-  return typeof value === 'string' ? value.toLowerCase() : null;
+  // some maps write the text "null" for the game's own object
+  return typeof value === 'string' && value !== 'null' ? value.toLowerCase() : null;
 }
 
 const NOTES: Partial<Record<string, [key: string, slot: Slot][]>> = {

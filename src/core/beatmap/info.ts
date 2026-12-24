@@ -236,6 +236,12 @@ export interface InfoDifficulty {
   customColors?: LegacyColorOverrides;
   environmentRemoval: string[];
   requiresVivify?: boolean;
+  /** Lists Cinema, which any difficulty can do to switch the video off for the others. */
+  listsCinema?: boolean;
+}
+
+function listsCinema(requirements: readonly string[] = [], suggestions: readonly string[] = []) {
+  return [...requirements, ...suggestions].some((mod) => /^(?:cinema|theater)$/i.test(mod));
 }
 
 export interface InfoDifficultySet {
@@ -388,6 +394,7 @@ function parseV2Info(input: BeatSaberJsonValue): MapInfo {
           ...(difficulty._customData?._suggestions ?? []),
         ].some((mod) => mod === 'Chroma' || mod === 'Noodle Extensions'),
         requiresVivify: difficulty._customData?._requirements?.includes('Vivify'),
+        listsCinema: listsCinema(difficulty._customData?._requirements, difficulty._customData?._suggestions),
         customColors: customColors(difficulty._customData),
         environmentRemoval: environmentRemoval(difficulty._customData),
       })),
@@ -455,6 +462,7 @@ function parseV4Info(input: BeatSaberJsonValue): MapInfo {
         (mod) => mod === 'Chroma' || mod === 'Noodle Extensions',
       ),
       requiresVivify: entry.customData?.requirements?.includes('Vivify'),
+      listsCinema: listsCinema(entry.customData?.requirements, entry.customData?.suggestions),
       customColors: customColors(entry.customData),
       environmentRemoval: environmentRemoval(entry.customData),
     };

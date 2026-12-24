@@ -43,6 +43,7 @@ export function initialViewerSettings(search: ViewerSearch, saved: ViewerSetting
     ...(search.noteDebris === undefined ? {} : { noteDebris: search.noteDebris }),
     ...(search.worldSmoke === undefined ? {} : { worldSmoke: search.worldSmoke }),
     ...(search.worldParticles === undefined ? {} : { worldParticles: search.worldParticles }),
+    ...(search.cinema === undefined ? {} : { cinema: search.cinema }),
     ...(search.camera === undefined ? {} : { replayCamera: search.camera }),
     ...(search.laneCamera === undefined ? {} : { laneCamera: search.laneCamera }),
     ...(search.fov === undefined ? {} : { replayCameraFov: search.fov }),

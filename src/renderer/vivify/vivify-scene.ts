@@ -82,6 +82,7 @@ import {
   writeVivifyBlock,
   writeVivifyProperty,
   type VivifyBlockPlan,
+  type VivifyInverse,
 } from './vivify-uniforms';
 import { hasVivifyVideos, unsupportedVivifyVideos, VivifyVideos } from './vivify-videos';
 
@@ -108,6 +109,32 @@ interface Part extends ShaderDraw {
   lights?: Part[];
   /** Of a ShadowCaster draw: one part for each cascade, and then each face of a cube map, that it was in. */
   shadows?: (Part | undefined)[];
+  /** Of a ShadowCaster draw: its entry in the casters. */
+  caster?: Caster;
+}
+
+/** What throws a shadow, with its place in Unity's space. */
+interface Caster {
+  part: Part;
+  world: Matrix4;
+  inverse: VivifyInverse | undefined;
+  bounds: Box3 | undefined;
+  layer: number;
+}
+
+/** What the world matrices of an instance were calculated from, by node. */
+interface PlacedNodes {
+  position: Float32Array;
+  rotation: Float32Array;
+  scale: Float32Array;
+  /** The matrix that the nodes without a parent are in. */
+  parent: number[];
+  /** 0 where the matrix is older than these values. */
+  valid: Uint8Array;
+  /** 1 where the last placement changed the matrix. */
+  moved: Uint8Array;
+  /** Of the nodes that something was drawn at. */
+  inverses: (VivifyInverse | undefined)[];
 }
 
 interface Instance {
@@ -118,6 +145,7 @@ interface Instance {
   shown?: boolean;
   root: Object3D;
   worlds: Matrix4[];
+  placed: PlacedNodes;
   parts: Part[];
   /** Its index in the particle module, -1 for none. */
   particles: number;
@@ -178,6 +206,8 @@ const rotation = new Quaternion();
 const scale = new Vector3();
 const eye = new Vector3();
 const identity = new Matrix4();
+/** Differs from every parent. */
+const noParent = new Matrix4().multiplyScalar(NaN);
 const cameraWorld = new Matrix4();
 const projection = new Matrix4();
 const probeBounds = new Box3();
@@ -230,7 +260,7 @@ const showsPicture = ({ own, written }: SwitchedTexture['texture']) =>
 
 function hidePart({ mesh, lights }: Part) {
   mesh.visible = false;
-  for (const { mesh } of lights ?? []) mesh.visible = false;
+  if (lights !== undefined) for (const { mesh } of lights) mesh.visible = false;
 }
 
 /** What a map asks for that is not drawn yet. */
@@ -295,6 +325,8 @@ export class VivifyScene {
   private readonly particleAssets = new Set<string>();
   private readonly emitting: Instance[] = [];
   private readonly activeObjects: AssignedInstance[] = [];
+  /** The prefabs and then the gameplay objects of this frame. */
+  private readonly frameInstances: Instance[] = [];
   private readonly trailPools = new Map<string, { entries: AssignedTrail[]; used: number }>();
   private readonly activeTrails: AssignedTrail[] = [];
   private objectTime = 0;
@@ -325,8 +357,10 @@ export class VivifyScene {
   private pointShadows: VivifyPointShadow[] = [];
   /** The layers that each of these shadows is of. */
   private shadowMasks: number[] = [];
-  /** What throws them, with its place in Unity's space. */
-  private readonly casters: { part: Part; world: Matrix4; bounds: Box3 | undefined; layer: number }[] = [];
+  /** What throws them. */
+  private readonly casters: Caster[] = [];
+  /** The probe that the uniform values are of in this frame; null before the first one. */
+  private valuesProbe: VivifyProbe | undefined | null = null;
   private ready = false;
   private disposed = false;
   /** What is not drawn, for the report. */
@@ -442,6 +476,15 @@ export class VivifyScene {
       }
       return;
     }
+    if (resources.readsDepth || resources.readsShadows) {
+      const depth = new VivifyDepth();
+      this.depths.set('main', depth);
+      depth.compile(renderer);
+    }
+    if (resources.readsShadows) {
+      this.shadows = new VivifyShadows();
+      this.shadows.compile(renderer);
+    }
     let particles: VivifyParticles | null = null;
     if (hasVivifyParticles(pack, this.assets)) {
       particles = await VivifyParticles.load(pack, renderer).catch((error: unknown) => {
@@ -547,11 +590,22 @@ export class VivifyScene {
       }
     }
     this.textures = [...textures.values()];
+    this.root.clear();
     // one instance of each, so that its shaders are made now and not at the first object
     for (const asset of this.particleAssets) {
       const slot = this.map.assigns.find((assign) => assign.asset === asset && assign.trail === undefined)?.slot;
       const key = `${asset}#${String(slot)}#0`;
       this.objectPools.set(key, { entries: [this.createAssigned(pack, asset, key, resources, properties)], used: 0 });
+    }
+    // one of each, so that the first gameplay object does not wait for it; before the probes and cameras, which
+    // MapView draws as soon as they are there
+    for (const asset of available) {
+      if (this.particleAssets.has(asset)) continue;
+      const assigned = this.createAssigned(pack, asset, asset, resources, properties);
+      assigned.instance.root.visible = false;
+      this.objectPools.set(asset, { entries: [assigned], used: 0 });
+      await step();
+      if (this.gpu !== gpu) return;
     }
     particles?.prepare();
     if (cameraInstances.length > 0) {
@@ -570,9 +624,9 @@ export class VivifyScene {
         (texture) => resources.cubemap(texture),
         (time) => (sampleVivifySetting(this.map.realtimeReflectionProbes, time, this.settingProviders)?.[0] ?? 0) > 0,
       );
+      if (this.map.realtimeReflectionProbes.length > 0) this.probes.compile(renderer);
     }
     if (videoInstances.length > 0) this.videos = new VivifyVideos(pack, videoInstances);
-    this.root.clear();
     for (const { root } of instances) this.root.add(root);
     this.buffer = gl.createBuffer();
     this.alignment = Math.max(gl.getParameter(gl.UNIFORM_BUFFER_OFFSET_ALIGNMENT) as number, 16);
@@ -658,6 +712,15 @@ export class VivifyScene {
       animation,
       root,
       worlds: animation.nodes.map(() => new Matrix4()),
+      placed: {
+        position: new Float32Array(animation.position.length),
+        rotation: new Float32Array(animation.rotation.length),
+        scale: new Float32Array(animation.scale.length),
+        parent: [],
+        valid: new Uint8Array(animation.nodes.length),
+        moved: new Uint8Array(animation.nodes.length),
+        inverses: animation.nodes.map(() => undefined),
+      },
       parts,
       particles,
       skins: [...skins.values()],
@@ -1001,14 +1064,17 @@ export class VivifyScene {
     // the light values need every instance's matrices, the blocks need the light values
     setVivifyAmbient(resources.values, this.map.ambient, time, this.settingProviders);
     setVivifyFog(resources.values, this.map.fog, time, this.settingProviders);
+    const { frameInstances } = this;
+    frameInstances.length = 0;
+    for (const instance of this.instances) frameInstances.push(instance);
+    for (const { instance } of this.activeObjects) frameInstances.push(instance);
     this.lighting.update(
       resources.values,
-      this.activeObjects.length === 0
-        ? this.instances
-        : [...this.instances, ...this.activeObjects.map(({ instance }) => instance)],
+      frameInstances,
       Math.trunc(sampleVivifySetting(this.map.pixelLightCount, time, this.settingProviders)?.[0] ?? 0),
     );
     this.casters.length = 0;
+    this.valuesProbe = null;
     const light = resources.readsShadows && view?.probe !== true ? this.lighting.mainLight : undefined;
     const targetSize = Math.max(width, height);
     this.shadow = light && fitVivifyShadows(camera, light, this.shadowQuality(time), targetSize);
@@ -1027,11 +1093,7 @@ export class VivifyScene {
     this.depthRead ||= this.shadow !== undefined;
     resources.values.setShadows(this.shadow?.data, this.shadowMasks.length > 0);
     resources.shadowTexture = undefined;
-    for (const instance of this.instances) {
-      if (instance.root.visible) this.updateInstance(instance, resources, time, index, view);
-      index += instance.parts.length;
-    }
-    for (const { instance } of this.activeObjects) {
+    for (const instance of frameInstances) {
       if (instance.root.visible) this.updateInstance(instance, resources, time, index, view);
       index += instance.parts.length;
     }
@@ -1153,7 +1215,7 @@ export class VivifyScene {
     for (const mesh of scene.children) mesh.visible = false;
     this.sharedOffsets.fill(0);
     const frame = this.reserveFrame(size);
-    for (const { part, world, bounds, layer } of this.casters) {
+    for (const { part, world, inverse, bounds, layer } of this.casters) {
       if (!isSeen(mask, layer) || (bounds !== undefined && !reaches(bounds))) continue;
       const { mesh } = part;
       const copies = (part.shadows ??= []);
@@ -1172,7 +1234,7 @@ export class VivifyScene {
       copy.mesh.geometry = mesh.geometry;
       copy.mesh.matrixWorld.copy(mesh.matrixWorld);
       if (flipped) copy.mesh.matrixWorld.elements[10] *= -1;
-      values.setObject(world);
+      values.setObject(world, inverse);
       this.writeBlocks(copy, plans, frame);
     }
   }
@@ -1276,6 +1338,7 @@ export class VivifyScene {
     view: VivifyCameraView | undefined,
   ) {
     const { animation, worlds, parts, lods } = instance;
+    const { inverses } = instance.placed;
     const { values, plans } = resources;
     lods.update(worlds, animation.active, eye, projection);
     let objectNode = -1;
@@ -1330,11 +1393,14 @@ export class VivifyScene {
       if (skin !== undefined) resources.skinning.update(skin, worlds, instance.pose, animation.shapeWeights[node]);
       if (object < 0 || objectNode !== object) {
         objectNode = object;
-        values.setObject(world);
+        values.setObject(
+          world,
+          object < 0 ? undefined : (inverses[object] ??= { matrix: new Float32Array(16), sign: 1, known: false }),
+        );
       }
       // Only the side of the determinant matters to three.js, which draws a negative one with clockwise front faces:
       // Unity's front, unless the object is mirrored. The shaders have their own matrices.
-      mesh.matrixWorld.elements[10] = world.determinant() < 0 ? 1 : -1;
+      mesh.matrixWorld.elements[10] = values.worldTransformParams[3] === -1 ? 1 : -1;
       mesh.renderOrder = vivifyRenderOrder(
         draw.queue,
         (particle === undefined ? position.setFromMatrixPosition(world) : position.copy(particle.center)).distanceTo(
@@ -1343,8 +1409,11 @@ export class VivifyScene {
         firstIndex + i,
         animation.nodes[node]?.sorting,
       );
-      if (draw.caster && (draw.castShadows ?? 0) > 0 && this.shadowMasks.some((mask) => isSeen(mask, layer)))
-        this.casters.push({ part, world, bounds: part.lightBounds && partBounds(instance, part).clone(), layer });
+      if (draw.caster && (draw.castShadows ?? 0) > 0 && this.shadowMasks.some((mask) => isSeen(mask, layer))) {
+        part.caster ??= { part, world, inverse: inverses[object], bounds: part.lightBounds && new Box3(), layer };
+        part.caster.bounds?.copy(partBounds(instance, part));
+        this.casters.push(part.caster);
+      }
       if (draw.castShadows === SHADOWS_ONLY || (draw.caster && !this.depthRead)) {
         mesh.visible = false;
         continue;
@@ -1359,6 +1428,8 @@ export class VivifyScene {
   private setProbe(instance: Instance, part: Part, values: VivifyGpu['values'], view: VivifyCameraView | undefined) {
     const probe = view?.probe === true ? undefined : this.probes?.pick(partBounds(instance, part));
     part.probe = probe !== undefined && this.probes?.isDrawn(probe) === true ? probe : undefined;
+    if (part.probe === this.valuesProbe) return;
+    this.valuesProbe = part.probe;
     values.setProbe(
       part.probe && {
         intensity: part.probe.settings.intensity,
@@ -1453,6 +1524,7 @@ export class VivifyScene {
     this.particleAssets.clear();
     this.emitting.length = 0;
     this.activeObjects.length = 0;
+    this.frameInstances.length = 0;
     for (const { entries } of this.trailPools.values()) for (const { geometry } of entries) geometry.dispose();
     this.trailPools.clear();
     this.activeTrails.length = 0;
@@ -1534,22 +1606,49 @@ function sampleObject({ instance, start }: AssignedInstance, time: number) {
   return shown;
 }
 
-/** The world matrices of the active nodes, in Unity's space. */
+/** Copies a range and tells whether a value was another one. Object.is: the sign of a zero counts, NaN is equal to NaN. */
+function keep(to: Float32Array | number[], from: ArrayLike<number>, start: number, count: number) {
+  let changed = false;
+  for (let i = start; i < start + count; i++) {
+    const value = from[i] ?? 0;
+    if (Object.is(to[i], value)) continue;
+    to[i] = value;
+    changed = true;
+  }
+  return changed;
+}
+
+/** The world matrices of the active nodes, in Unity's space. Calculates those whose local values or parent changed. */
 function placeInstance(instance: Instance) {
-  const { animation, worlds, skins, parent: objectParent } = instance;
+  const { animation, worlds, placed, skins, parent: objectParent } = instance;
   const { nodes, active } = animation;
+  const rootParent = objectParent ?? animation.trackParent;
+  const rootMoved = keep(placed.parent, (rootParent ?? noParent).elements, 0, 16);
   let changed = false;
   for (let i = 0; i < nodes.length; i++) {
     const node = nodes[i];
     const world = worlds[i];
+    if (node === undefined || world === undefined) continue;
     // a bone can be inactive
-    if (node === undefined || world === undefined || (active[i] === 0 && skins.length === 0)) continue;
+    if (active[i] === 0 && skins.length === 0) {
+      placed.valid[i] = 0;
+      continue;
+    }
+    let moved = placed.valid[i] === 0 || (node.parent === null ? rootMoved : placed.moved[node.parent] === 1);
+    if (keep(placed.position, animation.position, i * 3, 3)) moved = true;
+    if (keep(placed.rotation, animation.rotation, i * 4, 4)) moved = true;
+    if (keep(placed.scale, animation.scale, i * 3, 3)) moved = true;
+    placed.moved[i] = Number(moved);
+    if (!moved) continue;
+    placed.valid[i] = 1;
+    const inverse = placed.inverses[i];
+    if (inverse !== undefined) inverse.known = false;
     if (skins.length > 0) previousWorld.copy(world);
     position.fromArray(animation.position, i * 3);
     rotation.fromArray(animation.rotation, i * 4);
     scale.fromArray(animation.scale, i * 3);
     world.compose(position, rotation, scale);
-    const parent = node.parent === null ? (objectParent ?? animation.trackParent) : worlds[node.parent];
+    const parent = node.parent === null ? rootParent : worlds[node.parent];
     if (parent !== undefined) world.premultiply(parent);
     if (node.position_only) world.makeTranslation(position.setFromMatrixPosition(world));
     if (skins.length > 0 && !previousWorld.equals(world)) changed = true;

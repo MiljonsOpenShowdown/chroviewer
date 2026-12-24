@@ -45,6 +45,14 @@ const clipValues = () => ({
   zBufferParams: vector(),
 });
 
+/** What follows from the world matrix of an object alone; `known` until that matrix changes. */
+export interface VivifyInverse {
+  matrix: Float32Array;
+  /** The sign of the determinant. */
+  sign: number;
+  known: boolean;
+}
+
 /**
  * Unity's built-in values that change with the frame or the object. The block plans read these arrays, so set the frame
  * and the object before a block is written.
@@ -202,15 +210,26 @@ export class VivifyValues {
     this.setObject(this.viewMatrix);
   }
 
-  /** `world` is in Unity's space. */
-  setObject(world: Matrix4) {
+  /** `world` is in Unity's space. Reads or fills `inverse`. */
+  setObject(world: Matrix4, inverse?: VivifyInverse) {
     const { work } = this;
     world.toArray(this.object);
-    work.copy(world).invert().toArray(this.objectInverse);
+    if (inverse?.known === true) {
+      this.objectInverse.set(inverse.matrix);
+      this.worldTransformParams[3] = inverse.sign;
+    } else {
+      const sign = world.determinant() < 0 ? -1 : 1;
+      work.copy(world).invert().toArray(this.objectInverse);
+      this.worldTransformParams[3] = sign;
+      if (inverse !== undefined) {
+        inverse.matrix.set(this.objectInverse);
+        inverse.sign = sign;
+        inverse.known = true;
+      }
+    }
     work.multiplyMatrices(this.viewMatrix, world).toArray(this.modelView);
     work.multiplyMatrices(this.glViewProjection, world).toArray(this.gl.modelViewProjection);
     work.multiplyMatrices(this.d3dViewProjection, world).toArray(this.d3d.modelViewProjection);
-    this.worldTransformParams[3] = world.determinant() < 0 ? -1 : 1;
   }
 
   /** Both cubemaps are those of one probe; without one its values are those of the default reflection. */
@@ -623,9 +642,10 @@ export function writeVivifyBlock({ template, ops }: VivifyBlockPlan, memory: Viv
   for (let i = 0; i < ops.length; i++) {
     const op = ops[i];
     if (op === undefined) continue;
-    for (let c = 0; c < op.count; c++) {
-      writeWord(memory, base + op.word + c, op.kind, op.source[op.from + c] ?? 0);
-    }
+    const { word, kind, source, from, count } = op;
+    if (kind === 'i' || kind === 'u')
+      for (let c = 0; c < count; c++) writeWord(memory, base + word + c, kind, source[from + c] ?? 0);
+    else for (let c = 0; c < count; c++) memory.floats[base + word + c] = source[from + c] ?? 0;
   }
 }
 

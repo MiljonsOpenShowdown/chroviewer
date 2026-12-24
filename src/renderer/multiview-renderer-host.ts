@@ -2,7 +2,7 @@ import { Color, WebGLRenderer } from 'three';
 
 import type { MapView } from './map-view';
 import { nextRenderDeadline } from './render-frame-pacing';
-import type { RenderPerformanceOptions } from './render-performance';
+import { DEFAULT_MAX_FPS, type RenderPerformanceOptions } from './render-performance';
 import { clampRenderScale } from './render-scale';
 
 export interface MultiviewTile {
@@ -51,7 +51,8 @@ export interface MultiviewRenderStats {
 export function multiviewFrameRate(entries: Iterable<{ performance: RenderPerformanceOptions }>) {
   let rate: number | null = null;
   for (const entry of entries) {
-    rate = Math.min(rate ?? entry.performance.maxFps, entry.performance.maxFps);
+    const maxFps = entry.performance.maxFps ?? DEFAULT_MAX_FPS;
+    rate = Math.min(rate ?? maxFps, maxFps);
   }
   return Math.max(1, rate ?? 1);
 }

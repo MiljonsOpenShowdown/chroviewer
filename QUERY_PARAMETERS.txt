@@ -69,7 +69,9 @@ showcase=true                 Hide gameplay notes, bombs, arcs, chains, and inte
                               Without showcaseConfig, an ordinary map= source is loaded.
                               With showcaseConfig, the configured showcase owns map loading.
 qualityPreset=broadcast       Apply the optimized broadcast defaults listed below.
-maxFps=1..240                 Maximum render frame rate. Broadcast default: 60.
+maxFps=1..240                 Maximum render frame rate. Without it a single view draws at the
+                              screen's refresh rate and multiview at up to 120. Broadcast
+                              default: 60.
 look=classic|game             game draws bloom, fog, mirrors and lights like BeatLeader's web replayer.
                               Default game; classic is the old look. Read once when the page opens; also on /br.
 graphicsQuality=none|low|medium|high
@@ -89,6 +91,11 @@ worldParticles=true|false     Dust, stars and other particles of the environment
                               tile settings and viewer-settings messages.
 worldSmoke=true|false         Smoke of the environment. Default true, also in the broadcast
                               preset. Works in the same places.
+cinema=true|false             Video of maps with a Cinema file (cinema-video.json),
+                              without sound. It comes from ytproxy.beatleader.pro, or
+                              from the video link in the map. Default true, also in the
+                              broadcast preset, but there the screen has no glow in the
+                              fog. Works in the same places.
 noteSpawnLight=true|false     Coloured light beam where a note appears. Only the game look
                               has it. Default true, also in the broadcast preset; false on
                               /overlay. Works in the same places.

@@ -92,6 +92,10 @@ export function useViewerSettingsSync({
   }, [settings.worldParticles]);
 
   useEffect(() => {
+    viewerRef.current?.view.setCinema(settings.cinema);
+  }, [settings.cinema]);
+
+  useEffect(() => {
     viewerRef.current?.view.setPreviewNotesLookAtPlayer(settings.previewNotesLookAtPlayer);
   }, [settings.previewNotesLookAtPlayer]);
 

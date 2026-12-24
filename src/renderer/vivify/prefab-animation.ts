@@ -277,6 +277,8 @@ export class PrefabAnimation {
   ];
   private readonly start: number;
   private readonly end: number;
+  /** Whether the pose is the one of a prefab without animators, which only its tracks move. */
+  private steady = false;
   /** By node: where its blend shapes start in a pose. */
   private readonly shapeStarts: number[] = [];
 
@@ -357,8 +359,19 @@ export class PrefabAnimation {
   /** False before the spawn and from DestroyObject on; the arrays then keep older values. */
   sample(songTime: number) {
     if (songTime < this.start || songTime >= this.end) return false;
-    const { pose } = this;
-    copyPose(pose, this.rest);
+    const { pose, rest } = this;
+    if (this.steady) {
+      if (this.placeRoot === undefined) return true;
+      for (let i = 0; i < 4; i++) pose.rotation[i] = at(rest.rotation, i);
+      for (let i = 0; i < 3; i++) {
+        pose.position[i] = at(rest.position, i);
+        pose.scale[i] = at(rest.scale, i);
+      }
+      this.trackParent = this.placeRoot(pose, songTime);
+      normalize(pose.rotation, 0);
+      return true;
+    }
+    copyPose(pose, rest);
     this.trackParent = this.placeRoot?.(pose, songTime);
     for (const animator of this.animators) this.apply(animator, songTime - this.start);
     bakeEulers(pose);
@@ -379,6 +392,7 @@ export class PrefabAnimation {
       const slot = this.materialSlots[i];
       if (slot !== undefined) slot.material = at(pose.slots, i);
     }
+    this.steady = this.animators.length === 0;
     return true;
   }
 

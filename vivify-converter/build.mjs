@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Builds src/renderer/vivify/vivify-{converter,particles}.wasm. Needs rustup and node
 import { execFileSync } from 'node:child_process';
-import { copyFileSync, mkdirSync } from 'node:fs';
+import { copyFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -17,16 +17,37 @@ const which = (tool) => execFileSync('rustup', ['which', tool], { cwd: crate, en
 const cargoHome = process.env.CARGO_HOME ?? join(homedir(), '.cargo');
 const rustflags = [`--remap-path-prefix=${cargoHome}=cargo`, `--remap-path-prefix=${crate}=vivify-converter`];
 
-execFileSync(which('cargo'), ['build', '--workspace', '--release', '--locked', '--target', 'wasm32-unknown-unknown'], {
-  cwd: crate,
-  stdio: 'inherit',
-  env: {
-    ...process.env,
-    RUSTC: which('rustc'),
-    CARGO_ENCODED_RUSTFLAGS: rustflags.join('\x1f'),
-    CARGO_TARGET_DIR: join(crate, 'target'),
-  },
-});
+const env = {
+  ...process.env,
+  RUSTC: which('rustc'),
+  CARGO_ENCODED_RUSTFLAGS: rustflags.join('\x1f'),
+  CARGO_TARGET_DIR: join(crate, 'target'),
+};
+const cargo = (args, stdout) =>
+  execFileSync(which('cargo'), args, { cwd: crate, env, stdio: ['ignore', stdout, 'inherit'], encoding: 'utf8' });
+
+// bsr-vivify stops at varying location 15, a limit of WebGPU. WebGL2 links varyings by name, so a copy of the
+// dependencies takes all 32 registers of D3D
+const vendor = join(crate, 'target/vendor');
+const vendorConfig = join(crate, 'target/vendor.toml');
+writeFileSync(vendorConfig, cargo(['vendor', '--locked', vendor], 'pipe'));
+for (const [name, limits] of [
+  ['stage.rs', 3],
+  ['geometry.rs', 2],
+]) {
+  const path = join(vendor, 'bsr-vivify/src/shader/dxbc', name);
+  const source = readFileSync(path, 'utf8');
+  const limit = /(?<=\b[lov] (?:>=|<) )16\b/g;
+  if (source.match(limit)?.length !== limits) throw new Error(`${name}: the varying limits are not as expected`);
+  writeFileSync(path, source.replace(limit, '32'));
+}
+// cargo refuses a changed copy by its checksums
+writeFileSync(join(vendor, 'bsr-vivify/.cargo-checksum.json'), '{"files":{}}');
+
+cargo(
+  ['build', '--workspace', '--release', '--locked', '--target', 'wasm32-unknown-unknown', '--config', vendorConfig],
+  'inherit',
+);
 
 const folder = join(crate, '../src/renderer/vivify');
 mkdirSync(folder, { recursive: true });

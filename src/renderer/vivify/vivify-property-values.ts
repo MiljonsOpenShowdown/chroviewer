@@ -80,7 +80,7 @@ export class VivifyPropertyValues {
     let writes = this.materials.get(material);
     if (writes === undefined) {
       const entry = this.pack.materials[material];
-      writes = vivifyMaterialWrites(this.map, this.assets.get(material) ?? '', (property) =>
+      writes = vivifyMaterialWrites(this.map, this.assets.get(entry?.source ?? material) ?? '', (property) =>
         vivifySaves(entry, property),
       );
       this.materials.set(material, writes);

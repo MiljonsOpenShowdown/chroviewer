@@ -156,6 +156,7 @@ const searchKeyAliases = new Map(
     notedebris: 'noteDebris',
     worldsmoke: 'worldSmoke',
     worldparticles: 'worldParticles',
+    cinema: 'cinema',
     outputwidth: 'outputWidth',
     outputheight: 'outputHeight',
     camera: 'camera',

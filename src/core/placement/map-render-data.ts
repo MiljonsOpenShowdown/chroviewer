@@ -164,6 +164,7 @@ export interface MapRenderData {
   variableNjs?: boolean;
   movementStateAt?: (beat: number, target?: SpawnState) => SpawnState;
   vivify?: Difficulty['vivify'];
+  cinema?: Difficulty['cinema'];
   /** Matches replay cuts to the tracks and colour of their map objects for Vivify debris. */
   vivifyDebrisNotes?: WeakMap<ReplayNoteEvent, NoteInstance | ChainLinkInstance>;
 }
@@ -643,6 +644,7 @@ function buildMapRenderDataForPlayers(
     variableNjs,
     movementStateAt: (beat, target) => provider.stateAt(beat, target),
     vivify: difficulty.vivify,
+    cinema: difficulty.cinema,
   };
   if (difficulty.vivify?.assigns.some(({ slot }) => slot.endsWith('Debris')) === true) {
     data.vivifyDebrisNotes = new WeakMap();

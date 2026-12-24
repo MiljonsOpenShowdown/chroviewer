@@ -65,7 +65,7 @@ UNSHADOWED.needsUpdate = true;
 
 /** The converter's log lines about what is drawn: materials, shaders, textures, text, meshes, animations, videos. */
 const CONVERTER_LOG =
-  /^(material|texture|render texture|text|mesh|collider mesh|animation clip|animator controller|controller|clip|avatar|videos?:?|prefab components:) |^\S.* pass \d+(:| \()|: UsePass | keywords \[/;
+  /^(material|texture|render texture|text|sprite|mesh|collider mesh|animation clip|animator controller|controller|clip|avatar|videos?:?|prefab components:) |^\S.* pass \d+(:| \()|: UsePass | keywords \[/;
 
 /** What Graphics.Blit sets for its source. */
 export const BLIT_PROPERTIES = ['_MainTex_TexelSize', '_MainTex_ST'] as const;
@@ -863,11 +863,15 @@ export class VivifyGpu {
     return program !== undefined && gl.getProgramParameter(program, gl.LINK_STATUS) === true;
   }
 
-  /** Draws a triangle with each shader and geometry: drivers finish both at their first draw. */
+  /**
+   * Draws a triangle with each shader and geometry: drivers finish both at their first draw. ShadowCaster passes draw
+   * without colour, as in the depth texture and the shadow maps: a driver can make another program for that.
+   */
   private async warmUp(step: ReturnType<typeof vivifyLoadSteps>) {
     const { renderer } = this;
     const gl = renderer.getContext() as WebGL2RenderingContext;
     const target = new WebGLRenderTarget(1, 1, { stencilBuffer: true });
+    const depthTarget = new WebGLRenderTarget(1, 1);
     const scene = new Scene();
     const camera = new PerspectiveCamera();
     const mesh = new Mesh();
@@ -880,8 +884,12 @@ export class VivifyGpu {
     const bindings = Math.max(0, ...[...this.shaders.values()].map((shader) => shader?.blocks.length ?? 0));
     const drawn = new Set<string>();
     try {
-      const blits = [...this.blits.values()].flat().map(({ shader }) => ({ shader, geometry: this.blitQuad }));
-      for (const { shader, geometry } of [...this.draws.values(), ...this.trailDraws.values(), blits].flat()) {
+      const blits = [...this.blits.values()].flat().map(({ shader }) => ({
+        shader,
+        geometry: this.blitQuad,
+        caster: false,
+      }));
+      for (const { shader, geometry, caster } of [...this.draws.values(), ...this.trailDraws.values(), blits].flat()) {
         const key = `${String(shader.material.id)}/${String(geometry.id)}`;
         if (drawn.has(key)) continue;
         drawn.add(key);
@@ -892,7 +900,8 @@ export class VivifyGpu {
         const previous = renderer.getRenderTarget();
         const { start, count } = geometry.drawRange;
         geometry.setDrawRange(start, Math.min(3, count));
-        renderer.setRenderTarget(target);
+        renderer.setRenderTarget(caster ? depthTarget : target);
+        if (caster) gl.drawBuffers([gl.NONE]);
         renderer.render(scene, camera);
         renderer.setRenderTarget(previous);
         geometry.setDrawRange(start, count);
@@ -902,6 +911,7 @@ export class VivifyGpu {
     } finally {
       gl.deleteBuffer(zeros);
       target.dispose();
+      depthTarget.dispose();
     }
     return true;
   }

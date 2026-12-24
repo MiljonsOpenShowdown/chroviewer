@@ -7,6 +7,7 @@ import {
   usesLegacyNoodleV2Semantics,
 } from '../../core/beatmap/info';
 import type { Difficulty } from '../../core/beatmap/types';
+import { createCinemaMap } from '../../core/cinema';
 import { convertLegacyScoreSaberReplay } from '../../core/replay/legacy-scoresaber';
 import type { Replay } from '../../core/replay/types';
 import { createVivifyMap } from '../../core/vivify-data';
@@ -106,6 +107,11 @@ export async function parseMapPackage(
   const fileTexts = await Promise.all(textFiles.map(async (file) => ({ name: file.name, text: await file.text() })));
   for (const { name, text } of fileTexts) texts.set(name.toLowerCase(), text);
 
+  // Not among the files that are read for a replay
+  const cinemaFile = files.find((file) => /^(?:cinema|theater)-video\.json$/i.test(file.name));
+  const cinemaText = await cinemaFile?.text().catch(() => undefined);
+  const cinemaListed = info.difficultySets.some((set) => set.difficulties.some((entry) => entry.listsCinema));
+
   const coverFile =
     info.coverImageFilename === ''
       ? undefined
@@ -138,13 +144,16 @@ export async function parseMapPackage(
         if (replayMatch) convertLegacyScoreSaberReplay(replay, difficulty, info.beatsPerMinute);
         if (infoDifficulty.requiresVivify)
           difficulty.vivify = createVivifyMap(text, difficulty.bpmEvents, info, files, difficulty.noodle);
+        const environmentId = environmentNameForDifficulty(info, infoDifficulty);
+        if (cinemaText !== undefined && (!cinemaListed || infoDifficulty.listsCinema === true))
+          difficulty.cinema = createCinemaMap(cinemaText, environmentId);
         const mapScheme = colorSchemeForDifficulty(info, infoDifficulty);
         return {
           key,
           label,
           difficulty,
           infoDifficulty,
-          environmentId: environmentNameForDifficulty(info, infoDifficulty),
+          environmentId,
           replayEnvironmentId:
             replayMatch && replay.metadata.environment !== '' ? replay.metadata.environment : undefined,
           colorScheme: mapScheme,

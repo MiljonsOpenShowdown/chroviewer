@@ -396,6 +396,11 @@ export class VivifyBlits {
     return [...candidates].filter((at) => at >= firstMissing).sort((a, b) => a - b);
   }
 
+  /** Whether the map has a Blit at any time. */
+  get hasBlits() {
+    return this.blits.length > 0;
+  }
+
   has(order: VivifyBlitOrder, mainOnly = false) {
     return this.active.some((step) => step.order === order && (!mainOnly || step.destination === undefined));
   }

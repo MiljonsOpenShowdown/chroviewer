@@ -335,11 +335,15 @@ function parseVivifyEvents(
           (typeof value === 'number' ? [value] : value) as BeatmapCustomDataValue,
           definitions,
         );
+        // a category inside the other one: the game knows no such names
+        if (category === 'qualitySettings' && (key === 'qualitySettings' || key === 'renderSettings')) continue;
         // the game has it off
         if (category === 'renderSettings' && key === 'fog' && (value === 0 || value === false)) continue;
         // no effect: Unity reads it for ambient light from a skybox only (see the mode below), and lens flares need a
         // FlareLayer, which no camera of the game has
         if (category === 'renderSettings' && /^(ambientIntensity|flareStrength|flareFadeSpeed)$/.test(key)) continue;
+        // the viewer has its own smoothing
+        if (category === 'qualitySettings' && key === 'antiAliasing') continue;
         // Stable Fit, the only one here
         if (category === 'qualitySettings' && key === 'shadowProjection' && value === 1) continue;
         if ((name === undefined && fogName === undefined && quality === undefined) || points.length === 0) {

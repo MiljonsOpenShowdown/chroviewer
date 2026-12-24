@@ -2,10 +2,14 @@
 //! Vivify map bundles to a BSRVIVPK pack plus GLSL ES 3.00 programs, over a plain C ABI.
 
 mod components;
+mod container;
 mod geometry;
 mod glsl;
 mod point_shadows;
+mod renderers;
+mod sprites;
 mod tessellation;
+mod text_mesh;
 
 use std::cell::RefCell;
 
@@ -80,7 +84,13 @@ pub unsafe extern "C" fn begin(
             .and_then(|request| {
                 let (components, point_shadows) = Components::read(win, &request);
                 state.point_shadows = point_shadows;
-                Ok((convert::begin(win, &request, &now)?, components))
+                let named = components.renderers.name_assets(win, &request);
+                let named = named.and_then(|(win, request)| convert::begin(&win, &request, &now).ok());
+                let conversion = match named {
+                    Some(conversion) => conversion,
+                    None => convert::begin(win, &request, &now)?,
+                };
+                Ok((conversion, components))
             })
             .map(|conversion| state.conversion = Some(conversion));
         status(state, result)

@@ -25,6 +25,7 @@ import {
 import type { VivifyShadowSettings } from '../../core/vivify-data';
 import { DEPTH_TEXTURE_LAYER } from '../mirror/planar-mirror';
 import { POST_BLOOM_VERT } from '../post-bloom/shaders';
+import { compileFor } from '../warm-up';
 import type { VivifyLight } from './pack';
 
 /** The QualitySettings of the game: hard shadows, High, one cascade. */
@@ -243,6 +244,10 @@ export class VivifyShadows {
     this.map = Object.assign(new WebGLRenderTarget(1, 1, { format: RedFormat, depthTexture }), { depthTexture });
     this.quad.frustumCulled = false;
     this.casterCamera.layers.set(DEPTH_TEXTURE_LAYER);
+  }
+
+  compile(renderer: WebGLRenderer) {
+    compileFor(renderer, this.map, this.quad, this.quadCamera);
   }
 
   /** Draws the visible casters, then the light of each pixel of `depth`, which is the camera's. */

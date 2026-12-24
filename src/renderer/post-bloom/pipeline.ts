@@ -34,6 +34,7 @@ import { AFTER_SCREEN_DISPLACEMENT_LAYER, SCREEN_DISPLACEMENT_LAYER } from '../m
 import { MULTISAMPLE_DEPTH_STENCIL_RESOLVE_OPTIONS } from '../platform';
 import type { VivifyBlits } from '../vivify/vivify-blits';
 import type { VivifyGrabs } from '../vivify/vivify-grabs';
+import { compileFor } from '../warm-up';
 import { blueNoiseData } from './blue-noise';
 import {
   GAME_BLOOM_DOWNSAMPLE_FRAG,
@@ -143,6 +144,7 @@ export class PostBloomPipeline {
   private readonly previousScissor = new Vector4();
   private layout = postBloomLayout(1, 1);
   private hasGameFormat = false;
+  private hasBlitPrograms = false;
   private noiseFrame = 0;
 
   readonly screenDisplacementTexture = { value: this.screenDisplacementTarget.texture };
@@ -523,6 +525,20 @@ export class PostBloomPipeline {
       if (renderer.getRenderTarget() !== previousTarget || previousTarget !== null)
         renderer.setRenderTarget(previousTarget);
       renderer.autoClear = previousAutoClear;
+    }
+    if (!this.hasBlitPrograms && blits?.hasBlits === true) this.compileForBlits(renderer);
+  }
+
+  /** With Blits the main effect goes into a target, and copies go there and to the canvas. */
+  private compileForBlits(renderer: WebGLRenderer) {
+    this.hasBlitPrograms = true;
+    for (const [material, target] of [
+      [this.compositeMaterial, this.sceneTarget],
+      [this.copyMaterial, this.sceneTarget],
+      [this.copyMaterial, null],
+    ] as const) {
+      this.passMesh.material = material;
+      compileFor(renderer, target, this.passScene, this.passCamera);
     }
   }
 

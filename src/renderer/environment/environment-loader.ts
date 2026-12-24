@@ -24,10 +24,14 @@ import { buildEnvironmentScene } from './environment-scene-builder';
 import type { EnvironmentMaterialContext } from './materials/material-context';
 import type { EnvironmentData } from './types';
 
+/** Returns a changed copy; runs after Chroma's changes. */
+type EnvironmentEdit = (data: EnvironmentData) => EnvironmentData;
+
 export function buildEnvironment(
   data: EnvironmentData,
   materialContext: EnvironmentMaterialContext,
   chromaEnvironment?: ChromaEnvironmentData,
+  edit?: EnvironmentEdit,
 ): LoadedEnvironment {
   const variant =
     chromaEnvironment === undefined
@@ -40,6 +44,7 @@ export function buildEnvironment(
           source: undefined,
         }
       : buildChromaEnvironmentVariant(data, chromaEnvironment);
+  if (edit !== undefined) variant.data = edit(variant.data);
   const scene = buildEnvironmentScene(variant.data, materialContext, chromaEnvironment !== undefined);
   const lighting = buildEnvironmentLighting(variant.data, materialContext, scene);
   const reflections = (materialContext.gameStage === undefined ? buildEnvironmentReflections : buildTubeCollisions)(
@@ -181,6 +186,7 @@ async function loadGameStage(
   materialContext: EnvironmentMaterialContext,
   signal?: AbortSignal,
   chromaEnvironment?: ChromaEnvironmentData,
+  edit?: EnvironmentEdit,
 ) {
   const { data, textures, bakedReflectionProbe, gameStage, dispose } = await loadGameStageAssets(id, signal);
   try {
@@ -194,6 +200,7 @@ async function loadGameStage(
         gameStage: { ...gameStage, spectrum: { value: new Float32Array(64) } },
       },
       chromaEnvironment,
+      edit,
     );
     const disposeEnvironment = environment.dispose;
     environment.dispose = () => {
@@ -213,12 +220,13 @@ export async function loadEnvironment(
   signal?: AbortSignal,
   chromaEnvironment?: ChromaEnvironmentData,
   look: RendererLook = 'classic',
+  edit?: EnvironmentEdit,
 ) {
   let gameStageError: string | undefined;
   if (look === 'game') {
     if (gameStagePack(id) !== undefined) {
       try {
-        return await loadGameStage(id, materialContext, signal, chromaEnvironment);
+        return await loadGameStage(id, materialContext, signal, chromaEnvironment, edit);
       } catch (error) {
         signal?.throwIfAborted();
         gameStageError = `the game stage of ${id} did not load (${error instanceof Error ? error.message : String(error)}), the classic stage is shown`;
@@ -243,6 +251,7 @@ export async function loadEnvironment(
         bakedReflectionProbe: assets.bakedReflectionProbe,
       },
       chromaEnvironment,
+      edit,
     );
     const disposeEnvironment = environment.dispose;
     function dispose() {
