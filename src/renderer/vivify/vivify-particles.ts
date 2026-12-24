@@ -1,17 +1,7 @@
 // Ported from BeatLeader-Replayer (GPL-3.0-or-later), crates/bsr-engine/src/vivify/{particles,instances,anim}/ and crates/bsr-vivify/src/runtime/clip.rs, changed for WebGL2/three.js
-// ParticleSystems of prefabs. vivify-particles.wasm simulates them and builds the geometry for one camera; the
+// ParticleSystems of prefabs. vivify-particles.wasm simulates them, vivify-particles-gpu.ts makes the vertices; the
 // meshes, materials and shaders are those of the rest of the scene. Positions are in Unity's world space.
-import {
-  BufferAttribute,
-  BufferGeometry,
-  DynamicDrawUsage,
-  InterleavedBuffer,
-  InterleavedBufferAttribute,
-  Matrix4,
-  Quaternion,
-  Sphere,
-  Vector3,
-} from 'three';
+import { type BufferGeometry, Matrix4, Quaternion, Vector3, type WebGLRenderer } from 'three';
 
 import type { VivifyPrefabEvent } from '../../core/vivify-data';
 import {
@@ -24,7 +14,8 @@ import {
 } from './animator-plan';
 import type { VivifyAnimatorState, VivifyClip, VivifyNode, VivifyPack } from './pack';
 import { PrefabAnimation, type VivifyRootPlacement } from './prefab-animation';
-import { attributeOffset, vivifyMesh } from './vivify-geometry';
+import { vivifyMesh } from './vivify-geometry';
+import { VivifyParticleGpu, type VivifyParticleShape, VivifyParticleSlot } from './vivify-particles-gpu';
 import particlesUrl from './vivify-particles.wasm?url';
 
 type MeshRef = VivifyPack['prefabs'][string][number]['renderers'][number]['mesh'];
@@ -77,14 +68,21 @@ interface Exports {
   alloc: (length: number) => number;
   free: (pointer: number, length: number) => void;
   create: (pointer: number, length: number) => number;
-  mesh: (vertices: number, floats: number, indices: number, count: number) => number;
-  draw: (instance: number, node: number, trail: number, sort: number, x: number, y: number, z: number) => number;
-  add_mesh: (slot: number, mesh: number) => void;
+  draw: (
+    instance: number,
+    node: number,
+    trail: number,
+    sort: number,
+    meshes: number,
+    x: number,
+    y: number,
+    z: number,
+  ) => number;
   curve: (instance: number, node: number, kind: number, values: number, length: number, flags: number) => void;
   poses: (instance: number) => number;
   set_active: (instance: number, active: number) => void;
   simulate: (time: number) => void;
-  expand: (camera: number) => void;
+  expand: (slot: number, camera: number) => void;
   slot_ptr: (slot: number, what: number) => number;
   slot_len: (slot: number, what: number) => number;
   records: (slot: number) => number;
@@ -226,28 +224,35 @@ function lastRise(clip: VivifyClip, state: VivifyAnimatorState, keys: Float32Arr
   }
 }
 
-/** The animator time at which the node or a parent was last switched on; 0 for on from the spawn. */
-function activation(pack: VivifyPack, nodes: readonly VivifyNode[], node: number, elapsed: number) {
-  let best = 0;
-  for (let k: number | null = node; k !== null; k = nodes[k]?.parent ?? null) {
-    for (const { animator } of nodes) {
-      if (animator === null || !animator.enabled) continue;
-      for (const [path, target] of animator.paths) {
-        if (target !== k) continue;
-        for (const layer of pack.controllers[animator.controller ?? -1]?.layers ?? []) {
-          const state = layer.states[layer.default_state];
-          const clip = pack.clips[state?.clip ?? -1];
-          if (layer.weight <= 0 || state === undefined || clip === undefined) continue;
-          for (const curve of clip.curves) {
-            if (curve.path !== path || curve.target !== 'Active') continue;
-            best = Math.max(best, lastRise(clip, state, pack.floats(curve.keys), elapsed) ?? 0);
-          }
-        }
-      }
+interface Switch {
+  clip: VivifyClip;
+  state: VivifyAnimatorState;
+  keys: Float32Array;
+}
+
+/** The animator curves that switch the node or a parent on and off. */
+function switches(pack: VivifyPack, nodes: readonly VivifyNode[], node: number) {
+  const found: Switch[] = [];
+  const parents = new Set<number>();
+  for (let k: number | null = node; k !== null; k = nodes[k]?.parent ?? null) parents.add(k);
+  for (const { animator } of nodes) {
+    if (animator === null || !animator.enabled) continue;
+    const paths = new Set(animator.paths.flatMap(([path, target]) => (parents.has(target) ? [path] : [])));
+    if (paths.size === 0) continue;
+    for (const layer of pack.controllers[animator.controller ?? -1]?.layers ?? []) {
+      const state = layer.states[layer.default_state];
+      const clip = pack.clips[state?.clip ?? -1];
+      if (layer.weight <= 0 || state === undefined || clip === undefined) continue;
+      for (const { path, target, keys } of clip.curves)
+        if (target === 'Active' && paths.has(path)) found.push({ clip, state, keys: pack.floats(keys) });
     }
   }
-  return best;
+  return found;
 }
+
+/** The animator time at which a node or a parent was last switched on; 0 for on from the spawn. */
+const activation = (curves: readonly Switch[], elapsed: number) =>
+  Math.max(0, ...curves.map(({ clip, state, keys }) => lastRise(clip, state, keys, elapsed) ?? 0));
 
 /** One particle property of a node over the animator's time, or undefined where no curve drives it. */
 function sampleProperty(
@@ -340,90 +345,14 @@ function writePose(
   out[at + 19] = Number(active);
 }
 
-/** The geometry of one system's particles or trails, shared by the passes of its material. */
-export class VivifyParticleSlot {
-  geometry = new BufferGeometry();
-  /** The mean of the live particles. */
-  readonly center = new Vector3();
-  private vertices: InterleavedBuffer | null = null;
-  private indices: BufferAttribute | null = null;
-  private readonly inputs = new Map<string, number>();
-
-  constructor(
-    readonly slot: number,
-    readonly instance: number,
-    readonly node: number,
-    readonly trail: boolean,
-  ) {}
-
-  /** Adds the vertex inputs of one more shader, given as a geometry with those attributes. */
-  addInputs(template: BufferGeometry) {
-    for (const [name, attribute] of Object.entries(template.attributes)) {
-      const location = Number(/\d+$/.exec(name)?.[0]);
-      // the particle vertices are floats; an integer attribute is that of another user of the template
-      if (!(attribute.array instanceof Int32Array) && !Number.isNaN(location)) this.inputs.set(name, location);
-    }
-  }
-
-  fill(vertices: Float32Array, indices: Uint32Array) {
-    if (
-      this.vertices === null ||
-      this.indices === null ||
-      vertices.length > this.vertices.array.length ||
-      indices.length > this.indices.array.length
-    )
-      this.allocate(vertices.length, indices.length);
-    const { vertices: buffer, indices: index } = this;
-    if (buffer === null || index === null) return;
-    (buffer.array as Float32Array).set(vertices);
-    (index.array as Uint32Array).set(indices);
-    for (const [target, length] of [
-      [buffer, vertices.length],
-      [index, indices.length],
-    ] as const) {
-      // a length of 0 would upload the whole array
-      if (length === 0) continue;
-      target.clearUpdateRanges();
-      target.addUpdateRange(0, length);
-      target.needsUpdate = true;
-    }
-    this.geometry.setDrawRange(0, indices.length);
-  }
-
-  get count() {
-    return this.geometry.drawRange.count === Infinity ? 0 : this.geometry.drawRange.count;
-  }
-
-  private allocate(vertexFloats: number, indexCount: number) {
-    const vertices = 2 ** Math.ceil(Math.log2(Math.max(vertexFloats / VERTEX_FLOATS, 64)));
-    const indices = 2 ** Math.ceil(Math.log2(Math.max(indexCount, 64)));
-    // three.js keeps the GPU buffers of a geometry until it is disposed
-    this.geometry.dispose();
-    const geometry = new BufferGeometry();
-    this.vertices = new InterleavedBuffer(new Float32Array(vertices * VERTEX_FLOATS), VERTEX_FLOATS);
-    this.vertices.setUsage(DynamicDrawUsage);
-    for (const [name, location] of this.inputs) {
-      const size = location <= 1 ? 3 : 4;
-      geometry.setAttribute(name, new InterleavedBufferAttribute(this.vertices, size, attributeOffset(location) / 4));
-    }
-    this.indices = new BufferAttribute(new Uint32Array(indices), 1);
-    this.indices.setUsage(DynamicDrawUsage);
-    geometry.setIndex(this.indices);
-    geometry.boundingSphere = new Sphere();
-    this.geometry = geometry;
-  }
-
-  dispose() {
-    this.geometry.dispose();
-  }
-}
-
 interface ParticleInstance {
   handle: number;
   event: VivifyPrefabEvent;
   /** For the poses of past times. */
   past: PrefabAnimation;
   emitters: number[];
+  /** By emitter. */
+  switches: Switch[][];
   systems: { node: number; trail: boolean; rate: number }[];
   slots: Map<string, VivifyParticleSlot>;
   cache: Map<number, Float32Array | null>;
@@ -437,6 +366,8 @@ export interface VivifyParticlePose {
   worlds: Matrix4[];
 }
 
+type ParticleRenderer = Pick<WebGLRenderer, 'getContext' | 'state'>;
+
 let compiled: Promise<WebAssembly.Module> | undefined;
 
 async function compile() {
@@ -449,12 +380,14 @@ async function compile() {
 export class VivifyParticles {
   private readonly instances: ParticleInstance[] = [];
   private readonly slots: VivifyParticleSlot[] = [];
-  private readonly meshes = new Map<string, number>();
+  private readonly shapes = new Map<string, VivifyParticleShape | undefined>();
+  private readonly gpu: VivifyParticleGpu;
   private readonly camera: number;
+  private readonly view = new Float32Array(CAMERA_FLOATS);
   private time = Number.NaN;
   private readonly reported = new Set<string>();
 
-  static async load(pack: VivifyPack, module?: WebAssembly.Module) {
+  static async load(pack: VivifyPack, renderer: ParticleRenderer, module?: WebAssembly.Module) {
     if (module === undefined) {
       compiled ??= compile().catch((error: unknown) => {
         compiled = undefined;
@@ -468,14 +401,16 @@ export class VivifyParticles {
           particles?.history(instance, node, time, out >>> 0) ?? 0,
       },
     });
-    particles = new VivifyParticles(pack, exports as unknown as Exports);
+    particles = new VivifyParticles(pack, renderer, exports as unknown as Exports);
     return particles;
   }
 
   private constructor(
     private readonly pack: VivifyPack,
+    renderer: ParticleRenderer,
     private readonly wasm: Exports,
   ) {
+    this.gpu = new VivifyParticleGpu(renderer);
     this.camera = wasm.alloc(CAMERA_FLOATS * 4) >>> 0;
   }
 
@@ -522,6 +457,7 @@ export class VivifyParticles {
       event,
       past: new PrefabAnimation(this.pack, event, inputs, placeRoot),
       emitters,
+      switches: emitters.map((node) => switches(this.pack, nodes, node)),
       systems,
       slots: new Map(),
       cache: new Map(),
@@ -614,15 +550,15 @@ export class VivifyParticles {
     return [{ kind: 'tris', positions, indices: [...data.indices] }];
   }
 
-  /** The id of a particle mesh in the module, or -1. */
+  /** A mesh for particles; undefined for one without triangles. */
   private particleMesh(ref: MeshRef | undefined) {
-    if (ref === undefined) return -1;
+    if (ref === undefined) return undefined;
     const key = JSON.stringify(ref);
-    let id = this.meshes.get(key);
-    if (id === undefined) {
-      const data = vivifyMesh(this.pack, ref);
-      const submesh = data?.submeshes.find(([, count]) => count > 0);
-      if (data === undefined || submesh === undefined) return -1;
+    if (this.shapes.has(key)) return this.shapes.get(key);
+    const data = vivifyMesh(this.pack, ref);
+    const submesh = data?.submeshes.find(([, count]) => count > 0);
+    let shape: VivifyParticleShape | undefined;
+    if (data !== undefined && submesh !== undefined) {
       const floats = new Float32Array(data.vertices.buffer, data.vertices.byteOffset, data.vertexCount * VERTEX_FLOATS);
       const vertices = new Float32Array(data.vertexCount * 8);
       for (let i = 0; i < data.vertexCount; i++) {
@@ -631,13 +567,13 @@ export class VivifyParticles {
         vertices.set(floats.subarray(from + 14, from + 16), i * 8 + 6);
       }
       const [first, count, baseVertex] = submesh;
-      const indices = data.indices.slice(first, first + count).map((index) => index + baseVertex);
-      id = this.pass(vertices, (at) =>
-        this.pass(indices, (indexAt) => this.wasm.mesh(at, vertices.length, indexAt, indices.length)),
+      shape = this.gpu.shape(
+        vertices,
+        data.indices.slice(first, first + count).map((index) => index + baseVertex),
       );
-      this.meshes.set(key, id);
     }
-    return id;
+    this.shapes.set(key, shape);
+    return shape;
   }
 
   /**
@@ -657,18 +593,26 @@ export class VivifyParticles {
       const renderer = particle.tag.renderer ?? {};
       const mode = renderer.m_RenderMode ?? 0;
       const meshes =
-        mode === 4 && !trail ? particle.meshes.map((ref) => this.particleMesh(ref)).filter((id) => id >= 0) : [];
+        mode === 4 && !trail
+          ? particle.meshes.map((ref) => this.particleMesh(ref)).filter((shape) => shape !== undefined)
+          : [];
       if (trail ? !system.trail : mode === 5 || (mode === 4 && meshes.length === 0)) return undefined;
       const [x = 0, y = 0, z = 0] = renderer.m_Flip ?? [];
-      const id = this.wasm.draw(handle, node, Number(trail), Number(renderer.m_SortMode === 1), x, y, z);
-      for (const mesh of meshes) this.wasm.add_mesh(id, mesh);
-      slot = new VivifyParticleSlot(id, handle, node, trail);
+      const sort = Number(renderer.m_SortMode === 1);
+      const id = this.wasm.draw(handle, node, Number(trail), sort, meshes.length, x, y, z);
+      const shapes = trail ? [this.gpu.trail] : meshes.length > 0 ? meshes : [this.gpu.quad];
+      slot = new VivifyParticleSlot(this.gpu.gl, id, node, shapes, this.output() as number[]);
       instance.slots.set(key, slot);
       this.slots[id] = slot;
       this.time = Number.NaN;
     }
     slot.addInputs(template);
     return slot;
+  }
+
+  /** Makes the shaders after the last `slot`, so that the first frame does not wait for them. */
+  prepare() {
+    for (const slot of this.slots) this.gpu.prepare(slot);
   }
 
   private history(handle: number, node: number, time: number, out: number) {
@@ -695,11 +639,12 @@ export class VivifyParticles {
   }
 
   /**
-   * Fills the slots' geometries for song time `time` and a camera: `cameraWorld` is its matrix in Unity's space
+   * Simulates song time `time` and sets the camera of the next `show`: `cameraWorld` is its matrix in Unity's space
    * (right, up, back and position), `focalX` the projection's x scale. Returns warnings not seen before.
    */
   update(time: number, poses: readonly VivifyParticlePose[], cameraWorld: ArrayLike<number>, focalX: number) {
     const warnings: string[] = [];
+    let changed = time !== this.time;
     // the simulation depends on the time alone, the geometry on the camera too
     if (time !== this.time) {
       this.time = time;
@@ -717,8 +662,9 @@ export class VivifyParticles {
           writePose(out, at, animation, node, world, animation.active[node] === 1);
           out[at + 20] = 0;
         }
-        for (const node of state.emitters)
-          out[node * NODE_FLOATS + 20] = activation(this.pack, animation.nodes, node, time - state.event.time);
+        state.emitters.forEach((node, i) => {
+          out[node * NODE_FLOATS + 20] = activation(state.switches[i] ?? [], time - state.event.time);
+        });
       }
       this.wasm.simulate(time);
       for (const warning of this.output() as string[]) {
@@ -726,25 +672,53 @@ export class VivifyParticles {
         this.reported.add(warning);
       }
     }
-    const camera = new Float32Array(this.wasm.memory.buffer, this.camera, CAMERA_FLOATS);
+    const next = new Float32Array(CAMERA_FLOATS);
     for (let i = 0; i < 3; i++) {
-      camera[i] = cameraWorld[i] ?? 0;
-      camera[3 + i] = cameraWorld[4 + i] ?? 0;
-      camera[6 + i] = -(cameraWorld[8 + i] ?? 0);
-      camera[9 + i] = cameraWorld[12 + i] ?? 0;
+      next[i] = cameraWorld[i] ?? 0;
+      next[3 + i] = cameraWorld[4 + i] ?? 0;
+      next[6 + i] = -(cameraWorld[8 + i] ?? 0);
+      next[9 + i] = cameraWorld[12 + i] ?? 0;
     }
-    camera[12] = focalX;
-    this.wasm.expand(this.camera);
-    const { buffer } = this.wasm.memory;
-    for (const slot of this.slots) {
-      const id = slot.slot;
-      slot.fill(
-        new Float32Array(buffer, this.wasm.slot_ptr(id, 0) >>> 0, this.wasm.slot_len(id, 0) >>> 0),
-        new Uint32Array(buffer, this.wasm.slot_ptr(id, 1) >>> 0, this.wasm.slot_len(id, 1) >>> 0),
-      );
-      slot.center.fromArray(new Float32Array(buffer, this.wasm.slot_ptr(id, 2) >>> 0, 3));
+    next[12] = focalX;
+    if (next.some((value, i) => value !== this.view[i])) {
+      changed = true;
+      this.view.set(next);
+      new Float32Array(this.wasm.memory.buffer, this.camera, CAMERA_FLOATS).set(next);
+      this.gpu.setCamera(cameraWorld);
+    }
+    if (!changed) return warnings;
+    for (const { event, slots } of this.instances) {
+      const over = time < event.time || time >= (event.destroyed ?? Infinity);
+      for (const slot of slots.values()) {
+        slot.count = this.wasm.record_count(slot.slot);
+        slot.shown = false;
+        if (over) this.gpu.release(slot);
+      }
     }
     return warnings;
+  }
+
+  /** Before `flush`, for each slot that is drawn after an `update`. */
+  show(slot: VivifyParticleSlot) {
+    if (slot.shown) return;
+    slot.shown = true;
+    this.wasm.expand(slot.slot, this.camera);
+    slot.center.fromArray(new Float32Array(this.wasm.memory.buffer, this.wasm.slot_ptr(slot.slot, 3) >>> 0, 3));
+    this.gpu.draw(slot);
+  }
+
+  /** Writes the vertices of the shown slots. */
+  flush() {
+    const { wasm } = this;
+    this.gpu.flush(({ slot }) => {
+      const at = (what: number) =>
+        [wasm.memory.buffer, wasm.slot_ptr(slot, what) >>> 0, wasm.slot_len(slot, what) >>> 0] as const;
+      return {
+        floats: new Float32Array(...at(0)),
+        counts: new Uint32Array(...at(1)),
+        order: new Uint32Array(...at(2)),
+      };
+    });
   }
 
   /** The live particles of a slot after `update`: each particle's center. */
@@ -757,6 +731,6 @@ export class VivifyParticles {
   }
 
   dispose() {
-    for (const slot of this.slots) slot.dispose();
+    this.gpu.dispose(this.slots);
   }
 }

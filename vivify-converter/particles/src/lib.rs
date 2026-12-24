@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Ported from BeatLeader-Replayer (GPL-3.0-or-later), crates/bsr-engine/src/vivify/particles/{mod,update}.rs, changed for WebGL2/three.js
 //! The ParticleSystems of Vivify prefab instances over a plain C ABI: `bsr-particles` simulates them,
-//! `expand` builds their geometry. Positions are Unity world space.
+//! `expand` prepares their geometry. Positions are Unity world space.
 
 mod expand;
 mod velocity;
@@ -56,7 +56,6 @@ struct Velocity {
 #[derive(Default)]
 struct State {
     instances: Vec<Instance>,
-    meshes: Vec<expand::Mesh>,
     slots: Vec<expand::Slot>,
     world: Option<Rc<CollisionWorld>>,
     output: Vec<u8>,
@@ -231,33 +230,16 @@ pub unsafe extern "C" fn create(ptr: *const u8, len: usize) -> u32 {
     })
 }
 
-/// A particle mesh, 8 floats per vertex: position, normal, uv. Returns its index.
-///
-/// # Safety
-/// Both pairs are arrays in this module's memory.
-#[no_mangle]
-pub unsafe extern "C" fn mesh(
-    vertices: *const f32,
-    floats: usize,
-    indices: *const u32,
-    count: usize,
-) -> u32 {
-    let vertices = std::slice::from_raw_parts(vertices, floats).to_vec();
-    let indices = std::slice::from_raw_parts(indices, count).to_vec();
-    with(|state| {
-        state.meshes.push(expand::Mesh { vertices, indices });
-        state.meshes.len() as u32 - 1
-    })
-}
-
-/// Draws the particles (`trail` 0) or the trails of a node's system. Returns the slot.
-/// `sort`: far to near (m_SortMode 1). `flip_*`: m_Flip.
+/// Draws the particles (`trail` 0) or the trails of a node's system. Returns the slot; the output is
+/// the `expand::layout` of its custom vertex streams. `sort`: far to near (m_SortMode 1). `meshes`: how
+/// many the particles pick from, 0 for quads. `flip_*`: m_Flip.
 #[no_mangle]
 pub extern "C" fn draw(
     instance: u32,
     node: u32,
     trail: u32,
     sort: u32,
+    meshes: u32,
     flip_x: f32,
     flip_y: f32,
     flip_z: f32,
@@ -272,22 +254,19 @@ pub extern "C" fn draw(
             // the velocity, randoms and 3D rotation of a particle come with these
             scene.set_stream_data(system, true);
         }
+        let layout = expand::layout(&scene.systems[system].render);
+        state.output = json!(layout).to_string().into_bytes();
         state.slots.push(expand::Slot {
             instance: instance as usize,
             system,
             trail: trail != 0,
+            meshes: meshes as usize,
             flip: [flip_x, flip_y, flip_z],
             sort: sort != 0,
             ..Default::default()
         });
         state.slots.len() as u32 - 1
     })
-}
-
-/// One of the meshes that the particles of a mesh slot pick from.
-#[no_mangle]
-pub extern "C" fn add_mesh(slot: u32, mesh: u32) {
-    with(|state| state.slots[slot as usize].meshes.push(mesh as usize))
 }
 
 /// What an Animator does to a node's system, sampled from the prefab's spawn: `kind` 0 the emission
@@ -517,51 +496,52 @@ pub extern "C" fn simulate(time: f64) {
     })
 }
 
-/// Builds the geometry of every slot for one camera: `right`, `up`, `forward`, `eye` (3 floats
-/// each) and the projection's x scale, in Unity world space.
+/// Prepares the geometry of a slot for one camera: `right`, `up`, `forward`, `eye` (3 floats each)
+/// and the projection's x scale, in Unity world space.
 ///
 /// # Safety
 /// `camera` is 13 floats in this module's memory.
 #[no_mangle]
-pub unsafe extern "C" fn expand(camera: *const f32) {
+pub unsafe extern "C" fn expand(slot: u32, camera: *const f32) {
     let camera = expand::Camera::new(std::slice::from_raw_parts(camera, 13));
     with(|state| {
-        for slot in &mut state.slots {
-            let instance = &state.instances[slot.instance];
-            let scene = &instance.scene;
-            let system = &scene.systems[slot.system];
-            slot.clear();
-            if slot.trail {
-                if let Some(&(first, count)) = scene.trail_ranges.get(slot.system) {
-                    if instance.active {
-                        slot.trails(&scene.trail_out, first, count, &camera);
-                    }
-                }
-            } else if let Some(&(first, count)) = instance.ranges.get(slot.system) {
-                let pose = &instance.poses[system.node as usize * NODE_FLOATS..][..NODE_FLOATS];
-                let local = Mat3::from_quat(matrix(pose).to_scale_rotation_translation().1);
-                slot.particles(
-                    &instance.records,
-                    first,
-                    count,
-                    system,
-                    &state.meshes,
-                    local,
-                    &camera,
-                );
-            }
+        let slot = &mut state.slots[slot as usize];
+        let instance = &state.instances[slot.instance];
+        let scene = &instance.scene;
+        let system = &scene.systems[slot.system];
+        slot.clear();
+        let Some((first, count)) = live(instance, slot) else {
+            return;
+        };
+        if slot.trail {
+            slot.trails(&scene.trail_out, first, count, &camera);
+        } else {
+            let pose = &instance.poses[system.node as usize * NODE_FLOATS..][..NODE_FLOATS];
+            let local = Mat3::from_quat(matrix(pose).to_scale_rotation_translation().1);
+            slot.particles(&instance.records, first, count, system, local, &camera);
         }
     })
 }
 
-/// Of a slot after `expand`: 0 vertex floats (46 per vertex), 1 indices, 2 center (3 floats).
+/// The first record and the count of a slot's particles or trails.
+fn live(instance: &Instance, slot: &expand::Slot) -> Option<(u32, u32)> {
+    let ranges = if slot.trail {
+        &instance.scene.trail_ranges
+    } else {
+        &instance.ranges
+    };
+    ranges.get(slot.system).copied().filter(|_| instance.active)
+}
+
+/// Of a slot after `expand`, as `expand::Slot` has them: 0 floats, 1 counts, 2 order, 3 center.
 #[no_mangle]
 pub extern "C" fn slot_ptr(slot: u32, what: u32) -> *const u8 {
     with(|state| {
         let slot = &state.slots[slot as usize];
         match what {
-            0 => slot.vertices.as_ptr().cast(),
-            1 => slot.indices.as_ptr().cast(),
+            0 => slot.floats.as_ptr().cast(),
+            1 => slot.counts.as_ptr().cast(),
+            2 => slot.order.as_ptr().cast(),
             _ => slot.center.as_ptr().cast(),
         }
     })
@@ -572,8 +552,10 @@ pub extern "C" fn slot_len(slot: u32, what: u32) -> usize {
     with(|state| {
         let slot = &state.slots[slot as usize];
         match what {
-            0 => slot.vertices.len(),
-            _ => slot.indices.len(),
+            0 => slot.floats.len(),
+            1 => slot.counts.len(),
+            2 => slot.order.len(),
+            _ => slot.center.len(),
         }
     })
 }
@@ -590,12 +572,12 @@ pub extern "C" fn records(slot: u32) -> *const u8 {
     })
 }
 
+/// The live particles or trails of a slot after `simulate`.
 #[no_mangle]
 pub extern "C" fn record_count(slot: u32) -> u32 {
     with(|state| {
         let slot = &state.slots[slot as usize];
-        let ranges = &state.instances[slot.instance].ranges;
-        ranges.get(slot.system).map_or(0, |r| r.1)
+        live(&state.instances[slot.instance], slot).map_or(0, |r| r.1)
     })
 }
 

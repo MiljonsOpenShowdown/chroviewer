@@ -373,6 +373,13 @@ interface VivifyComponents {
   /** By avatar */
   twists: (NonNullable<VivifyAvatar['twist']> | null)[];
   shapes: VivifyBlendShapes[];
+  /** Texts that TextMeshPro draws with their font's material and atlas. */
+  fonts?: [
+    prefab: string,
+    node: number,
+    material: Pick<VivifyMaterial, 'floats' | 'colors'>,
+    atlas: { width: number; height: number; data: VivifyBlob },
+  ][];
 }
 
 export interface VivifyPack {
@@ -397,10 +404,48 @@ export interface VivifyPack {
 
 const align = (value: number) => Math.ceil(value / 16) * 16;
 
-function addComponents(
-  { nodes, clips, masks, twists, shapes }: VivifyComponents,
-  { prefabs, ...pack }: Pick<VivifyPack, 'prefabs' | 'clips' | 'controllers' | 'avatars'>,
+/** A copy of the text's material per font material: the shared one also draws with its own atlas. */
+function addFonts(
+  fonts: NonNullable<VivifyComponents['fonts']>,
+  { prefabs, materials, textures }: Pick<VivifyPack, 'prefabs' | 'materials' | 'textures'>,
 ) {
+  for (const [prefab, index, own, { width, height, data }] of fonts) {
+    const renderer = prefabs[prefab]?.[index]?.renderers.find(({ kind }) => kind === 'text');
+    const shared = materials[renderer?.materials[0] ?? -1];
+    if (renderer === undefined || shared === undefined) continue;
+    const texture = textures.push({
+      name: `${shared.name} font atlas`,
+      width,
+      height,
+      faces: 1,
+      layers: 0,
+      mips: 1,
+      format: 'Rgba8',
+      srgb: false,
+      filter: 1,
+      wrap_u: 1,
+      wrap_v: 1,
+      aniso: 1,
+      levels: [{ face: 0, level: 0, width, height, bytes_per_row: width * 4, rows: height, data }],
+      render_target: null,
+    });
+    renderer.materials[0] =
+      materials.push({
+        ...shared,
+        floats: [...new Map([...shared.floats, ...own.floats])],
+        colors: [...new Map([...shared.colors, ...own.colors])],
+        textures: shared.textures.map((entry) =>
+          entry.name === '_MainTex' ? { ...entry, texture: texture - 1 } : entry,
+        ),
+      }) - 1;
+  }
+}
+
+function addComponents(
+  { nodes, clips, masks, twists, shapes, fonts = [] }: VivifyComponents,
+  { prefabs, ...pack }: Pick<VivifyPack, 'prefabs' | 'clips' | 'controllers' | 'avatars' | 'materials' | 'textures'>,
+) {
+  addFonts(fonts, { prefabs, ...pack });
   for (const [prefab, index, { apply_root_motion, shapes: own, ...found }] of nodes) {
     const node = prefabs[prefab]?.[index];
     if (node === undefined) continue;
@@ -464,12 +509,13 @@ export function readVivifyPack(buffer: ArrayBuffer): VivifyPack {
     },
   );
   const prefabs = section<Record<string, VivifyNode[]>>('prefabs', {});
+  const textures = section<VivifyTexture[]>('textures', []);
   const log = [...head.log];
   // the map is drawn without them when they do not fit
   try {
     if (components !== undefined) {
       log.push(...components.log);
-      addComponents(components, { prefabs, ...animation });
+      addComponents(components, { prefabs, materials: materials.materials, textures, ...animation });
     }
   } catch (error) {
     log.push(`prefab components: ${String(error)}`);
@@ -483,7 +529,7 @@ export function readVivifyPack(buffer: ArrayBuffer): VivifyPack {
     textureNames: materials.texture_names ?? {},
     prefabs,
     meshes: section<VivifyMesh[]>('meshes', []),
-    textures: section<VivifyTexture[]>('textures', []),
+    textures,
     controllers: animation.controllers,
     clips: animation.clips,
     avatars: animation.avatars,

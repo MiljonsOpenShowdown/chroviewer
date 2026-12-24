@@ -41,12 +41,8 @@ import {
   type DrawVivifyGameplay,
   type DrawVivifyObject,
 } from './vivify-objects';
-import {
-  hasVivifyParticles,
-  unsupportedVivifyParticles,
-  VivifyParticles,
-  type VivifyParticleSlot,
-} from './vivify-particles';
+import { hasVivifyParticles, unsupportedVivifyParticles, VivifyParticles } from './vivify-particles';
+import type { VivifyParticleSlot } from './vivify-particles-gpu';
 import {
   hasVivifyCameras,
   placeVivifyCamera,
@@ -379,7 +375,7 @@ export class VivifyScene {
         this.map.prefabs.map(({ asset }) => asset),
       )
     ) {
-      particles = await VivifyParticles.load(pack).catch((error: unknown) => {
+      particles = await VivifyParticles.load(pack, renderer).catch((error: unknown) => {
         console.warn('Vivify particle systems are off for this map:', error);
         return null;
       });
@@ -430,6 +426,7 @@ export class VivifyScene {
       }
     }
     this.textures = [...textures.values()];
+    particles?.prepare();
     if (cameraInstances.length > 0) {
       this.pictureParts = instances.flatMap((instance) =>
         instance.parts
@@ -801,6 +798,7 @@ export class VivifyScene {
       index += instance.parts.length;
     }
     resources.skinning.flush();
+    this.particles?.flush();
     if (this.activeTrails.length > 0) {
       resources.values.setObject(identity);
       const vertexLight = this.lighting.apply(resources.values, 0, identity);
@@ -868,7 +866,7 @@ export class VivifyScene {
     placeVivifyCamera(view, instance.worlds[node] ?? identity, settings, aspect);
   }
 
-  /** Simulates the particle systems and builds their geometry for this camera. */
+  /** Simulates the particle systems; the visible parts ask for their geometry for this camera. */
   private updateParticles(camera: PerspectiveCamera, time: number) {
     if (this.particles === null) return;
     const poses = this.instances
@@ -938,6 +936,7 @@ export class VivifyScene {
       if (particle !== undefined) {
         mesh.geometry = particle.geometry;
         mesh.visible &&= particle.count > 0;
+        if (mesh.visible) this.particles?.show(particle);
       }
       // particles are in world space already
       const objectAt = skin?.root ?? node;

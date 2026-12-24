@@ -1,11 +1,65 @@
 import { readFile } from 'node:fs/promises';
 
-import { BufferAttribute, BufferGeometry, Matrix4 } from 'three';
+import { BufferAttribute, BufferGeometry, Matrix4, type WebGLRenderer } from 'three';
 import { expect, test } from 'vite-plus/test';
 
 import type { VivifyPack } from './pack';
 import { PrefabAnimation, type VivifyRootPlacement } from './prefab-animation';
 import { VivifyParticles } from './vivify-particles';
+import { VivifyParticleGpu, vivifyParticleShader, VivifyParticleSlot } from './vivify-particles-gpu';
+
+/** A GL that keeps what is uploaded, and the corners that the feedback shader makes of it. */
+function fakeRenderer() {
+  const shapes: Float32Array[] = [];
+  let records = new Float32Array();
+  let indices = new Uint32Array();
+  const outputs: { offset: number; bytes: number; particles: number }[] = [];
+  let range = { offset: 0, bytes: 0 };
+  const calls: Record<string, unknown> = {
+    ARRAY_BUFFER: 1,
+    ELEMENT_ARRAY_BUFFER: 2,
+    getProgramParameter: () => true,
+    bufferData: (_: number, data: unknown, __: number, ___?: number, length?: number) => {
+      if (data instanceof Float32Array) shapes.push(data);
+      if (data instanceof Uint32Array) indices = data.slice(0, length);
+    },
+    bufferSubData: (_: number, __: number, data: Float32Array) => {
+      records = data.slice();
+    },
+    bindBufferRange: (_: number, __: number, ___: unknown, offset: number, bytes: number) => {
+      range = { offset, bytes };
+    },
+    drawArraysInstanced: (_: number, __: number, ___: number, particles: number) => {
+      outputs.push({ ...range, particles });
+    },
+  };
+  // every other call makes an object; the other constants do not matter
+  const gl = new Proxy(calls, {
+    get: (target, name: string) => target[name] ?? (/^[A-Z]/.test(name) ? 0 : () => ({})),
+  });
+  const renderer = { getContext: () => gl, state: { useProgram: () => true } } as unknown as WebGLRenderer;
+  return {
+    renderer,
+    outputs,
+    indices: (count: number) => Array.from(indices.subarray(0, count)),
+    /** As the shader does: the record's rows times the position, and u in the tile. */
+    corner(index: number) {
+      const shape = shapes.at(-1) ?? new Float32Array();
+      const count = shape.length / 8;
+      const at = (index % count) * 8;
+      const record = records.subarray(Math.floor(index / count) * 17);
+      const value = (source: ArrayLike<number>, i: number) => source[i] ?? Number.NaN;
+      const position = [0, 4, 8].map(
+        (row) =>
+          value(record, row) * value(shape, at) +
+          value(record, row + 1) * value(shape, at + 1) +
+          value(record, row + 2) * value(shape, at + 2) +
+          value(record, row + 3),
+      );
+      return { position, u: value(record, 13) + value(shape, at + 6) * value(record, 15) };
+    },
+  };
+}
 
 test('world-space particles use the track parent at birth, during playback and seeks', async () => {
   const module = await WebAssembly.compile(await readFile(new URL('./vivify-particles.wasm', import.meta.url)));
@@ -62,7 +116,8 @@ test('world-space particles use the track parent at birth, during playback and s
   const placeRoot: VivifyRootPlacement = (_, time) => new Matrix4().makeTranslation(time, 0, 0);
 
   const makePlayer = async () => {
-    const particles = await VivifyParticles.load(pack, module);
+    const gl = fakeRenderer();
+    const particles = await VivifyParticles.load(pack, gl.renderer, module);
     const instance = particles.add(event, [], placeRoot);
     const animation = new PrefabAnimation(pack, event, [], placeRoot);
     const world = new Matrix4();
@@ -75,12 +130,13 @@ test('world-space particles use the track parent at birth, during playback and s
         world.makeTranslation(1, 2, 3);
         if (animation.trackParent !== undefined) world.premultiply(animation.trackParent);
         expect(particles.update(time, [{ instance, visible, animation, worlds }], camera.elements, 1)).toEqual([]);
-        const position = slot.geometry.getAttribute('_p2vs_location0');
-        const indices = (slot.geometry.getIndex()?.array ?? []).slice(0, slot.count);
+        if (slot.count > 0) particles.show(slot);
+        particles.flush();
+        const indices = slot.count === 0 ? [] : gl.indices(slot.geometry.drawRange.count);
         return {
           centers: particles.centers(slot),
           indices,
-          vertices: Array.from(indices, (index) => [position.getX(index), position.getY(index), position.getZ(index)]),
+          vertices: indices.map((index) => gl.corner(index).position),
         };
       },
       dispose: () => particles.dispose(),
@@ -154,7 +210,8 @@ async function quadOfOneParticle(renderer: object, initial: object = {}, animate
     meshes: [],
     floats: () => Float32Array.of(-1e9, 0, 0, 0, animated ?? 0),
   } as unknown as VivifyPack;
-  const particles = await VivifyParticles.load(pack, module);
+  const gl = fakeRenderer();
+  const particles = await VivifyParticles.load(pack, gl.renderer, module);
   const instance = particles.add(event);
   const animation = new PrefabAnimation(pack, event, []);
   const world = new Matrix4().makeRotationY(Math.PI / 2);
@@ -167,11 +224,11 @@ async function quadOfOneParticle(renderer: object, initial: object = {}, animate
   // the camera looks along +z in Unity's space, 5 behind and 5 left of the particle
   const camera = new Matrix4().makeScale(1, 1, -1).setPosition(-4, 0, -5);
   particles.update(1.25, [{ instance, visible: true, animation, worlds: [world] }], camera.elements, 1);
-  const position = slot.geometry.getAttribute('_p2vs_location0');
-  const uv = slot.geometry.getAttribute('_p2vs_location4');
+  particles.show(slot);
+  particles.flush();
   const round = (value: number) => Math.round(value * 1000) / 1000 + 0;
-  const vertices = [0, 1, 2, 3].map((i) => [position.getX(i), position.getY(i), position.getZ(i)].map(round));
-  const u = [0, 1, 2, 3].map((i) => uv.getX(i));
+  const vertices = [0, 1, 2, 3].map((i) => gl.corner(i).position.map(round));
+  const u = [0, 1, 2, 3].map((i) => gl.corner(i).u);
   const centers = particles.centers(slot).map((center) => center.map(round));
   particles.dispose();
   template.dispose();
@@ -226,4 +283,34 @@ test('billboard and mesh alignment, 3D rotation, pivot and flip turn a particle 
   // Unity's Quad as a mesh particle, forward along the velocity
   const mesh = await quadOfOneParticle({ m_RenderMode: 4, m_RenderAlignment: 4 });
   expect(mesh.vertices.map(String).sort()).toEqual(sideways.map(String).sort());
+});
+
+test('particles of several meshes are written by mesh and drawn in their order, mirrored ones with turned faces', () => {
+  const { renderer, outputs, indices } = fakeRenderer();
+  const gpu = new VivifyParticleGpu(renderer);
+  const triangle = gpu.shape(new Float32Array(3 * 8), Uint32Array.of(0, 1, 2));
+  const quad = gpu.shape(new Float32Array(4 * 8), Uint32Array.of(0, 1, 2, 0, 2, 3));
+  const slot = new VivifyParticleSlot(gpu.gl, 0, 0, [triangle, quad], []);
+  // a quad, a mirrored triangle, a triangle
+  const order = Uint32Array.of(2, 1, 0);
+  gpu.draw(slot);
+  gpu.flush(() => ({ floats: new Float32Array(3 * 17), counts: Uint32Array.of(2, 1), order }));
+  // only the position: 12 bytes per vertex, the two triangles first
+  expect(outputs).toEqual([
+    { offset: 0, bytes: 72, particles: 2 },
+    { offset: 72, bytes: 48, particles: 1 },
+  ]);
+  expect(indices(slot.geometry.drawRange.count)).toEqual([6, 7, 8, 6, 8, 9, 0, 2, 1, 3, 4, 5]);
+  gpu.dispose([slot]);
+});
+
+test('the feedback shader takes custom streams from the tiles, the vertex and the record', () => {
+  const { vertex, varyings, inputs } = vivifyParticleShader([0, 4, 5], [1, 2, 3, 4, 5, 0, 0, 0]);
+  expect(varyings).toEqual(['outPosition', 'outTexcoord0', 'outTexcoord1']);
+  expect(vertex).toContain(
+    'vec4(tile.x + uv.x * tile.z, tile.y + uv.y * tile.w, nextTile.x + uv.x * nextTile.z, nextTile.y + uv.y * nextTile.w)',
+  );
+  expect(vertex).toContain('vec4(float(gl_VertexID), stream1.y, stream1.z, stream1.w)');
+  // after 21 floats and the first vector of coordinates
+  expect(inputs.at(-1)).toMatchObject({ name: 'stream1', offset: 100 });
 });

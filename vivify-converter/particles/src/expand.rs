@@ -1,18 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Ported from BeatLeader-Replayer (GPL-3.0-or-later), crates/bsr-engine/src/vivify/particles/{expander,expander_shader}.rs, changed for WebGL2/three.js
-//! ParticleSystemRenderer's geometry, on the CPU (WebGL2 has no compute shaders). The vertices have
-//! the pack's layout: position, normal, tangent, colour, TEXCOORD0-7. Front faces are clockwise.
+//! ParticleSystemRenderer's geometry. A particle becomes one record, from which the page's transform
+//! feedback makes its vertices; the vertices of trails are made here. Front faces are clockwise.
 
 use bsr_particles::scene::{System, EXTRA_VEC4S};
 use bsr_particles::trail::{TRAIL_POINTS, TRAIL_STRIDE};
 use bsr_particles::RenderInfo;
 use glam::{Mat3, Quat, Vec2, Vec3, Vec4, Vec4Swizzles};
-
-pub struct Mesh {
-    /// position, normal, uv
-    pub vertices: Vec<f32>,
-    pub indices: Vec<u32>,
-}
 
 pub struct Camera {
     right: Vec3,
@@ -40,29 +34,30 @@ pub struct Slot {
     pub instance: usize,
     pub system: usize,
     pub trail: bool,
-    pub meshes: Vec<usize>,
+    /// How many meshes the particles pick from.
+    pub meshes: usize,
     /// m_Flip: the share of particles that is mirrored, per axis
     pub flip: [f32; 3],
     pub sort: bool,
-    pub vertices: Vec<f32>,
-    pub indices: Vec<u32>,
+    /// Particles: the records, those of the first mesh first. Per record: the rows of the 3 x 4 matrix
+    /// of its vertices, colour, origin and size of the texture sheet tile; with custom streams also
+    /// those of the next tile and the texture coordinates that all of its vertices share.
+    /// Trails: position, colour and uv per vertex.
+    pub floats: Vec<f32>,
+    /// The records per mesh.
+    pub counts: Vec<u32>,
+    /// Per particle in drawing order: its mesh times 2, plus 1 when its faces are turned inside out.
+    pub order: Vec<u32>,
     pub center: [f32; 3],
 }
 
-type Texcoords = [f32; 32];
-
-fn texcoords(uv: Vec2) -> Texcoords {
-    let mut tex = [0.0; 32];
-    for set in 0..8 {
-        tex[4 * set + 3] = 1.0;
-    }
-    tex[0] = uv.x;
-    tex[1] = uv.y;
-    tex
-}
-
-fn color(bits: f32) -> Vec4 {
-    Vec4::from_array(bits.to_bits().to_le_bytes().map(|b| b as f32 / 255.0))
+/// Where a component of the texture coordinates comes from.
+#[derive(Clone, Copy)]
+enum Source {
+    Particle(f32),
+    /// u and v in the tile, then in the next tile
+    Uv(u8),
+    VertexId,
 }
 
 /// The texture sheet tile of `frame` (0: top left, row major; uv from the bottom): origin and size.
@@ -96,18 +91,26 @@ struct Particle<'a> {
 
 /// The custom vertex streams after Position / Normal / Tangent / Color, packed into TEXCOORD0.. in
 /// order. UV3 / UV4, rotation speeds, Custom1 / 2, Noise* and MeshIndex stay 0.
-fn streams(ids: &[u8], data: &[Vec4; 4], center: Vec3, uv: Vec2, uv2: Vec2, vertex: f32) -> Texcoords {
-    let mut tex = texcoords(Vec2::ZERO);
+fn streams(ids: &[u8], data: &[Vec4; 4], center: Vec3) -> Vec<Source> {
+    let mut tex = Vec::new();
     let [e, f, g, h] = *data;
-    let mut at = 0;
     for &id in ids.iter().filter(|&&id| id > 3).take(8) {
         let (v, n) = match id {
-            4 => (uv.extend(0.0).extend(0.0), 2),
-            5 => (uv2.extend(0.0).extend(0.0), 2),
+            4 => {
+                tex.extend([Source::Uv(0), Source::Uv(1)]);
+                continue;
+            }
+            5 => {
+                tex.extend([Source::Uv(2), Source::Uv(3)]);
+                continue;
+            }
+            11 => {
+                tex.push(Source::VertexId);
+                continue;
+            }
             8 => (Vec4::splat(h.w.fract()), 1),
             9 => (Vec4::splat(h.w), 1),
             10 => (center.extend(0.0), 3),
-            11 => (Vec4::splat(vertex), 1),
             12 => (g, 1),
             13 => (g, 2),
             14 => (g, 3),
@@ -126,24 +129,29 @@ fn streams(ids: &[u8], data: &[Vec4; 4], center: Vec3, uv: Vec2, uv2: Vec2, vert
             34 | 38 => (Vec4::ZERO, 4),
             _ => (Vec4::ZERO, 1),
         };
-        for c in 0..n {
-            if at < 32 {
-                tex[at] = v[c];
-            }
-            at += 1;
-        }
+        tex.extend(v.to_array()[..n].iter().map(|&x| Source::Particle(x)));
+    }
+    tex.truncate(32);
+    // what no stream fills is (0, 0, 0, 1)
+    while tex.len() % 4 != 0 {
+        tex.push(Source::Particle(if tex.len() % 4 == 3 { 1.0 } else { 0.0 }));
     }
     tex
 }
 
-impl Particle<'_> {
-    fn tex(&self, center: Vec3, uv: Vec2, uv2: Vec2, vertex: usize) -> Texcoords {
-        match &self.render.custom_streams {
-            Some(ids) => streams(ids, &self.data, center, uv, uv2, vertex as f32),
-            None => texcoords(uv),
-        }
-    }
+/// Per component of the custom streams' texture coordinates: 0 in the record, 1 to 4 u and v in the
+/// tile and in the next tile, 5 the vertex's index.
+pub fn layout(render: &RenderInfo) -> Vec<u8> {
+    let sources = render.custom_streams.as_ref().map(|ids| streams(ids, &[Vec4::ZERO; 4], Vec3::ZERO));
+    let code = |source| match source {
+        Source::Particle(_) => 0,
+        Source::Uv(i) => 1 + i,
+        Source::VertexId => 5,
+    };
+    sources.into_iter().flatten().map(code).collect()
+}
 
+impl Particle<'_> {
     fn tiles(&self) -> [(Vec2, Vec2); 2] {
         let tiles = self.render.tiles.map(|t| t.max(1) as f32);
         let tiles = Vec2::new(tiles[0], tiles[1]);
@@ -234,21 +242,10 @@ impl Particle<'_> {
 
 impl Slot {
     pub fn clear(&mut self) {
-        self.vertices.clear();
-        self.indices.clear();
+        self.floats.clear();
+        self.counts.clear();
+        self.order.clear();
         self.center = [0.0; 3];
-    }
-
-    fn vertex(&mut self, camera: &Camera, p: Vec3, n: Vec3, color: Vec4, tex: &Texcoords) {
-        self.vertices.extend_from_slice(&p.to_array());
-        self.vertices.extend_from_slice(&n.to_array());
-        self.vertices.extend_from_slice(&camera.right.extend(1.0).to_array());
-        self.vertices.extend_from_slice(&color.to_array());
-        self.vertices.extend_from_slice(tex);
-    }
-
-    fn vertex_count(&self) -> u32 {
-        (self.vertices.len() / 46) as u32
     }
 
     pub fn particles(
@@ -257,14 +254,10 @@ impl Slot {
         first: u32,
         count: u32,
         system: &System,
-        meshes: &[Mesh],
         local: Mat3,
         camera: &Camera,
     ) {
         let render = &system.render;
-        if render.mode == 5 || (render.mode == 4 && self.meshes.is_empty()) {
-            return;
-        }
         let stride = system.stride as usize;
         let data_at = stride - EXTRA_VEC4S as usize;
         let record = |k: u32| records.get(first as usize + k as usize * stride..).map(|r| &r[..stride]);
@@ -273,6 +266,8 @@ impl Slot {
             let distance = |r: &[[f32; 4]]| Vec4::from_array(r[0]).xyz().distance_squared(camera.eye);
             order.sort_by(|x, y| distance(y).total_cmp(&distance(x)));
         }
+        let mut by_mesh = vec![Vec::new(); self.meshes.max(1)];
+        self.counts.resize(by_mesh.len(), 0);
         let mut sum = Vec3::ZERO;
         for r in &order {
             let at = |i: usize| r.get(i).map_or(Vec4::ZERO, |v| Vec4::from_array(*v));
@@ -286,49 +281,51 @@ impl Slot {
             };
             let center = particle.a.xyz();
             sum += center;
-            let color = color(particle.a.w);
-            let [(o, s), (o2, s2)] = particle.tiles();
-            let base = self.vertex_count();
             let random = particle.data[1];
             let flipped = [0, 1, 2].map(|i| random[i] < self.flip[i]);
             let sign = Vec3::from_array(flipped.map(|f| if f { -1.0 } else { 1.0 }));
-            if render.mode == 4 {
+            let mut tiles = particle.tiles();
+            let mut pick = 0;
+            let mut inside_out = false;
+            let (matrix, origin) = if render.mode == 4 {
                 // the fourth random picks one of the renderer's meshes
-                let pick = (random.w * self.meshes.len() as f32) as usize;
-                let mesh = &meshes[self.meshes[pick.min(self.meshes.len() - 1)]];
-                let m = Mat3::from_cols(particle.b.xyz(), particle.c.xyz(), particle.d.xyz());
-                let turn = particle.alignment(camera, local);
-                let pivot = Vec3::from_array(render.pivot);
-                for (i, v) in mesh.vertices.as_chunks::<8>().0.iter().enumerate() {
-                    let p = m * (Vec3::new(v[0], v[1], v[2]) * sign - pivot);
-                    let n = (m * (Vec3::new(v[3], v[4], v[5]) * sign)).normalize_or_zero();
-                    let uv = Vec2::new(v[6], v[7]);
-                    let tex = particle.tex(center, o + uv * s, o2 + uv * s2, i);
-                    self.vertex(camera, center + turn * p, turn * n, color, &tex);
-                }
+                pick = ((random.w * self.meshes as f32) as usize).min(self.meshes - 1);
                 // an odd number of mirrored axes turns the faces inside out
-                let order = if sign.element_product() < 0.0 {
-                    [0, 2, 1]
-                } else {
-                    [0, 1, 2]
-                };
-                for triangle in mesh.indices.as_chunks::<3>().0 {
-                    self.indices.extend(order.map(|k| base + triangle[k]));
-                }
+                inside_out = sign.element_product() < 0.0;
+                let m = particle.alignment(camera, local)
+                    * Mat3::from_cols(particle.b.xyz(), particle.c.xyz(), particle.d.xyz());
+                (m * Mat3::from_diagonal(sign), center - m * Vec3::from_array(render.pivot))
             } else {
-                let corners = particle.quad(camera, local);
-                let uvs = [Vec2::ZERO, Vec2::X, Vec2::ONE, Vec2::Y];
-                for (i, (p, uv)) in corners.into_iter().zip(uvs).enumerate() {
-                    let uv = Vec2::new(
-                        if flipped[0] { 1.0 - uv.x } else { uv.x },
-                        if flipped[1] { 1.0 - uv.y } else { uv.y },
-                    );
-                    let tex = particle.tex(center, o + uv * s, o2 + uv * s2, i);
-                    self.vertex(camera, p, -camera.fwd, color, &tex);
+                for (origin, size) in &mut tiles {
+                    for axis in 0..2 {
+                        if flipped[axis] {
+                            origin[axis] += size[axis];
+                            size[axis] = -size[axis];
+                        }
+                    }
                 }
-                self.indices.extend([0, 2, 1, 0, 3, 2].map(|i| base + i));
+                // the page's quad has u and v as x and y, and z as its normal
+                let [corner, right, _, up] = particle.quad(camera, local);
+                (Mat3::from_cols(right - corner, up - corner, -camera.fwd), corner)
+            };
+            self.counts[pick] += 1;
+            self.order.push(pick as u32 * 2 + u32::from(inside_out));
+            let out = &mut by_mesh[pick];
+            for row in 0..3 {
+                out.extend(matrix.row(row).extend(origin[row]).to_array());
+            }
+            out.push(particle.a.w);
+            let [(o, s), (o2, s2)] = tiles;
+            out.extend([o.x, o.y, s.x, s.y]);
+            if let Some(ids) = &render.custom_streams {
+                out.extend([o2.x, o2.y, s2.x, s2.y]);
+                out.extend(streams(ids, &particle.data, center).iter().map(|source| match source {
+                    Source::Particle(value) => *value,
+                    _ => 0.0,
+                }));
             }
         }
+        self.floats.extend(by_mesh.iter().flatten());
         if !order.is_empty() {
             self.center = (sum / order.len() as f32).to_array();
         }
@@ -343,7 +340,7 @@ impl Slot {
                 break;
             };
             let point = |j: usize| Vec4::from_array(r[2 * j]);
-            let base = self.vertex_count();
+            self.order.push(0);
             for j in 0..TRAIL_POINTS {
                 let (p, cu) = (point(j), Vec4::from_array(r[2 * j + 1]));
                 let newer = point(j.saturating_sub(1)).xyz();
@@ -351,12 +348,8 @@ impl Slot {
                 let across = (camera.eye - p.xyz()).cross(newer - older).normalize_or_zero();
                 for side in [0.0, 1.0] {
                     let q = p.xyz() + across * (p.w * (side - 0.5));
-                    let tex = texcoords(Vec2::new(cu.y, side));
-                    self.vertex(camera, q, -camera.fwd, color(cu.x), &tex);
+                    self.floats.extend([q.x, q.y, q.z, cu.x, cu.y, side]);
                 }
-            }
-            for j in 0..TRAIL_POINTS as u32 - 1 {
-                self.indices.extend([0, 1, 3, 0, 3, 2].map(|i| base + 2 * j + i));
             }
         }
         if count > 0 {

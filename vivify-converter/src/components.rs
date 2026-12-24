@@ -4,9 +4,9 @@
 use std::collections::{BTreeMap, HashMap};
 use std::ops::Range;
 
-use bsr_vivify::assets::Prefab;
+use bsr_vivify::assets::{MaterialData, Prefab};
 use bsr_vivify::pack::{Blob, PackTables, PackWriter, Request};
-use bsr_vivify::{class, keep_serialized, AssetBundle, ObjRef, Value};
+use bsr_vivify::{class, keep_drawable, keep_serialized, AssetBundle, ObjRef, Value};
 use serde_json::{json, Map, Value as Json};
 
 const LOD_GROUP: i32 = 205;
@@ -53,6 +53,8 @@ pub struct Components {
     avatars: BTreeMap<i64, Json>,
     shape_index: HashMap<ObjRef, Option<usize>>,
     shapes: Vec<Shapes>,
+    /// TextMeshPro texts that draw with their font's material: (prefab, node, material, atlas)
+    fonts: Vec<(String, usize, Json, (i64, i64, Blob))>,
     writer: PackWriter,
     /// The objects that were not read, and why. The conversion goes on without them.
     failed: Vec<String>,
@@ -80,6 +82,34 @@ fn floats(value: Option<&Value>) -> Vec<f32> {
         Some(Value::Array(values)) => values.iter().map(|v| v.as_f64() as f32).collect(),
         _ => Vec::new(),
     }
+}
+
+/// The texels of a TextMeshPro font atlas (Alpha8) as RGBA8, rows from the bottom as Unity has them.
+fn atlas_texels(windows: &[u8], texture: &Value) -> Result<(i64, i64, Vec<u8>), String> {
+    let (width, height) = (texture.int("m_Width"), texture.int("m_Height"));
+    let format = texture.int("m_TextureFormat");
+    if format != 1 {
+        return Err(format!("font atlas of texture format {format}"));
+    }
+    let size = usize::try_from(width.saturating_mul(height)).map_err(|e| e.to_string())?;
+    let alpha = texture.bytes("image data");
+    let streamed;
+    let alpha = if alpha.is_empty() {
+        // a static atlas lies in the .resS, which is not read otherwise
+        let stream = need(texture, "m_StreamData")?;
+        let at = usize::try_from(stream.int("offset")).map_err(|e| e.to_string())?;
+        streamed =
+            AssetBundle::parse_nodes(windows, &keep_drawable).map_err(|e| e.to_string())?;
+        streamed
+            .bundle
+            .resource(stream.string("path"))
+            .and_then(|data| data.get(at..)?.get(..size))
+    } else {
+        alpha.get(..size)
+    };
+    let alpha = alpha.ok_or("font atlas without its texels")?;
+    let texels = alpha.iter().flat_map(|&a| [255, 255, 255, a]).collect();
+    Ok((width, height, texels))
 }
 
 /// `node_of`: the prefab's node with a renderer.
@@ -247,6 +277,7 @@ impl Components {
             // the converter reports a prefab that does not read
             if let Ok(prefab) = Prefab::load(&bundle, root) {
                 out.prefab(&bundle, name, &prefab);
+                out.texts(windows, &bundle, name, &prefab);
             }
         }
         out
@@ -261,6 +292,70 @@ impl Components {
             }
         })
         .ok()
+    }
+
+    /// TextMeshPro.LoadFontAsset: a shared material whose _MainTex is not the font's atlas gives way to
+    /// the font asset's material. The text's UVs are those of that atlas; the converter keeps the
+    /// shared one.
+    fn texts(&mut self, windows: &[u8], bundle: &AssetBundle, name: &str, prefab: &Prefab) {
+        for (index, node) in prefab.nodes.iter().enumerate() {
+            for &(class, r) in &node.components {
+                if class != class::MONO_BEHAVIOUR {
+                    continue;
+                }
+                // what is not a TextMeshPro with a font is left to the converter
+                let Ok(text) = bundle.read(r) else {
+                    continue;
+                };
+                if text.get("m_fontAsset").is_none() {
+                    continue;
+                }
+                let read = self.font_material(windows, bundle, r, &text);
+                if let Some(Some((material, atlas))) = self.note("text", r, read) {
+                    self.fonts.push((name.into(), index, material, atlas));
+                }
+            }
+        }
+    }
+
+    fn font_material(
+        &mut self,
+        windows: &[u8],
+        bundle: &AssetBundle,
+        r: ObjRef,
+        text: &Value,
+    ) -> Result<Option<(Json, (i64, i64, Blob))>, String> {
+        let read = |r: ObjRef| bundle.read(r).map_err(|e| e.to_string());
+        let resolve =
+            |file: usize, value: Option<&Value>| value.and_then(|p| bundle.resolve(file, p));
+        let Some(font_at) = resolve(r.0, text.get("m_fontAsset")) else {
+            return Ok(None);
+        };
+        let font = read(font_at)?;
+        let atlas = resolve(font_at.0, font.array("m_AtlasTextures").first())
+            .or_else(|| resolve(font_at.0, font.get("atlas")));
+        let (Some(atlas), Some(own)) = (atlas, resolve(font_at.0, font.get("material"))) else {
+            return Ok(None);
+        };
+        let load = |r: ObjRef| MaterialData::load(bundle, r).map_err(|e| e.to_string());
+        let main_texture = |material: &MaterialData| {
+            let found = material.textures.iter().find(|(n, _)| n == "_MainTex");
+            found.and_then(|(_, binding)| binding.texture)
+        };
+        let shared = resolve(r.0, text.get("m_sharedMaterial"))
+            .map(load)
+            .transpose()?;
+        if shared.as_ref().and_then(main_texture) == Some(atlas) {
+            return Ok(None);
+        }
+        let own = load(own)?;
+        // the converter has the shared material's programs
+        if shared.is_some_and(|s| s.shader != own.shader || s.keywords != own.keywords) {
+            return Err("the font's material has another shader than the text's".into());
+        }
+        let (width, height, texels) = atlas_texels(windows, &read(atlas)?)?;
+        let material = json!({ "floats": own.floats, "colors": own.colors });
+        Ok(Some((material, (width, height, self.writer.blob(&texels)))))
     }
 
     fn prefab(&mut self, bundle: &AssetBundle, name: &str, prefab: &Prefab) {
@@ -530,6 +625,14 @@ impl Components {
             .iter()
             .map(|s| json!({ "channels": s.channels, "vertices": blob(s.vertices) }))
             .collect();
+        let fonts: Vec<Json> = self
+            .fonts
+            .iter()
+            .map(|(prefab, node, material, (width, height, data))| {
+                let atlas = json!({ "width": width, "height": height, "data": blob(*data) });
+                json!([prefab, node, material, atlas])
+            })
+            .collect();
         let log: Vec<String> = self
             .failed
             .first()
@@ -546,6 +649,7 @@ impl Components {
             "masks": masks.into_iter().collect::<Vec<_>>(),
             "twists": twists,
             "shapes": shapes,
+            "fonts": fonts,
         });
         let mut bytes = vec![0; start - data_len];
         bytes.extend_from_slice(&self.writer.data);
