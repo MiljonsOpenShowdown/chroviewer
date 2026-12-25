@@ -1,6 +1,7 @@
 // Ported from BeatLeader-Replayer (GPL-3.0-or-later), crates/bsr-engine/src/shaders/objects/{note,arrow,glow,arc,
 // obstacle,saber,trail,beat_effect,headset}.wgsl, changed for WebGL2/three.js
 import { GAME_COMMON_CHUNK, NOODLE_CUTOUT_OFFSET_VERT_CHUNK } from '../shaders/chunks';
+import { ARC_PLACEMENT_CHUNK } from '../shaders/map-object-shaders';
 
 // Their colour target is 8 bit, so every output is clamped here. The alpha channel is the bloom mask.
 //
@@ -207,8 +208,8 @@ void main() {
 }
 `;
 
-// The jump itself (_ArcDrop, the beats) is the classic arc's, so both looks place an arc the same
 export const GAME_ARC_VERT = /* glsl */ `
+${ARC_PLACEMENT_CHUNK}
 uniform float _PlaybackBeat;
 uniform float _StartBeat;
 uniform float _EndBeat;
@@ -219,9 +220,7 @@ uniform float _StartFadeDistance;
 uniform float _EndFadeDistance;
 uniform float _NoiseSeed;
 uniform float _ClockSeconds;
-uniform float _ArcDrop;
 uniform float _NoodleDissolve;
-uniform float _LaneClamp;
 // Saber point in the arc's space, and how much it attracts
 uniform vec4 _Attraction;
 uniform float _SecondsPerBeat;
@@ -230,12 +229,10 @@ varying vec2 vUv;
 varying float vAcross;
 varying vec3 vWorldPos;
 varying float vAlpha;
-const float WIDTH = 0.15;
 
 void main() {
   float pointBeat = mix(_StartBeat, _EndBeat, arcData.z);
   float jumpProgress = clamp((_PlaybackBeat - pointBeat + _JumpBeats) / _JumpBeats, 0.0, 1.0);
-  float gravityPhase = 1.0 - jumpProgress;
   float zLength = max((_EndBeat - _StartBeat) * _TravelPerBeat, 1e-4);
   float ahead = arcData.z * zLength;
   float halfDistance = _JumpBeats * _TravelPerBeat;
@@ -248,18 +245,10 @@ void main() {
   w *= clamp(saberZ / _TravelPerBeat * _SecondsPerBeat / 0.25, 0.0, 1.0);
   w = w * w * _Attraction.w;
 
-  // Soft lane limits: y into [WIDTH, 3], x into [-2.5, 2.5]. Not for Noodle arcs, which may go anywhere
-  float yRaw = position.y + ARC_BASE_Y - _ArcDrop * gravityPhase * gravityPhase;
-  float sy = clamp((yRaw - WIDTH) * 0.666666687 / (3.0 - WIDTH) + 0.166666672, 0.0, 1.0);
-  sy = sy * sy * (3.0 - 2.0 * sy);
-  float y = _LaneClamp > 0.5 ? sy * (3.0 - WIDTH) + WIDTH : yRaw;
-  float sx = clamp((position.x + 2.5) * 0.13333334 + 0.166666672, 0.0, 1.0);
-  sx = sx * sx * (3.0 - 2.0 * sx);
-  float x = _LaneClamp > 0.5 ? sx * 5.0 - 2.5 : position.x;
-  vec3 center = mix(vec3(x, y - ARC_BASE_Y, -ahead), _Attraction.xyz, w);
+  vec3 center = mix(vec3(arcPlacement(position.xy, arcData.z, 1.0 - jumpProgress), -ahead), _Attraction.xyz, w);
 
   float toCut = (pointBeat - _PlaybackBeat) * _TravelPerBeat;
-  float width = WIDTH * clamp(toCut * 4.0 + 2.0, 0.0, 1.0);
+  float width = ARC_WIDTH * clamp(toCut * 4.0 + 2.0, 0.0, 1.0);
   center += normal * ((arcData.x - 0.5) * 2.0 * width);
 
   // The dip around the point where the saber touches the arc

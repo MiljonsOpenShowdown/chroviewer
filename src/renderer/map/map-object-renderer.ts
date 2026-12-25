@@ -36,19 +36,21 @@ import {
   wallSpawnScale,
   type ObjectMotion,
 } from '../../core/placement/jump-path';
-import type {
-  ArcInstance,
-  BombInstance,
-  ChainLinkInstance,
-  MapRenderData,
-  NoteInstance,
-  WallInstance,
+import {
+  arcEndOffsetY,
+  type ArcHeadObject,
+  type ArcInstance,
+  type BombInstance,
+  type ChainLinkInstance,
+  type MapRenderData,
+  type NoteInstance,
+  type WallInstance,
 } from '../../core/placement/map-render-data';
 import type { ReplayPose } from '../../core/replay/types';
 import { createSpawnState, type SpawnState } from '../../core/spawn/variable-njs';
 import { vivifyCullingAccepts, type VivifyCulling } from '../../core/vivify-camera';
 import type { FogUniforms } from '../bloomfog/pipeline';
-import { arcAttracted, arcIntensity, findArcHeads } from '../game-objects/arc-effects';
+import { arcAttracted, arcIntensity } from '../game-objects/arc-effects';
 import {
   createGameArcMaterial,
   createGameArrowGlowMaterial,
@@ -118,8 +120,7 @@ import { NoteHitboxes } from './note-hitboxes';
 interface ArcEntry {
   mesh: Mesh<BufferGeometry, ShaderMaterial>;
   arc: ArcInstance;
-  // Only looked up for the game look
-  head: NoteInstance | null;
+  head: ArcHeadObject | null;
 }
 
 type MovingObject = ObjectMotion & Pick<NoteInstance, 'noodle' | 'worldRotation'>;
@@ -484,7 +485,6 @@ export class MapObjectRenderer {
   private createGameArcMesh(arc: ArcInstance, color: Rgb, pack: ObjectPack, songBpm: number) {
     const material = createGameArcMaterial(this.fog, pack, color, {
       ...arc,
-      disableGravity: arc.noodle?.disableGravity,
       noodle: arc.noodle !== undefined,
       secondsPerBeat: 60 / songBpm,
     });
@@ -509,8 +509,7 @@ export class MapObjectRenderer {
     this.hitboxes.setCapacity(data.capacity.notes + data.capacity.chainLinks, data.capacity.bombs);
     this.setScreenDisplacementEffects(this.screenDisplacementEffects);
 
-    const arcHeads = pack === null ? [] : findArcHeads(data.arcs, data.notes);
-    this.arcEntries = data.arcs.map((arc, index) => {
+    this.arcEntries = data.arcs.map((arc) => {
       const color = arc.customColor ?? arcColors[arc.colorIndex] ?? colors.leftNote;
       const mesh =
         pack === null ? this.createClassicArcMesh(arc, color) : this.createGameArcMesh(arc, color, pack, data.songBpm);
@@ -518,7 +517,7 @@ export class MapObjectRenderer {
       mesh.frustumCulled = false;
       mesh.visible = false;
       this.root.add(mesh);
-      return { mesh, arc, head: arcHeads[index] ?? null };
+      return { mesh, arc, head: arc.headObject ?? null };
     });
     this.noteReplayWindows = createWindowIndex(data.notes, data.noodle, (item) => item.enterBeat);
     this.bombWindows = createWindowIndex(data.bombs, data.noodle, (item) => item.enterBeat);
@@ -530,7 +529,7 @@ export class MapObjectRenderer {
   private createClassicArcMesh(arc: ArcInstance, color: Rgb) {
     const material = createArcMaterial(this.fog, color, this.sliderMistNoise, {
       ...arc,
-      disableGravity: arc.noodle?.disableGravity,
+      noodle: arc.noodle !== undefined,
     });
     return new Mesh(arcCrossedStripGeometry(arc.points), material);
   }
@@ -1152,6 +1151,7 @@ export class MapObjectRenderer {
       const nowBeat = entry.mesh.material.uniforms._PlaybackBeat;
       const timeSeconds = entry.mesh.material.uniforms._ClockSeconds;
       if (nowBeat !== undefined) nowBeat.value = movementBeat;
+      this.setArcJump(entry, now, data);
       if (motion !== arc) {
         const { _JumpBeats: jumpBeats, _TravelPerBeat: travelPerBeat } = entry.mesh.material.uniforms;
         if (jumpBeats !== undefined) jumpBeats.value = motion.hjdBeats;
@@ -1159,6 +1159,16 @@ export class MapObjectRenderer {
       }
       if (timeSeconds !== undefined) timeSeconds.value = (now * 60) / data.songBpm;
     }
+  }
+
+  private setArcJump({ arc, mesh }: ArcEntry, now: number, data: MapRenderData) {
+    const uniform = mesh.material.uniforms._ArcJump;
+    if (uniform === undefined) return;
+    const target: Vector4 = uniform.value;
+    const head = arcEndOffsetY(data, arc.head, now);
+    const tail = arcEndOffsetY(data, arc.tail, now);
+    if (arc.noodle?.disableGravity) target.set(head, tail, 0, 0);
+    else target.set(head, tail, arc.head.y + head - arc.head.startY, arc.tail.y + tail - arc.tail.startY);
   }
 
   // The saber's point in each arc's own space: it pulls the arc, and the arc fades around it

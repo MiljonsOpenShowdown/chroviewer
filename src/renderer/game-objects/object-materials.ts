@@ -15,7 +15,6 @@ import {
 } from 'three';
 
 import type { Rgb } from '../../core/colors';
-import { NOTE_Y_OFFSET } from '../../core/placement/grid';
 import type { FogUniforms } from '../bloomfog/pipeline';
 import type { ArcMaterialSettings } from '../materials/map-object-materials';
 import { writeScoreOccluderStencil } from '../materials/score-occluder-stencil';
@@ -152,11 +151,10 @@ export function createGameArcMaterial(
   fog: FogUniforms,
   pack: ObjectPack,
   color: Rgb,
-  settings: ArcMaterialSettings & { noodle: boolean; secondsPerBeat: number },
+  settings: ArcMaterialSettings & { secondsPerBeat: number },
 ) {
   const linear = linearColor(color);
   return glowMaterial(OneFactor, {
-    defines: { ARC_BASE_Y: NOTE_Y_OFFSET.toFixed(4) },
     vertexShader: GAME_ARC_VERT,
     fragmentShader: GAME_ARC_FRAG,
     uniforms: {
@@ -175,7 +173,7 @@ export function createGameArcMaterial(
       _EndFadeDistance: { value: settings.tailFadeLength },
       _NoiseSeed: { value: settings.random },
       _ClockSeconds: { value: 0 },
-      _ArcDrop: { value: settings.disableGravity ? 0 : 0.6 },
+      _ArcJump: { value: new Vector4() },
       _LaneClamp: { value: settings.noodle ? 0 : 1 },
       _NoodleDissolve: { value: 1 },
     },

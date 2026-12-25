@@ -32,7 +32,7 @@ import { PrefabAnimation } from './prefab-animation';
 import { loadVivify, VivifyDownloadError } from './vivify-assets';
 import { readsMissingScreen, unsupportedVivifyScreenTextures, vivifyBlitMaterials, VivifyBlits } from './vivify-blits';
 import { VivifyCameras } from './vivify-cameras';
-import { unsupportedVivifyComponents, VivifyLods } from './vivify-components';
+import { unsupportedVivifyComponents, VivifyLods, vivifyPrefabDraws } from './vivify-components';
 import { VivifyDepth } from './vivify-depth';
 import { acquireVivifyGpu, SHADOWS_ONLY, vivifyLoadSteps, type VivifyDraw, type VivifyGpu } from './vivify-gpu';
 import { vivifyGrabName, VivifyGrabs } from './vivify-grabs';
@@ -105,6 +105,8 @@ interface Part extends ShaderDraw {
   /** The shadow map of its point light. */
   shadowCube?: Texture | null;
   lightBounds?: Box3;
+  /** VivifyDraw.cullBounds, if nothing of it shows where they are out of view. */
+  cullBounds?: Box3;
   /** Of a ForwardAdd draw: one part for each light, this one first. */
   lights?: Part[];
   /** Of a ShadowCaster draw: one part for each cascade, and then each face of a cube map, that it was in. */
@@ -211,6 +213,7 @@ const noParent = new Matrix4().multiplyScalar(NaN);
 const cameraWorld = new Matrix4();
 const projection = new Matrix4();
 const probeBounds = new Box3();
+const viewFrustum = new Frustum();
 const shadowBounds = new Box3();
 const shadowClip = new Matrix4();
 const shadowFrustum = new Frustum();
@@ -359,6 +362,8 @@ export class VivifyScene {
   private shadowMasks: number[] = [];
   /** What throws them. */
   private readonly casters: Caster[] = [];
+  /** Of the parts out of view in this frame: the first one drawn of each shader with a GrabPass. */
+  private readonly firstGrabs = new Map<VivifyDraw['shader'], Part>();
   /** The probe that the uniform values are of in this frame; null before the first one. */
   private valuesProbe: VivifyProbe | undefined | null = null;
   private ready = false;
@@ -506,7 +511,10 @@ export class VivifyScene {
     if (supported.size > 0) this.assignments = new VivifyAssignments(this.map.assigns, (asset) => supported.has(asset));
     const missing = unsupported(this.map, pack, this.assets);
     for (const asset of this.assignedAssets) {
-      if (!available.has(asset)) missing.push(`assigned prefab ${asset} has no drawable meshes`);
+      // a prefab with nothing that draws or lights is no gap; one that is not in the bundle stays reported
+      const nodes = pack.prefabs[asset];
+      if (!available.has(asset) && (nodes === undefined || vivifyPrefabDraws(nodes)))
+        missing.push(`assigned prefab ${asset} has no drawable meshes`);
       if (hasVivifyParticles(pack, [asset])) {
         if (particles === null) missing.push(`particles on assigned prefab ${asset}`);
         else this.particleAssets.add(asset);
@@ -690,6 +698,7 @@ export class VivifyScene {
         bounds === undefined
           ? (draw.geometry.boundingBox ?? undefined)
           : new Box3().setFromCenterAndSize(new Vector3(...bounds[0]), new Vector3(...bounds[1]).multiplyScalar(2));
+      const { grabBefore: grabs = [] } = shader;
       const part: Part = {
         draw,
         mesh: new Mesh(skin?.geometry(draw.geometry) ?? draw.geometry, shader.material),
@@ -703,6 +712,13 @@ export class VivifyScene {
         particle,
         skin,
         lightBounds,
+        // a geometry stage can leave the box; with a GrabPass, only what surely draws can be the first (isFirstGrab)
+        cullBounds:
+          shader.geometry === undefined &&
+          skinned?.update_when_offscreen !== true &&
+          (grabs.length === 0 || (!grabs.includes('') && draw.keywords.every(([name]) => name !== 'VERTEXLIGHT_ON')))
+            ? draw.cullBounds
+            : undefined,
       };
       this.setupPart(part, plans);
       root.add(part.mesh);
@@ -1034,6 +1050,10 @@ export class VivifyScene {
     if (this.fog !== undefined) resources.setFog(this.fog);
     eye.fromArray(resources.values.cameraPosition);
     projection.copy(camera.projectionMatrix);
+    viewFrustum.setFromProjectionMatrix(shadowClip.fromArray(resources.values.gl.viewProjection));
+    // only the sides cull: near and far are not those of the game, and a shader can write another depth
+    viewFrustum.planes[4]?.setComponents(0, 0, 0, 1);
+    viewFrustum.planes[5]?.setComponents(0, 0, 0, 1);
     this.sharedOffsets.fill(0);
     this.used = 0;
     this.reserveFrame(view?.height ?? height);
@@ -1075,6 +1095,7 @@ export class VivifyScene {
     );
     this.casters.length = 0;
     this.valuesProbe = null;
+    this.firstGrabs.clear();
     const light = resources.readsShadows && view?.probe !== true ? this.lighting.mainLight : undefined;
     const targetSize = Math.max(width, height);
     this.shadow = light && fitVivifyShadows(camera, light, this.shadowQuality(time), targetSize);
@@ -1347,6 +1368,9 @@ export class VivifyScene {
     let lightParticle: VivifyParticleSlot | undefined;
     let lightLayer = -1;
     let vertexLight = false;
+    let cullNode = -1;
+    let cullBounds: Box3 | undefined;
+    let outside = false;
     for (let i = 0; i < parts.length; i++) {
       const part = parts[i];
       if (part === undefined) continue;
@@ -1370,6 +1394,29 @@ export class VivifyScene {
       const world = particle === undefined ? worlds[objectAt] : identity;
       if (!mesh.visible || world === undefined) continue;
       const object = particle === undefined ? objectAt : -1;
+      if (part.cullBounds !== undefined && (cullNode !== object || cullBounds !== part.cullBounds)) {
+        cullNode = object;
+        cullBounds = part.cullBounds;
+        // the author's bounds have room for what the shader moves, but can be smaller than the vertices
+        outside =
+          !viewFrustum.intersectsBox(probeBounds.copy(cullBounds).applyMatrix4(world)) &&
+          !viewFrustum.intersectsBox(partBounds(instance, part));
+      }
+      mesh.renderOrder = vivifyRenderOrder(
+        draw.queue,
+        (particle === undefined ? position.setFromMatrixPosition(world) : position.copy(particle.center)).distanceTo(
+          eye,
+        ),
+        firstIndex + i,
+        animation.nodes[node]?.sorting,
+      );
+      const culled = part.cullBounds !== undefined && outside && !this.isFirstGrab(part);
+      const casts = draw.caster && (draw.castShadows ?? 0) > 0 && this.shadowMasks.some((mask) => isSeen(mask, layer));
+      // its shadow can still be in view
+      if (culled && !casts) {
+        mesh.visible = false;
+        continue;
+      }
       if (
         lightNode !== object ||
         lightBounds !== part.lightBounds ||
@@ -1401,20 +1448,12 @@ export class VivifyScene {
       // Only the side of the determinant matters to three.js, which draws a negative one with clockwise front faces:
       // Unity's front, unless the object is mirrored. The shaders have their own matrices.
       mesh.matrixWorld.elements[10] = values.worldTransformParams[3] === -1 ? 1 : -1;
-      mesh.renderOrder = vivifyRenderOrder(
-        draw.queue,
-        (particle === undefined ? position.setFromMatrixPosition(world) : position.copy(particle.center)).distanceTo(
-          eye,
-        ),
-        firstIndex + i,
-        animation.nodes[node]?.sorting,
-      );
-      if (draw.caster && (draw.castShadows ?? 0) > 0 && this.shadowMasks.some((mask) => isSeen(mask, layer))) {
+      if (casts) {
         part.caster ??= { part, world, inverse: inverses[object], bounds: part.lightBounds && new Box3(), layer };
         part.caster.bounds?.copy(partBounds(instance, part));
         this.casters.push(part.caster);
       }
-      if (draw.castShadows === SHADOWS_ONLY || (draw.caster && !this.depthRead)) {
+      if (culled || draw.castShadows === SHADOWS_ONLY || (draw.caster && !this.depthRead)) {
         mesh.visible = false;
         continue;
       }
@@ -1422,6 +1461,22 @@ export class VivifyScene {
       if (draw.pixelLight) this.drawPixelLights(part, resources, layer);
       else this.writeBlocks(part, plans);
     }
+  }
+
+  /**
+   * Whether a part out of view has to be drawn all the same: a named GrabPass captures when the first draw with it is
+   * reached, and that must not be later without the part.
+   */
+  private isFirstGrab(part: Part) {
+    const { shader } = part.draw;
+    if ((shader.grabBefore?.length ?? 0) === 0) return false;
+    const first = this.firstGrabs.get(shader);
+    if (first !== undefined) {
+      if (first.mesh.renderOrder <= part.mesh.renderOrder) return false;
+      first.mesh.visible = false;
+    }
+    this.firstGrabs.set(shader, part);
+    return true;
   }
 
   /** What a probe itself sees has the default reflection: its probe could hold another moment. */
@@ -1541,6 +1596,7 @@ export class VivifyScene {
     this.pointMaps = null;
     this.pointShadows = [];
     this.casters.length = 0;
+    this.firstGrabs.clear();
     this.particles?.dispose();
     this.particles = null;
     this.videos?.dispose();

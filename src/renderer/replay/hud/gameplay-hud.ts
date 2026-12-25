@@ -101,7 +101,7 @@ export class ReplayGameplayHud {
   private readonly comboLabel = baselineText('COMBO', 0.3, [0, 0.0576, 0]);
   private readonly score = baselineText('0', 0.3, [0, 0.155, 0.01]);
   private readonly rank = baselineText('SS', 0.66, [0, -0.618, 0.02]);
-  private readonly accuracy = baselineText('100.0%', 0.24, [0, -0.144, 0.02]);
+  private readonly accuracy = baselineText('100.00%', 0.24, [0, -0.144, 0.02]);
   private readonly multiplierNumber = baselineText('1', 0.6, [0.037, -0.203, 0.03]);
   private readonly multiplierX = baselineText('x', 0.3, [-0.19, 0.0166, 0.03], 'left');
   private readonly songMinutes = baselineText('0', 0.24, [-0.346, -0.148, 0.02], 'right');

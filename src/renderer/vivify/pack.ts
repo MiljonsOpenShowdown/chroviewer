@@ -151,6 +151,8 @@ export interface VivifySkinnedRenderer {
   bones: (number | null)[];
   root: number | null;
   bounds?: [center: [number, number, number], extent: [number, number, number]];
+  /** SkinnedMeshRenderer.updateWhenOffscreen: Unity finds its bounds again from the bones in each frame. */
+  update_when_offscreen?: boolean;
   shapes?: VivifyBlendShapes;
   /** By channel of the shapes; Unity leaves out zeros at the end. */
   shape_weights?: number[];
@@ -243,6 +245,8 @@ interface VivifyMesh {
   /** (first index, index count, base vertex) */
   submeshes: [number, number, number][];
   points: boolean[];
+  /** The author's (center, extent), which can be larger than the vertices. Older packs have none, generated meshes zeros. */
+  bounds?: VivifySkinnedRenderer['bounds'];
   /** `vertices`: per vertex 4 bone indices (u32) and 4 weights (f32); `bind_poses`: a 4 x 4 matrix per bone. */
   skin?: { vertices: VivifyBlob; bind_poses: VivifyBlob } | null;
 }

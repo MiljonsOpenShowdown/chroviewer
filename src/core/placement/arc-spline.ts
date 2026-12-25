@@ -1,5 +1,5 @@
 import { MidAnchorMode, type Arc } from '../beatmap/types';
-import { cutDirectionEuler, gridPosition, type GridPosition } from './grid';
+import { cutDirectionEuler, type GridPosition } from './grid';
 
 export interface Vec3 {
   x: number;
@@ -19,38 +19,35 @@ export interface ArcPath {
   length: number;
 }
 
-export interface ArcEndpoints {
+interface ArcEndpoints {
   head: GridPosition;
   tail: GridPosition;
 }
 
 type Segment = [Vec3, Vec3, Vec3, Vec3];
 
-export const ARC_SAMPLES = 50;
-
 const anyCutDirection = 8;
 const noteRadius = 0.45 * 0.5;
-const arcEndCurvature = 2.0;
+const arcEndCurvature = 2.5;
+const midAnchorOffset = 2.5;
 const degToRad = Math.PI / 180;
 const back: Vec3 = { x: 0, y: 0, z: -1 };
 
 export function arcPath(
   arc: Arc,
   zDistance: number,
-  hasHeadNote = true,
-  hasTailNote = true,
-  endpoints: ArcEndpoints = {
-    head: gridPosition(arc.posX, arc.posY),
-    tail: gridPosition(arc.tailPosX, arc.tailPosY),
-  },
+  hasHeadNote: boolean,
+  hasTailNote: boolean,
+  endpoints: ArcEndpoints,
 ): ArcPath {
+  const samples = sampleCount(zDistance);
   const segments = segmentsFor(arc, zDistance, hasHeadNote, hasTailNote, endpoints);
   const segmentLengths = segments.map(estimatedLength);
   const estimatedTotal = segmentLengths.reduce((sum, length) => sum + length, 0);
   const positions: Vec3[] = [];
   const tangents: Vec3[] = [];
-  for (let i = 0; i <= ARC_SAMPLES; i++) {
-    const distance = (estimatedTotal * i) / ARC_SAMPLES;
+  for (let i = 0; i <= samples; i++) {
+    const distance = (estimatedTotal * i) / samples;
     let segmentIndex = 0;
     let segmentStart = 0;
     while (segmentIndex < segments.length - 1 && distance > segmentStart + (segmentLengths[segmentIndex] ?? 0)) {
@@ -60,7 +57,7 @@ export function arcPath(
     const segment = segments[segmentIndex] ?? segments[0];
     if (segment === undefined) continue;
     const segmentLength = segmentLengths[segmentIndex] ?? 1;
-    const t = i === ARC_SAMPLES ? 1 : Math.min(Math.max((distance - segmentStart) / segmentLength, 0), 1);
+    const t = i === samples ? 1 : Math.min(Math.max((distance - segmentStart) / segmentLength, 0), 1);
     positions.push(cubicBezier(...segment, t));
     tangents.push(normalize(cubicDerivative(...segment, t), { x: 0, y: 0, z: 1 }));
   }
@@ -122,6 +119,12 @@ export function arcPath(
   };
 }
 
+// The game has a pool of arcs for each of the three lengths
+function sampleCount(zDistance: number) {
+  if (zDistance >= 15) return 300;
+  return zDistance >= 5 ? 150 : 50;
+}
+
 function segmentsFor(
   arc: Arc,
   zDistance: number,
@@ -156,7 +159,7 @@ function segmentsFor(
     y: headDirection.x * Math.sin(rotation) + headDirection.y * Math.cos(rotation),
     z: 0,
   };
-  const mid = add(scale(add(headAnchor, tailAnchor), 0.5), scale(rotated, 0.5));
+  const mid = add(scale(add(headAnchor, tailAnchor), 0.5), scale(rotated, midAnchorOffset));
   const headDelta = subtract(headControl, mid);
   const tailDelta = subtract(tailControl, mid);
   let xOffset = (Math.abs(headDelta.x) + Math.abs(tailDelta.x)) * 0.25;

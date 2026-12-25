@@ -78,6 +78,20 @@ const NAMES = new Map([
   [2083052967, 'VisualEffect'],
 ]);
 
+/** The class ids in `other` of what shows in the game: renderers, Halo and Projector. */
+const DRAWING = new Set([96, 102, 119, 120, 122, 212, 227, 73398921, 483693784, 1971053207, 2083052967]);
+
+/** Whether a prefab can show or light anything: one of only cameras or empty objects does neither in the game. */
+export const vivifyPrefabDraws = (nodes: readonly VivifyNode[]) =>
+  nodes.some(
+    ({ renderers, lights, particle, graphic, other }) =>
+      renderers.length > 0 ||
+      (lights?.length ?? 0) > 0 ||
+      particle != null ||
+      graphic !== undefined ||
+      other?.some((id) => DRAWING.has(id)),
+  );
+
 /** The components that are not drawn and that nothing else names. */
 export function unsupportedVivifyComponents(nodes: readonly VivifyNode[]) {
   const counts = new Map<string, number>();

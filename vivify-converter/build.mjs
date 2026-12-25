@@ -41,6 +41,16 @@ for (const [name, limits] of [
   if (source.match(limit)?.length !== limits) throw new Error(`${name}: the varying limits are not as expected`);
   writeFileSync(path, source.replace(limit, '32'));
 }
+// the pack has no bounds of its meshes: the viewer needs those of the author to know what is out of view
+for (const [name, field, added] of [
+  ['pack/resources.rs', 'pub points: Vec<bool>,', '#[serde(default)] pub bounds: ([f32; 3], [f32; 3]),'],
+  ['convert/meshes.rs', 'points: drawn.iter().map(|s| s.topology == 5).collect(),', 'bounds: m.bounds,'],
+]) {
+  const path = join(vendor, 'bsr-vivify/src', name);
+  const parts = readFileSync(path, 'utf8').split(field);
+  if (parts.length !== 2) throw new Error(`${name}: the mesh is not as expected`);
+  writeFileSync(path, parts.join(`${field} ${added}`));
+}
 // cargo refuses a changed copy by its checksums
 writeFileSync(join(vendor, 'bsr-vivify/.cargo-checksum.json'), '{"files":{}}');
 

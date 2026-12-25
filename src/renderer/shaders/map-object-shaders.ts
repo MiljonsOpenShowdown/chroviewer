@@ -1,3 +1,4 @@
+import { NOTE_Y_OFFSET } from '../../core/placement/grid';
 import { LIGHT_EMISSIVE_FOG_MIN } from '../fog-math';
 import {
   ACES_CHUNK,
@@ -631,7 +632,29 @@ void main() {
 }
 `;
 
+// Where both looks place a point of an arc. The curve holds the peaks of the jump, without the player height.
+export const ARC_PLACEMENT_CHUNK = /* glsl */ `
+// Player height offset of head and tail, then their rise from the start of the jump to the peak
+uniform vec4 _ArcJump;
+uniform float _LaneClamp;
+const float ARC_BASE_Y = ${NOTE_Y_OFFSET.toFixed(4)};
+const float ARC_WIDTH = 0.15;
+
+vec2 arcPlacement(vec2 point, float alongArc, float gravityPhase) {
+  float yRaw = point.y + ARC_BASE_Y + mix(_ArcJump.x, _ArcJump.y, alongArc)
+    - mix(_ArcJump.z, _ArcJump.w, alongArc) * gravityPhase * gravityPhase;
+  if (_LaneClamp < 0.5) return vec2(point.x, yRaw - ARC_BASE_Y);
+  // Soft lane limits: y into [ARC_WIDTH, 3], x into [-2.5, 2.5]. Not for Noodle arcs, which may go anywhere
+  float sy = clamp((yRaw - ARC_WIDTH) * 0.666666687 / (3.0 - ARC_WIDTH) + 0.166666672, 0.0, 1.0);
+  sy = sy * sy * (3.0 - 2.0 * sy);
+  float sx = clamp((point.x + 2.5) * 0.13333334 + 0.166666672, 0.0, 1.0);
+  sx = sx * sx * (3.0 - 2.0 * sx);
+  return vec2(sx * 5.0 - 2.5, sy * (3.0 - ARC_WIDTH) + ARC_WIDTH - ARC_BASE_Y);
+}
+`;
+
 export const ARC_VERT = /* glsl */ `
+${ARC_PLACEMENT_CHUNK}
 uniform float _PlaybackBeat;
 uniform float _StartBeat;
 uniform float _EndBeat;
@@ -642,8 +665,6 @@ uniform float _StartFadeDistance;
 uniform float _EndFadeDistance;
 uniform float _NoiseSeed;
 uniform float _ClockSeconds;
-uniform float _ArcDrop;
-uniform float _ArcRadius;
 attribute vec3 arcData;
 varying vec2 vUv;
 varying vec3 vWorldPos;
@@ -652,13 +673,13 @@ varying float vAlpha;
 void main() {
   float pointBeat = mix(_StartBeat, _EndBeat, arcData.z);
   float jumpProgress = clamp((_PlaybackBeat - pointBeat + _JumpBeats) / _JumpBeats, 0.0, 1.0);
-  vec3 center = position;
-  float gravityPhase = 1.0 - jumpProgress;
-  center.y -= _ArcDrop * gravityPhase * gravityPhase;
-  center.z = -arcData.z * (_EndBeat - _StartBeat) * _TravelPerBeat;
+  vec3 center = vec3(
+    arcPlacement(position.xy, arcData.z, 1.0 - jumpProgress),
+    -arcData.z * (_EndBeat - _StartBeat) * _TravelPerBeat
+  );
 
   float aheadDistance = (pointBeat - _PlaybackBeat) * _TravelPerBeat;
-  float width = _ArcRadius * clamp(aheadDistance * 4.0 + 2.0, 0.0, 1.0);
+  float width = ARC_WIDTH * clamp(aheadDistance * 4.0 + 2.0, 0.0, 1.0);
   vec3 localPos = center + normal * ((arcData.x - 0.5) * 2.0 * width);
   vec4 worldPos = modelMatrix * vec4(localPos, 1.0);
   vWorldPos = worldPos.xyz;

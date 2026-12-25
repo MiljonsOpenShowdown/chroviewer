@@ -16,7 +16,7 @@ node vivify-converter/build.mjs
 
 This needs rustup and node. `rust-toolchain.toml` picks the Rust version. The script writes both WASM files into `src/renderer/vivify/`.
 
-`bsr-vivify` refuses varyings past location 15, a limit of WebGPU. The script copies the dependencies to `target/vendor` (`cargo vendor`) and raises this limit in the copy to the 32 registers of D3D. WebGL2 links varyings by name; a program with more than the device has does not link, and the viewer reports it.
+`bsr-vivify` refuses varyings past location 15, a limit of WebGPU. The script copies the dependencies to `target/vendor` (`cargo vendor`) and raises this limit in the copy to the 32 registers of D3D. WebGL2 links varyings by name; a program with more than the device has does not link, and the viewer reports it. It also adds `bounds` (center, extent; Unity's `m_LocalAABB`) to the meshes of the pack, which the viewer culls by.
 
 The release build uses `opt-level = 3`. With `"s"` the file is about 25% smaller after gzip, but a large map converts about 60% slower.
 

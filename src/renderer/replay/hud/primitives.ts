@@ -57,8 +57,7 @@ export function formatScore(score: number) {
 }
 
 export function formatAccuracy(accuracy: number) {
-  const oneDecimal = { style: 'percent', minimumFractionDigits: 1, maximumFractionDigits: 1 } as const;
-  return getFormatter(getBrowserLocale()).number(accuracy, oneDecimal);
+  return getFormatter(getBrowserLocale()).number(accuracy, 'precisePercent');
 }
 
 export function rankFor(accuracy: number) {

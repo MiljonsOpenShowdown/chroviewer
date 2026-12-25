@@ -1,10 +1,10 @@
 import { quaternionFromEuler } from '../animation/point-definition';
 import { secondsToSongBpmTime, songBpmTimeToSeconds } from '../beatmap/bpm';
-import type { Difficulty } from '../beatmap/types';
+import type { Chain, Difficulty, Note } from '../beatmap/types';
 import { NoteType } from '../beatmap/types';
 import { chromaColor, type ChromaColor } from '../chroma';
 import type { Rgb } from '../colors';
-import type { NoodleWorldRotation } from '../noodle';
+import { noodleTailCoordinates, type NoodleWorldRotation } from '../noodle';
 import type { NoodleObjectData } from '../noodle-data';
 import { noodleTrackControlsTime, sampleNoodleObject } from '../noodle-runtime';
 import { replayCutScore } from '../replay/scoring';
@@ -13,7 +13,7 @@ import { legacyNoodleTimingObjects } from '../spawn/legacy-noodle-jump';
 import { createSpawnProvider, createSpawnState, type SpawnState } from '../spawn/variable-njs';
 import { arcPath, type ArcPathPoint } from './arc-spline';
 import { chainLinks } from './chain-links';
-import { gridPosition, NOTE_Y_OFFSET, obstacleBounds, obstaclePlacement, Y_OFFSET } from './grid';
+import { gridPosition, LANE_SIZE, NOTE_Y_OFFSET, obstacleBounds, obstaclePlacement, Y_OFFSET } from './grid';
 import { HeckPlacement } from './heck-placement';
 import { maxConcurrent, preJumpTravelBeats, wallTailGraceBeats, type ObjectMotion } from './jump-path';
 import { buildNoteFormation } from './note-formation';
@@ -102,6 +102,17 @@ interface ChainReplayIdentity {
   colorType: number;
 }
 
+/** The jump of one end of an arc, the same as the one of its note. */
+interface ArcEnd {
+  /** The peak without the offset for the player height. */
+  y: number;
+  startY: number;
+  /** The player height is fixed from this beat on. Absent when the end does not follow it. */
+  heightBeat?: number;
+}
+
+export type ArcHeadObject = Pick<NoteInstance, 'replayEndTime' | 'replayEventType'>;
+
 export interface ArcInstance {
   headBeat: number;
   tailBeat: number;
@@ -114,6 +125,11 @@ export interface ArcInstance {
   pathLength: number;
   headFadeLength: number;
   tailFadeLength: number;
+  head: ArcEnd;
+  tail: ArcEnd;
+  hasHeadNote: boolean;
+  /** The note of the head, or the last link of the chain that the arc starts on. A chain can be without links. */
+  headObject?: ArcHeadObject;
   random: number;
   colorIndex: number;
   worldRotation?: NoodleWorldRotation;
@@ -330,6 +346,7 @@ function buildMapRenderDataForPlayers(
   }
 
   const notes: NoteInstance[] = [];
+  const noteIndices = new Map<Note, number>();
   const bombs: BombInstance[] = [];
   const laneObjects: LaneObjectBeat[] = [];
   function isChainHead(note: Difficulty['notes'][number]) {
@@ -413,6 +430,7 @@ function buildMapRenderDataForPlayers(
               event.noteId.colorType === colorType &&
               event.noteId.cutDirection === cutDirection,
           );
+      noteIndices.set(note, notes.length);
       notes.push({
         ...motion,
         x,
@@ -488,6 +506,7 @@ function buildMapRenderDataForPlayers(
   }
 
   const links: ChainLinkInstance[] = [];
+  const lastLinks = new Map<Chain, ChainLinkInstance>();
   for (const chain of difficulty.chains) {
     const extension = heck.resolve(chain);
     const { noodle, laneRotation, worldRotation } = extension;
@@ -514,7 +533,7 @@ function buildMapRenderDataForPlayers(
               approximately(event.noteId.time, noteTime) &&
               event.noteId.colorType === replayColorType,
           );
-      links.push({
+      const instance: ChainLinkInstance = {
         ...motionOf(chain.songBpmTime, chain.tailSongBpmTime, noodle, false, beat),
         beat,
         x: (head.x + link.x) * (options.leftHanded === true ? -1 : 1),
@@ -529,7 +548,9 @@ function buildMapRenderDataForPlayers(
         replayEventType: replayEvent?.eventType,
         replayIdentity: replayable ? { time: noteTime, colorType: replayColorType } : undefined,
         timeToPrevColorNoteBeats: (link.t * (chain.tailSongBpmTime - chain.songBpmTime)) / 2,
-      });
+      };
+      links.push(instance);
+      lastLinks.set(chain, instance);
     }
   }
 
@@ -549,19 +570,45 @@ function buildMapRenderDataForPlayers(
     const zDistance = (arc.tailSongBpmTime - arc.songBpmTime) * unitsPerBeat;
     const head = heck.position(arc);
     const tail = heck.tailPosition(arc);
-    function hasNote(beat: number, position: { x: number; y: number }) {
-      return difficulty.notes.some(
+    function noteAt(beat: number, position: { x: number; y: number }) {
+      const source = difficulty.notes.find(
         (note) =>
           note.type === arc.color &&
           approximately(note.songBpmTime, beat) &&
           samePosition(position, heck.position(note)),
       );
+      return source === undefined ? undefined : notes[noteIndices.get(source) ?? -1];
     }
-    const hasHeadNote = hasNote(arc.songBpmTime, head);
-    const hasTailNote = hasNote(arc.tailSongBpmTime, tail);
+    const headNote = noteAt(arc.songBpmTime, head);
+    const tailNote = noteAt(arc.tailSongBpmTime, tail);
+    const headChain =
+      headNote === undefined
+        ? difficulty.chains.find(
+            (chain) =>
+              chain.color === arc.color &&
+              approximately(chain.tailSongBpmTime, arc.songBpmTime) &&
+              samePosition(heck.tailPosition(chain), head),
+          )
+        : undefined;
+    const headLink = headChain === undefined ? undefined : lastLinks.get(headChain);
+    const hasHeadNote = headNote !== undefined || headChain !== undefined;
+    const hasTailNote = tailNote !== undefined;
+    // The links of a chain start on the lowest layer and do not follow the player height
+    const headEnd =
+      headChain !== undefined
+        ? { y: headLink?.y ?? head.y + NOTE_Y_OFFSET, startY: Y_OFFSET }
+        : arcEnd(headNote, arc.posY, extension.coordinates?.[1], arc.songBpmTime - hjdBeats - leadInBeats);
+    const tailEnd = arcEnd(
+      tailNote,
+      arc.tailPosY,
+      noodleTailCoordinates(arc.customData)?.[1],
+      arc.tailSongBpmTime - hjdBeats - leadInBeats,
+    );
+    // With squish, the last link is not on the tail position of its chain. The curve is mirrored after this
+    const headX = headLink === undefined ? head.x : headLink.x * (options.leftHanded === true ? -1 : 1);
     const path = arcPath(arc, zDistance, hasHeadNote, hasTailNote, {
-      head,
-      tail,
+      head: { x: headX, y: headEnd.y - NOTE_Y_OFFSET },
+      tail: { x: tail.x, y: tailEnd.y - NOTE_Y_OFFSET },
     });
     const points =
       options.leftHanded === true
@@ -584,6 +631,10 @@ function buildMapRenderDataForPlayers(
       pathLength: path.length,
       headFadeLength: hasHeadNote ? 0.4 : 1,
       tailFadeLength: hasTailNote ? 0.4 : 1,
+      head: headEnd,
+      tail: tailEnd,
+      hasHeadNote,
+      headObject: headNote ?? headLink,
       random: (index * 0.61803398875) % 1,
       colorIndex: options.leftHanded === true ? (arc.color === 1 ? 0 : 1) : arc.color === 1 ? 1 : 0,
       worldRotation,
@@ -848,6 +899,29 @@ function endsBefore(candidate: ReplayNoteEvent, current: ReplayNoteEvent) {
   const candidateMissed = candidate.eventType === 3;
   if (candidateMissed !== (current.eventType === 3)) return !candidateMissed;
   return candidate.time < current.time;
+}
+
+function arcEnd(
+  note: NoteInstance | undefined,
+  lineLayer: number,
+  customLayer: number | undefined,
+  heightBeat: number,
+): ArcEnd {
+  if (note !== undefined) {
+    return note.tracksPlayerHeight
+      ? { y: noteJumpY(note.lineLayer, 0), startY: note.startY, heightBeat: note.enterBeat }
+      : { y: note.y, startY: note.startY };
+  }
+  // Without a note, Noodle leaves the start on the lowest layer and the game takes the layer of the arc
+  if (customLayer !== undefined) return { y: customLayer * LANE_SIZE + NOTE_Y_OFFSET, startY: Y_OFFSET };
+  return { y: noteJumpY(lineLayer, 0), startY: gridPosition(0, lineLayer).y + Y_OFFSET, heightBeat };
+}
+
+/** How far the player height moves an end of an arc at `beat`. From the spawn of its note on, the two stay joined. */
+export function arcEndOffsetY(data: MapRenderData, { heightBeat }: ArcEnd, beat: number) {
+  if (heightBeat === undefined) return 0;
+  const time = songBpmTimeToSeconds(Math.min(beat, heightBeat), data.songBpm);
+  return jumpOffsetYForPlayerHeight(playerHeightAt(data.replayHeights, time, data.initialPlayerHeight));
 }
 
 function objectJumpY(

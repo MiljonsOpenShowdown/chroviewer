@@ -381,7 +381,7 @@ export interface ArcMaterialSettings {
   headFadeLength: number;
   tailFadeLength: number;
   random: number;
-  disableGravity?: boolean;
+  noodle: boolean;
 }
 
 export function createArcMaterial(fog: FogUniforms, color: Rgb, texture: Texture, settings: ArcMaterialSettings) {
@@ -403,8 +403,8 @@ export function createArcMaterial(fog: FogUniforms, color: Rgb, texture: Texture
       _EndFadeDistance: { value: settings.tailFadeLength },
       _NoiseSeed: { value: settings.random },
       _ClockSeconds: { value: 0 },
-      _ArcDrop: { value: settings.disableGravity ? 0 : 0.6 },
-      _ArcRadius: { value: 0.15 },
+      _ArcJump: { value: new Vector4() },
+      _LaneClamp: { value: settings.noodle ? 0 : 1 },
       _NoodleDissolve: { value: 1 },
     },
     depthWrite: false,

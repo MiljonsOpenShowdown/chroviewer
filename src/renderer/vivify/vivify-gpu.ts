@@ -1,5 +1,6 @@
 // Ported from BeatLeader-Replayer (GPL-3.0-or-later), crates/bsr-engine/src/vivify/{instances,pipelines,load}/, changed for WebGL2/three.js
 import {
+  Box3,
   BufferGeometry,
   DataTexture,
   GLSL3,
@@ -7,6 +8,7 @@ import {
   PerspectiveCamera,
   RawShaderMaterial,
   Scene,
+  Vector3,
   WebGLRenderTarget,
   type IUniform,
   type Texture,
@@ -123,6 +125,8 @@ export interface VivifyDraw {
   caster: boolean;
   /** ShadowCastingMode; a particle system and a trail have none and cast no shadow. */
   castShadows?: number;
+  /** What Unity culls the renderer by, in the space of its node or root bone. Undefined where it is not known. */
+  cullBounds?: Box3;
   /** A ParticleSystemRenderer's: the geometry here is only a stand-in with the shader's attributes. */
   particle?: 'particles' | 'trail';
 }
@@ -142,6 +146,12 @@ const TRAIL_KEY = 'trail:';
 type VivifyWritten = Pick<VivifyPropertyValues, 'names' | 'textures'>;
 
 type PendingDraw = Omit<VivifyDraw, 'geometry'> & { mesh: string; submesh: number };
+
+/** Undefined for bounds that say nothing: none, zero or not finite (null in JSON). */
+function authorBounds(bounds: VivifySkinnedRenderer['bounds']) {
+  if (bounds === undefined || !bounds.flat().every(Number.isFinite) || !bounds[1].some((size) => size > 0)) return;
+  return new Box3().setFromCenterAndSize(new Vector3(...bounds[0]), new Vector3(...bounds[1]).multiplyScalar(2));
+}
 
 const withoutVersion = (source: string) => source.replace(/^#version 300 es\s*/, '');
 
@@ -402,6 +412,8 @@ export class VivifyGpu {
         )
           continue;
         const mesh = JSON.stringify(ref);
+        const meshBounds = 'Bundle' in ref ? this.pack.meshes[ref.Bundle]?.bounds : undefined;
+        const cullBounds = authorBounds(skinned === null ? meshBounds : skinned.bounds);
         materials.forEach((ownMaterial, slot) => {
           const options = new Set(swaps.get(`${String(node)}/${String(slot)}`));
           if (ownMaterial !== null) options.add(ownMaterial);
@@ -431,6 +443,7 @@ export class VivifyGpu {
                   shadowKinds,
                   caster,
                   castShadows,
+                  cullBounds,
                 });
               }
             }
@@ -713,13 +726,14 @@ export class VivifyGpu {
         if (index === undefined) this.problems.add(`texture ${asset}: not in the bundle`);
         else written.set(asset, this.textures.resolve(reflection, slot, sampler, material, index));
       }
-      // the scene reports the camera's depth; without a reflection probe the game has black too
+      // the scene reports the camera's depth; without a reflection probe the game has black too, and _Udon textures
+      // are VRChat's light volumes, which the game does not have
       if (
         isGlobal &&
         !falloff &&
         written.size === 0 &&
         !this.namedTextures.has(slot.name) &&
-        !/^(_(Last)?CameraDepth|unity_(SpecCube[01]|ProbeVolumeSH)$)/.test(slot.name)
+        !/^(_Udon|_(Last)?CameraDepth|unity_(SpecCube[01]|ProbeVolumeSH)$)/.test(slot.name)
       )
         this.missingTextures.add(slot.name);
       textures.push({ name: slot.name, is2D: slot.dim === 'D2', uniform, own: uniform.value, written });
