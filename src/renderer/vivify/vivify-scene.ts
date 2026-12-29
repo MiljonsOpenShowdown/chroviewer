@@ -17,6 +17,8 @@ import {
 } from 'three';
 
 import type { PointSampleContext } from '../../core/animation/point-definition';
+import type { SongAudio } from '../../core/clock/song-clock';
+import type { ColorScheme } from '../../core/colors';
 import { VivifyAssignments } from '../../core/vivify-assign';
 import { vivifyCullingAccepts, type VivifyCulling } from '../../core/vivify-camera';
 import {
@@ -63,6 +65,7 @@ import {
   type VivifyPrefabCamera,
 } from './vivify-prefab-cameras';
 import { hasVivifyProbes, unsupportedVivifyProbes, VivifyProbes, type VivifyProbe } from './vivify-probes';
+import { vivifyProjectorMatrices } from './vivify-projectors';
 import { vivifyAnimatorInputs, VivifyPropertyValues } from './vivify-property-values';
 import { vivifyRenderOrder } from './vivify-render-state';
 import {
@@ -113,6 +116,7 @@ interface Part extends ShaderDraw {
   shadows?: (Part | undefined)[];
   /** Of a ShadowCaster draw: its entry in the casters. */
   caster?: Caster;
+  projectorVolume?: Matrix4;
 }
 
 /** What throws a shadow, with its place in Unity's space. */
@@ -192,6 +196,7 @@ export interface VivifyCameraView {
   height: number;
   /** It is a face of a reflection probe. */
   probe?: boolean;
+  vertexLit?: boolean;
 }
 
 const FRAME_BLOCK_SIZE = 16;
@@ -330,6 +335,7 @@ export class VivifyScene {
   private readonly activeObjects: AssignedInstance[] = [];
   /** The prefabs and then the gameplay objects of this frame. */
   private readonly frameInstances: Instance[] = [];
+  private readonly projectorParts: Part[] = [];
   private readonly trailPools = new Map<string, { entries: AssignedTrail[]; used: number }>();
   private readonly activeTrails: AssignedTrail[] = [];
   private objectTime = 0;
@@ -590,7 +596,7 @@ export class VivifyScene {
     }
     const gl = renderer.getContext() as WebGL2RenderingContext;
     const textures = new Map<object, SwitchedTexture>();
-    for (const draw of [...resources.draws.values(), ...resources.trailDraws.values()].flat()) {
+    for (const draw of [...resources.draws.values(), ...resources.trailDraws.values(), resources.projectors].flat()) {
       for (const texture of draw.shader.textures) {
         if (texture.written.size > 0 || (texture.is2D && namedTextures.has(texture.name))) {
           textures.set(texture.uniform, { material: draw.material, texture });
@@ -753,6 +759,7 @@ export class VivifyScene {
     mesh.frustumCulled = false;
     if (draw.caster) mesh.layers.set(DEPTH_TEXTURE_LAYER);
     mesh.onBeforeRender = (renderer) => {
+      if (part.projectorVolume !== undefined) draw.shader.projectorVolume?.value.copy(part.projectorVolume);
       this.bindGrabs(renderer, draw);
       bindProbe(part);
       bindShadowCube(part);
@@ -800,6 +807,12 @@ export class VivifyScene {
   }
 
   /** Whether the part of a sampled instance is on, as far as that does not depend on the lights. */
+  private keyword(material: number, name: string, time: number) {
+    if (name === 'SOFTPARTICLES_ON')
+      return (sampleVivifySetting(this.map.quality?.softParticles, time, this.settingProviders)?.[0] ?? 1) > 0;
+    return this.properties?.keyword(material, name, time);
+  }
+
   private isPartOn({ animation }: Instance, { draw, swap }: Part, time: number) {
     const { node } = draw;
     const enabled = animation.rendererEnabled[node] ?? -1;
@@ -808,9 +821,7 @@ export class VivifyScene {
       animation.active[node] === 1 &&
       (enabled === -1 ? draw.rendererEnabled : enabled === 1) &&
       (swapped === -1 ? draw.ownMaterial : swapped === draw.material) &&
-      draw.keywords.every(
-        ([name, on]) => name === 'VERTEXLIGHT_ON' || this.properties?.keyword(draw.material, name, time) === on,
-      )
+      draw.keywords.every(([name, on]) => name === 'VERTEXLIGHT_ON' || this.keyword(draw.material, name, time) === on)
     );
   }
 
@@ -1063,6 +1074,13 @@ export class VivifyScene {
     for (const object of this.activeObjects) object.instance.root.visible = sampleObject(object, time);
     if (view?.probe !== true) this.probes?.update(time);
     resources.outputLimit.value = view?.probe === true ? MAX_HALF_FLOAT : 1;
+    resources.outputMinimum.value = 0;
+    if (view?.texture?.colorFormat === 52) {
+      resources.outputLimit.value = 3.402823466e38;
+      resources.outputMinimum.value = -3.402823466e38;
+    } else if ((view?.texture?.signedNormalized ?? 0) > 0) {
+      resources.outputMinimum.value = -1;
+    }
     this.properties?.update(time);
     // not for a capture: it draws an earlier time, and the clip would seek back and forth
     if (view === undefined && !capture) this.videos?.update(renderer, time, (i) => resources.renderTexture(i));
@@ -1078,6 +1096,9 @@ export class VivifyScene {
       texture.uniform.value = screen ?? texture.written.get(asset ?? '') ?? texture.own;
     }
     this.updateParticles(camera, time);
+    resources.textures.setAnisotropicFiltering(
+      sampleVivifySetting(this.map.quality?.anisotropicFiltering, time, this.settingProviders)?.[0] ?? 1,
+    );
     // here, so that the warnings of the first particle update are in it
     this.sendReport();
     this.depthRead = resources.readsDepth && view?.probe !== true && this.readsDepth(time, view, passes);
@@ -1128,12 +1149,13 @@ export class VivifyScene {
           const { mesh, draw } = part;
           hidePart(part);
           mesh.visible =
+            draw.cameraPath !== (view?.vertexLit === true ? 'forward' : 'vertex') &&
             (!draw.caster || this.depthRead) &&
             isSeen(view?.mask, SABER_LAYER) &&
             !readsOwnTarget(part, view) &&
             draw.keywords.every(
               ([name, on]) =>
-                (name === 'VERTEXLIGHT_ON' ? vertexLight : this.properties?.keyword(draw.material, name, time)) === on,
+                (name === 'VERTEXLIGHT_ON' ? vertexLight : this.keyword(draw.material, name, time)) === on,
             );
           if (!mesh.visible) continue;
           mesh.matrixWorld.elements[10] = -1;
@@ -1144,6 +1166,7 @@ export class VivifyScene {
       }
     }
     if (this.shadow !== undefined) this.writeCasters(resources, this.shadow);
+    this.updateProjectors(scene, resources, view);
     for (const shadow of this.pointShadows) this.writePointCasters(resources, shadow);
     if (passes !== undefined && passes.length > 0) {
       resources.values.setBlit();
@@ -1261,6 +1284,129 @@ export class VivifyScene {
   }
 
   /** Whether a part that this view shows, or one of its Blits, reads the camera's depth. */
+  private updateProjectors(scene: Scene, resources: VivifyGpu, view: VivifyCameraView | undefined) {
+    for (const part of this.projectorParts) part.mesh.visible = false;
+    if (resources.projectors.length === 0) return;
+    const receivers: { mesh: Mesh; world: Matrix4; layer: number }[] = [];
+    for (const instance of this.frameInstances) {
+      if (!instance.root.visible) continue;
+      const seen = new Set<string>();
+      for (const part of instance.parts) {
+        const { draw, mesh } = part;
+        const key = `${String(draw.node)}/${String(draw.slot)}`;
+        if (!mesh.visible || draw.caster || draw.pixelLight || seen.has(key)) continue;
+        seen.add(key);
+        const world = part.particle === undefined ? instance.worlds[part.skin?.root ?? draw.node] : identity;
+        if (world !== undefined)
+          receivers.push({ mesh, world, layer: instance.animation.nodes[draw.node]?.layer ?? 0 });
+      }
+    }
+    // The native environment and game objects have ordinary three.js attributes. Keep their local
+    // vertices and convert their object matrix into Unity's world space.
+    scene.traverseVisible((object) => {
+      if (!(object instanceof Mesh) || !object.geometry.hasAttribute('position')) return;
+      for (let parent = object.parent; parent !== null; parent = parent.parent) if (parent === this.root) return;
+      const material = Array.isArray(object.material) ? object.material[0] : object.material;
+      if (material === undefined || !material.depthWrite || material.transparent) return;
+      const layer = (object.userData as { environmentLayer?: number }).environmentLayer ?? 0;
+      const matrix = new Matrix4().makeScale(1, 1, -1).multiply(object.matrixWorld);
+      const instanced = object as Mesh & {
+        isInstancedMesh?: boolean;
+        count?: number;
+        getMatrixAt?: (index: number, out: Matrix4) => void;
+      };
+      if (instanced.isInstancedMesh === true && instanced.getMatrixAt !== undefined) {
+        for (let i = 0; i < (instanced.count ?? 0); i++) {
+          const own = new Matrix4();
+          instanced.getMatrixAt(i, own);
+          receivers.push({ mesh: object, world: matrix.clone().multiply(own), layer });
+        }
+      } else receivers.push({ mesh: object, world: matrix, layer });
+    });
+    let used = 0;
+    for (const instance of this.frameInstances) {
+      if (!instance.root.visible) continue;
+      instance.animation.nodes.forEach(({ projector }, node) => {
+        if (
+          projector == null ||
+          !projector.enabled ||
+          projector.material === null ||
+          instance.animation.active[node] !== 1
+        )
+          return;
+        const world = instance.worlds[node];
+        if (world === undefined) return;
+        const frustum = new Frustum().setFromProjectionMatrix(
+          vivifyProjectorMatrices(projector, world, identity).volume,
+        );
+        for (const receiver of receivers) {
+          if (!isSeen(view?.mask, receiver.layer) || isSeen(projector.ignore_layers, receiver.layer)) continue;
+          const { geometry } = receiver.mesh;
+          if (geometry.boundingBox === null) geometry.computeBoundingBox();
+          if (
+            geometry.boundingBox !== null &&
+            !frustum.intersectsBox(probeBounds.copy(geometry.boundingBox).applyMatrix4(receiver.world))
+          )
+            continue;
+          for (const entry of resources.projectors) {
+            if (entry.material !== projector.material) continue;
+            let part = this.projectorParts[used];
+            if (part === undefined || part.draw.shader !== entry.shader) {
+              part?.mesh.removeFromParent();
+              const draw: VivifyDraw = {
+                node: 0,
+                slot: 0,
+                material: entry.material,
+                ownMaterial: true,
+                rendererEnabled: true,
+                queue: this.loaded?.pack.materials[entry.material]?.queue ?? 3000,
+                shader: entry.shader,
+                geometry,
+                skinned: null,
+                keywords: [],
+                pixelLight: false,
+                caster: false,
+              };
+              const sources = [...(this.properties?.names ?? [])].flatMap((name) => {
+                const source = this.properties?.source(entry.material, name);
+                return source === undefined ? [] : [[name, source] as const];
+              });
+              part = {
+                draw,
+                mesh: new Mesh(),
+                offsets: new Uint32Array(entry.shader.blocks.length),
+                animated: vivifyBlockProperties(entry.shader.blocks, resources.plans, sources),
+                swap: undefined,
+                particle: undefined,
+                skin: undefined,
+                projectorVolume: new Matrix4(),
+              };
+              this.setupPart(part, resources.plans);
+              this.root.add(part.mesh);
+              this.projectorParts[used] = part;
+            }
+            used++;
+            part.mesh.geometry = resources.projectorGeometry(geometry, entry);
+            part.mesh.material = entry.shader.material;
+            part.mesh.visible = true;
+            part.mesh.renderOrder = vivifyRenderOrder(
+              part.draw.queue,
+              position.setFromMatrixPosition(receiver.world).distanceTo(eye),
+              used,
+            );
+            const matrices = vivifyProjectorMatrices(projector, world, receiver.world);
+            part.projectorVolume?.copy(matrices.volume);
+            matrices.cookie.toArray(resources.values.projector);
+            matrices.falloff.toArray(resources.values.projectorClip);
+            resources.values.setObject(receiver.world);
+            part.mesh.matrixWorld.elements[10] = resources.values.worldTransformParams[3] === -1 ? 1 : -1;
+            this.writeBlocks(part, resources.plans);
+          }
+        }
+      });
+    }
+  }
+
   private readsDepth(time: number, view: VivifyCameraView | undefined, passes: ShaderDraw[] = []) {
     const reads = ({ draw }: Pick<ShaderDraw, 'draw'>) => draw.shader.readsDepth;
     const shows = (instance: Instance) =>
@@ -1283,6 +1429,17 @@ export class VivifyScene {
   /** The Blits of the last `attach`, to run around the main effect; null while nothing is loaded. */
   get screenEffects() {
     return this.blits;
+  }
+
+  get readsAudioLink() {
+    return this.gpu?.resources.audioLink != null;
+  }
+
+  updateAudioLink(source: SongAudio | null, time: number, scheme: ColorScheme) {
+    const audio = this.gpu?.resources.audioLink;
+    if (audio == null) return;
+    audio.setScheme(scheme);
+    audio.update(source, time);
   }
 
   detach() {
@@ -1379,6 +1536,7 @@ export class VivifyScene {
       hidePart(part);
       const layer = animation.nodes[node]?.layer ?? 0;
       mesh.visible =
+        draw.cameraPath !== (view?.vertexLit === true ? 'forward' : 'vertex') &&
         (!draw.caster || this.depthRead || this.shadowMasks.length > 0) &&
         isSeen(view?.mask, layer) &&
         lods.hidden[node] === 0 &&
@@ -1580,6 +1738,7 @@ export class VivifyScene {
     this.emitting.length = 0;
     this.activeObjects.length = 0;
     this.frameInstances.length = 0;
+    this.projectorParts.length = 0;
     for (const { entries } of this.trailPools.values()) for (const { geometry } of entries) geometry.dispose();
     this.trailPools.clear();
     this.activeTrails.length = 0;

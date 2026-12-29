@@ -98,9 +98,11 @@ export function unsupportedVivifyComponents(nodes: readonly VivifyNode[]) {
   const add = (name: string) => counts.set(name, (counts.get(name) ?? 0) + 1);
   // only a camera with a FlareLayer (124) draws lens flares, and the game's cameras have none
   const flares = nodes.some(({ other }) => other?.includes(124));
-  for (const { other, graphic, lod } of nodes) {
+  for (const { other, graphic, lod, projector } of nodes) {
     for (const id of other ?? [])
-      if (!SILENT.has(id) && (id !== 123 || flares)) add(NAMES.get(id) ?? `Unity component ${String(id)}`);
+      if (!SILENT.has(id) && (id !== 123 || flares) && (id !== 119 || projector == null))
+        add(NAMES.get(id) ?? `Unity component ${String(id)}`);
+    if (projector?.enabled === true && projector.material === null) add('Projector without a drawable material');
     if (graphic !== undefined) add(`UI ${graphic}`);
     if (lod?.fades === true) add('LOD cross-fades');
   }

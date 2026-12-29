@@ -4,6 +4,8 @@ Turns the Unity asset bundle of a Vivify map into a pack the viewer can draw, pl
 
 A separate WASM module uses `bsr-particles` to sample particle systems at song time and build geometry for the current camera.
 
+The particle module also exposes AudioLink analysis, run in a separate web worker. Its source is ported from `crates/bsr-game/src/audio/audio_link` of the local BeatLeader-Replayer revision `1dedb59dac71525247a83fc42cdf30a679933c7a`.
+
 ## License and source
 
 This folder and the built files `vivify-converter.wasm` and `vivify-particles.wasm` in `src/renderer/vivify/` are GPL-3.0-or-later (see [LICENSE](LICENSE)). Both modules contain code of [BeatLeader-Replayer](https://github.com/BeatLeader/BeatLeader-Replayer) (GPL-3.0-or-later) at commit `ffdc702e693fd78444d2d598a172d0e0350ec6d7`. Their source is this folder plus that commit, with the one change `build.mjs` makes (see Build).
@@ -19,6 +21,8 @@ This needs rustup and node. `rust-toolchain.toml` picks the Rust version. The sc
 `bsr-vivify` refuses varyings past location 15, a limit of WebGPU. The script copies the dependencies to `target/vendor` (`cargo vendor`) and raises this limit in the copy to the 32 registers of D3D. WebGL2 links varyings by name; a program with more than the device has does not link, and the viewer reports it. It also adds `bounds` (center, extent; Unity's `m_LocalAABB`) to the meshes of the pack, which the viewer culls by.
 
 The release build uses `opt-level = 3`. With `"s"` the file is about 25% smaller after gzip, but a large map converts about 60% slower.
+
+`patch-dependencies.mjs` also adds animated particle lifetime, gravity and cone angle profiles, one-dimensional and direct animator blend trees, Projector components and the soft-particle engine keyword. The renderer handles signed normalized and full float render textures using their original GraphicsFormat. `src/samplers.rs` separates WGSL image/sampler pairs for GLSL and maps the resulting bindings back to the original pack textures.
 
 ## Converter interface
 

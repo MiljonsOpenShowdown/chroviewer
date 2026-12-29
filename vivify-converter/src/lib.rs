@@ -7,6 +7,7 @@ mod geometry;
 mod glsl;
 mod point_shadows;
 mod renderers;
+mod samplers;
 mod sprites;
 mod tessellation;
 mod text_mesh;

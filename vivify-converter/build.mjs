@@ -6,6 +6,8 @@ import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+import { patchDependencies } from './patch-dependencies.mjs';
+
 const crate = dirname(fileURLToPath(import.meta.url));
 // each crate's WASM file in src/renderer/vivify/
 const outputs = ['vivify_converter', 'vivify_particles'];
@@ -53,6 +55,7 @@ for (const [name, field, added] of [
 }
 // cargo refuses a changed copy by its checksums
 writeFileSync(join(vendor, 'bsr-vivify/.cargo-checksum.json'), '{"files":{}}');
+patchDependencies(vendor, crate);
 
 cargo(
   ['build', '--workspace', '--release', '--locked', '--target', 'wasm32-unknown-unknown', '--config', vendorConfig],

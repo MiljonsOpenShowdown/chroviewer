@@ -6,6 +6,7 @@ import { type BufferGeometry, Matrix4, Quaternion, Vector3, type WebGLRenderer }
 import type { VivifyPrefabEvent } from '../../core/vivify-data';
 import {
   AnimatorPlan,
+  animatorStateClips,
   clipTimeAtNormalized,
   evalCurve,
   MAX_HORIZON,
@@ -137,6 +138,9 @@ const ANIMATED = [
   'VelocityModule.x.scalar',
   'VelocityModule.y.scalar',
   'VelocityModule.z.scalar',
+  'InitialModule.gravityModifier.scalar',
+  'InitialModule.startLifetime.scalar',
+  'ShapeModule.angle',
 ];
 
 export const hasVivifyParticles = (pack: VivifyPack, assets: readonly string[]) =>
@@ -274,15 +278,15 @@ function sampleProperty(
     if (controller === undefined) continue;
     const paths = new Map(animator.paths);
     const keys = new Map<number, Float32Array>();
-    for (const state of controller.layers.flatMap((layer) => layer.states)) {
-      const curve = pack.clips[state.clip ?? -1]?.curves.find(
+    for (const clip of controller.layers.flatMap((layer) => layer.states.flatMap(animatorStateClips))) {
+      const curve = pack.clips[clip]?.curves.find(
         ({ path, target }) =>
           paths.get(path) === node &&
           typeof target !== 'string' &&
           'Particle' in target &&
           target.Particle === property,
       );
-      if (curve !== undefined && state.clip !== null) keys.set(state.clip, pack.floats(curve.keys));
+      if (curve !== undefined) keys.set(clip, pack.floats(curve.keys));
     }
     if (keys.size === 0) continue;
     const plan = new AnimatorPlan(controller, pack.clips, inputs, horizon);
@@ -293,21 +297,23 @@ function sampleProperty(
     return Array.from({ length: Math.ceil(horizon * rate) + 1 }, (_, sample) => {
       let value = base;
       controller.layers.forEach((layer, index) => {
-        if (layer.weight <= 0 || !layer.states.some(({ clip }) => keys.has(clip ?? -1))) return;
+        if (layer.weight <= 0 || !layer.states.flatMap(animatorStateClips).some((clip) => keys.has(clip))) return;
         let sum = 0;
         let weight = 0;
         const count = plan.motions(index, sample / rate, motions);
         for (const motion of motions.slice(0, count)) {
           const state = layer.states[motion.state];
           if (state === undefined) continue;
-          const clip = pack.clips[state.clip ?? -1];
-          const curve = keys.get(state.clip ?? -1);
-          const own =
-            clip === undefined || curve === undefined
-              ? base
-              : evalCurve(curve, clipTimeAtNormalized(clip, state, motion.normalized));
-          sum += own * motion.weight;
-          weight += motion.weight;
+          for (const leaf of plan.clips(state, sample / rate)) {
+            const clip = pack.clips[leaf.clip];
+            const curve = keys.get(leaf.clip);
+            const own =
+              clip === undefined || curve === undefined
+                ? base
+                : evalCurve(curve, clipTimeAtNormalized(clip, state, motion.normalized));
+            sum += own * motion.weight * leaf.weight;
+            weight += motion.weight * leaf.weight;
+          }
         }
         if (weight > 0) value = sum / weight;
       });
@@ -556,6 +562,16 @@ export class VivifyParticles {
       if (rates !== undefined) send(0, rates);
       const speeds = sample(1, tag.simulationSpeed ?? 1, 60);
       if (speeds !== undefined) send(1, speeds);
+      const initial = tag.modules?.InitialModule as { gravityModifier?: Curve; startLifetime?: Curve } | undefined;
+      const shape = tag.modules?.ShapeModule as { angle?: number } | undefined;
+      for (const [property, kind, base] of [
+        [11, 4, initial?.gravityModifier?.s ?? 0],
+        [12, 5, initial?.startLifetime?.s ?? 5],
+        [13, 6, shape?.angle ?? 0],
+      ]) {
+        const values = sample(property ?? 0, base ?? 0, 60);
+        if (values !== undefined) send(kind ?? 0, values);
+      }
       const force = tag.modules?.ForceModule as Partial<Record<'x' | 'y' | 'z', Curve>> | undefined;
       const base = [force?.x?.s ?? 0, force?.y?.s ?? 0, force?.z?.s ?? 0];
       const forces = base.map((value, axis) => sample(2 + axis, value, 60));

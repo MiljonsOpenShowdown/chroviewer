@@ -1,5 +1,11 @@
 // Ported from BeatLeader-Replayer (GPL-3.0-or-later), crates/bsr-vivify/src/runtime/animator/ (mod.rs, simulate.rs, track.rs) and clip.rs, changed for WebGL2/three.js
-import type { VivifyAnimatorState, VivifyClip, VivifyController, VivifyTransition } from './pack';
+import type { VivifyAnimatorState, VivifyBlendTree, VivifyClip, VivifyController, VivifyTransition } from './pack';
+
+export function animatorStateClips(state: VivifyAnimatorState): number[] {
+  const clips = (tree: VivifyBlendTree): number[] =>
+    'clip' in tree ? [tree.clip] : tree.children.flatMap(({ node }) => clips(node));
+  return state.blend_tree == null ? (state.clip === null ? [] : [state.clip]) : clips(state.blend_tree);
+}
 
 export interface VivifyParamInput {
   /** Animator.StringToHash: the CRC-32 of the name */
@@ -152,6 +158,38 @@ export class AnimatorPlan {
   private readonly tracks: Track[];
   private readonly layers: Layer[];
   private readonly horizon: number;
+
+  /** Clip weights inside a state's tree, including parameter writes at the sampled song time. */
+  clips(state: VivifyAnimatorState, time: number): { clip: number; weight: number }[] {
+    const parameter = (hash: number) => {
+      const track = this.tracks.find((entry) => entry.hash === hash);
+      return track === undefined ? 0 : valueAt(track, time);
+    };
+    const visit = (tree: VivifyBlendTree, weight: number): { clip: number; weight: number }[] => {
+      if ('clip' in tree) return [{ clip: tree.clip, weight }];
+      if (tree.kind === 4) {
+        const weights = tree.children.map(({ param }) => Math.max(0, parameter(param)));
+        const total = weights.reduce((sum, value) => sum + value, 0);
+        return total === 0
+          ? []
+          : tree.children.flatMap(({ node }, i) => visit(node, (weight * (weights[i] ?? 0)) / total));
+      }
+      const children = [...tree.children].sort((a, b) => a.threshold - b.threshold);
+      const value = parameter(tree.param);
+      const high = children.findIndex(({ threshold }) => threshold >= value);
+      const b = children[high === -1 ? children.length - 1 : high];
+      const a = children[Math.max(0, high - 1)];
+      if (b === undefined) return [];
+      if (high <= 0 || a === undefined || a === b) return visit(b.node, weight);
+      const mix = (value - a.threshold) / Math.max(b.threshold - a.threshold, 1e-6);
+      return [...visit(a.node, weight * (1 - mix)), ...visit(b.node, weight * mix)].filter(({ weight }) => weight > 0);
+    };
+    return state.blend_tree == null
+      ? state.clip === null
+        ? []
+        : [{ clip: state.clip, weight: 1 }]
+      : visit(state.blend_tree, 1);
+  }
 
   /** Writes to parameters the controller lacks are ignored, as SetFloat on an unknown name is. */
   constructor(controller: VivifyController, clips: VivifyClip[], inputs: VivifyParamInput[], horizon: number) {

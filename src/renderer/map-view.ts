@@ -1106,7 +1106,7 @@ export class MapView implements RenderView {
     const data = this.data;
     const providers = past ? this.vivifyProviders : this.baseProviders;
     if (this.environment !== null) {
-      const wanted = data !== null && this.environment.spectrum !== undefined;
+      const wanted = data !== null && (this.environment.spectrum !== undefined || this.vivify?.readsAudioLink === true);
       const songAudio = this.songAudioSource?.(wanted) ?? null;
       if (songAudio !== this.songAudio) {
         this.songAudio = songAudio;
@@ -1119,6 +1119,7 @@ export class MapView implements RenderView {
     }
     if (data === null) return;
     const replayTime = songBpmTimeToSeconds(now, data.songBpm);
+    if (!past) this.vivify?.updateAudioLink(this.songAudio, replayTime, this.colors);
     const vivifyObjects = this.vivify?.beginObjects(replayTime, culling);
     if (!shouldShowMapObjects(this.lightshowMode, this.gameplayObjectsVisible)) return;
     const objects = orthographic ? undefined : vivifyObjects;
@@ -1231,13 +1232,20 @@ export class MapView implements RenderView {
         this.postBloom.renderCameras(
           renderer,
           cameras,
-          { target: texture?.target, area, depthOnly: texture?.depthOnly, width, height },
+          {
+            target: texture?.target,
+            area,
+            depthOnly: texture?.depthOnly,
+            signedNormalized: texture?.signedNormalized,
+            width,
+            height,
+          },
           (entry, viewWidth, viewHeight) => {
             const mask = entry.camera.culling_mask;
             const hidden = this.hideFromPrefabCamera(mask, past);
             try {
               vivify.placePrefabCamera(camera, entry, time, viewWidth / viewHeight, this.camera.fov);
-              const view = { mask, texture, height, probe: entry.probe };
+              const view = { mask, texture, height, probe: entry.probe, vertexLit: entry.camera.rendering_path === 0 };
               vivify.attach(this.scene, renderer, camera, time, viewWidth, viewHeight, false, null, view);
               vivify.grabs?.beginPass();
               renderer.render(this.scene, camera);

@@ -114,6 +114,8 @@ export class VivifyValues {
   private readonly d3dViewProjection = new Matrix4();
   private readonly work = new Matrix4();
   private readonly namedTexels: Map<string, Float32Array>;
+  readonly projector = matrix();
+  readonly projectorClip = matrix();
 
   constructor(
     namedTextures: readonly string[] = [],
@@ -122,11 +124,12 @@ export class VivifyValues {
   ) {
     this.specCubes = new Map(probes ? SPEC_CUBE_VALUES.map((name) => [name, vector()]) : []);
     this.setProbe();
-    this.namedTexels = new Map(namedTextures.map((name) => [`${name}_TexelSize`, vector()]));
+    this.namedTexels = new Map([...namedTextures, '_AudioTexture'].map((name) => [`${name}_TexelSize`, vector()]));
+    this.setNamedTexels('_AudioTexture', 128, 64);
   }
 
   clearNamedTexels() {
-    for (const value of this.namedTexels.values()) value.fill(0);
+    for (const [name, value] of this.namedTexels) if (name !== '_AudioTexture_TexelSize') value.fill(0);
   }
 
   setNamedTexels(name: string, width: number, height: number) {
@@ -304,6 +307,12 @@ export class VivifyValues {
       case 'unity_WorldToLight':
       case '_LightMatrix0':
         return this.worldToLight;
+      case 'unity_Projector':
+      case '_Projector':
+        return this.projector;
+      case 'unity_ProjectorClip':
+      case '_ProjectorClip':
+        return this.projectorClip;
       default:
         return undefined;
     }
@@ -390,6 +399,8 @@ export class VivifyValues {
   isPerObject(value: Float32Array) {
     return (
       value === this.object ||
+      value === this.projector ||
+      value === this.projectorClip ||
       value === this.objectInverse ||
       value === this.modelView ||
       value === this.gl.modelViewProjection ||

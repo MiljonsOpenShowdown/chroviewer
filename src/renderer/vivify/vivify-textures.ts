@@ -8,6 +8,7 @@ import {
   Data3DTexture,
   DataArrayTexture,
   DataTexture,
+  FloatType,
   HalfFloatType,
   LinearFilter,
   LinearMipmapLinearFilter,
@@ -69,7 +70,7 @@ function setSampling<T extends Texture>(texture: T, { filter, wrapU, wrapV, anis
   if (!mipmapped) texture.minFilter = texture.magFilter;
   else if (filter === 0) texture.minFilter = NearestMipmapNearestFilter;
   else texture.minFilter = filter === 1 ? LinearMipmapNearestFilter : LinearMipmapLinearFilter;
-  texture.anisotropy = filter >= 2 ? Math.min(Math.max(aniso, 1), 16) : 1;
+  texture.anisotropy = filter >= 1 ? Math.min(Math.max(aniso, 1), 16) : 1;
   texture.generateMipmaps = false;
   // Unity stores the bottom row first, as WebGL wants it
   texture.flipY = false;
@@ -178,6 +179,10 @@ export interface VivifyRenderTexture {
   target: WebGLRenderTarget;
   /** It holds a depth buffer, which the shaders read as red. */
   depthOnly: boolean;
+  /** Quantization after a camera copy for Unity's signed normalized formats. */
+  signedNormalized?: number;
+  /** Unity GraphicsFormat of the original target. */
+  colorFormat?: number;
   /** The song time of the picture in it, NO_PICTURE for none. */
   content: number;
   /** Who drew it. */
@@ -203,7 +208,11 @@ function createRenderTexture(index: number, source: VivifyTexture): VivifyRender
   const filter = source.filter === 0 ? NearestFilter : LinearFilter;
   const target = new WebGLRenderTarget(source.width, source.height, {
     format: depthOnly ? RedFormat : RGBAFormat,
-    type: depthOnly || source.format === 'Rgba16f' ? HalfFloatType : UnsignedByteType,
+    type: [12, 28, 52].includes(colorFormat)
+      ? FloatType
+      : depthOnly || source.format === 'Rgba16f'
+        ? HalfFloatType
+        : UnsignedByteType,
     colorSpace: source.srgb ? SRGBColorSpace : NoColorSpace,
     minFilter: filter,
     magFilter: filter,
@@ -212,7 +221,15 @@ function createRenderTexture(index: number, source: VivifyTexture): VivifyRender
     // the cameras draw into a target of their own, which has the depth
     depthBuffer: false,
   });
-  const entry = { index, target, depthOnly, content: NO_PICTURE, used: 0 };
+  const entry = {
+    index,
+    target,
+    depthOnly,
+    colorFormat,
+    signedNormalized: colorFormat === 12 ? 127 : colorFormat === 28 ? 32767 : 0,
+    content: NO_PICTURE,
+    used: 0,
+  };
   renderTextures.set(target.texture, entry);
   return entry;
 }
@@ -274,11 +291,31 @@ export class VivifyTextures {
   private readonly targets: WebGLRenderTarget[] = [];
   private readonly defaults = new Map<string, Texture>();
   private readonly resampled = new Map<string, Texture>();
+  private readonly anisotropies = new Map<Texture, number>();
+  private anisotropicMode = -1;
 
   constructor(
     private readonly pack: VivifyPack,
     private readonly renderer: WebGLRenderer,
   ) {}
+
+  /** QualitySettings.anisotropicFiltering: Disable, Enable per texture, ForceEnable. */
+  setAnisotropicFiltering(mode: number) {
+    mode = Math.min(2, Math.max(0, Math.trunc(mode)));
+    if (mode === this.anisotropicMode && this.anisotropies.size === this.all.size) return;
+    for (const texture of this.all) {
+      const own = this.anisotropies.get(texture) ?? texture.anisotropy;
+      this.anisotropies.set(texture, own);
+      const mipmapped = texture.minFilter !== NearestFilter && texture.minFilter !== LinearFilter;
+      const maximum = this.renderer.capabilities.getMaxAnisotropy();
+      const next = mode === 0 || !mipmapped ? 1 : Math.min(maximum, mode === 2 ? Math.max(9, own) : own);
+      if (texture.anisotropy !== next) {
+        texture.anisotropy = next;
+        texture.needsUpdate = true;
+      }
+    }
+    this.anisotropicMode = mode;
+  }
 
   /**
    * What a material shows in a texture slot, sampled with the sampler that the shader combines it with. `written` is

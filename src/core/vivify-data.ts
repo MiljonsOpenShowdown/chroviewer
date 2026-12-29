@@ -137,6 +137,7 @@ export interface VivifyMap {
   /** Realtime reflection probes are on above 0. */
   realtimeReflectionProbes: VivifySetting[];
   shadows: VivifyShadowSettings;
+  quality?: Partial<Record<'softParticles' | 'anisotropicFiltering', VivifySetting[]>>;
   /** Rendering settings that are not applied. */
   unsupportedSettings: string[];
   /** Events that are not applied. */
@@ -287,10 +288,15 @@ function parseVivifyEvents(
     shadowNearPlaneOffset: [],
     shadowCascade2Split: [],
   };
+  const quality = { softParticles: [], anisotropicFiltering: [] } as Record<
+    'softParticles' | 'anisotropicFiltering',
+    VivifySetting[]
+  >;
   const qualitySettings: Partial<Record<string, VivifySetting[]>> = {
     pixelLightCount,
     realtimeReflectionProbes,
     ...shadows,
+    ...quality,
   };
   const ambient: VivifyAmbientSettings = {};
   const fog: VivifyFogSettings = {};
@@ -332,7 +338,7 @@ function parseVivifyEvents(
         const fogName = category === 'renderSettings' ? fogSettings[key] : undefined;
         const quality = category === 'qualitySettings' ? qualitySettings[key] : undefined;
         const points = vector4Points(
-          (typeof value === 'number' ? [value] : value) as BeatmapCustomDataValue,
+          (typeof value === 'number' || typeof value === 'boolean' ? [Number(value)] : value) as BeatmapCustomDataValue,
           definitions,
         );
         // a category inside the other one: the game knows no such names
@@ -342,6 +348,15 @@ function parseVivifyEvents(
         // no effect: Unity reads it for ambient light from a skybox only (see the mode below), and lens flares need a
         // FlareLayer, which no camera of the game has
         if (category === 'renderSettings' && /^(ambientIntensity|flareStrength|flareFadeSpeed)$/.test(key)) continue;
+        // The current probe pass has no inter-reflections. Zero / one bounce asks for exactly that.
+        if (
+          category === 'renderSettings' &&
+          key === 'reflectionBounces' &&
+          typeof value === 'number' &&
+          value >= 0 &&
+          value <= 1
+        )
+          continue;
         // the viewer has its own smoothing
         if (category === 'qualitySettings' && key === 'antiAliasing') continue;
         // Stable Fit, the only one here
@@ -543,6 +558,8 @@ function parseVivifyEvents(
     ({ type, data }) => type === 'SetRenderingSettings' && text(object(data.renderSettings).skybox),
   );
   if (!hasSkybox) unsupportedSettings.delete('renderSettings.sun');
+  // The game's default reflection is black without a skybox. Its resolution changes no samples.
+  if (!hasSkybox) unsupportedSettings.delete('renderSettings.defaultReflectionResolution');
 
   const supportedTargets = new Set(['_Main', ...namedTextures.map(({ id }) => id)]);
   const cameraSources = new Set(cameras.map(({ id }) => id));
@@ -568,6 +585,7 @@ function parseVivifyEvents(
     pixelLightCount,
     realtimeReflectionProbes,
     shadows,
+    quality,
     ambient,
     fog,
     unsupportedSettings: [...unsupportedSettings].sort(),
@@ -613,6 +631,7 @@ export function createVivifyMap(
     pixelLightCount: events.pixelLightCount,
     realtimeReflectionProbes: events.realtimeReflectionProbes,
     shadows: events.shadows,
+    quality: events.quality,
     unsupportedSettings: events.unsupportedSettings,
     unsupportedEvents: events.unsupportedEvents,
     namedTextures: events.namedTextures,

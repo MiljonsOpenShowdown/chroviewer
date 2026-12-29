@@ -116,6 +116,8 @@ export interface VivifyMaterial {
   shader: number | null;
   queue: number;
   passes: VivifyPass[];
+  /** The passes tagged LightMode Vertex, selected by VertexLit prefab cameras. */
+  vertex_lit?: VivifyPass[];
   /** POINT variant of the ForwardAdd pass, where the shader includes one. */
   add?: VivifyPass | null;
   /** The same with a cube shadow map: SHADOWS_CUBE, and with SHADOWS_SOFT where a light of the map has soft shadows. */
@@ -205,6 +207,7 @@ export interface VivifyLodGroup {
 
 /** Parents come before their children. Transforms are in Unity's space. */
 export interface VivifyNode {
+  projector?: VivifyProjector | null;
   name: string;
   parent: number | null;
   active: boolean;
@@ -235,6 +238,18 @@ export interface VivifyNode {
   graphic?: string;
   /** The class ids of its other components. */
   other?: number[];
+}
+
+export interface VivifyProjector {
+  enabled: boolean;
+  material: number | null;
+  near: number;
+  far: number;
+  fov: number;
+  aspect: number;
+  orthographic: boolean;
+  size: number;
+  ignore_layers: number;
 }
 
 interface VivifyMesh {
@@ -289,12 +304,21 @@ export interface VivifyTransition {
 
 export interface VivifyAnimatorState {
   clip: number | null;
+  blend_tree?: VivifyBlendTree | null;
   speed: number;
   cycle_offset: number;
   looped: boolean;
   transitions: VivifyTransition[];
   speed_param: number | null;
 }
+
+export type VivifyBlendTree =
+  | { clip: number }
+  | {
+      kind: number;
+      param: number;
+      children: { threshold: number; param: number; node: VivifyBlendTree }[];
+    };
 
 /** An AvatarMask: a bit per human value, and the paths with their weights (none: all). */
 interface VivifyLayerMask {

@@ -4,6 +4,7 @@ import type { Matrix4 } from 'three';
 import type { VivifyPrefabEvent } from '../../core/vivify-data';
 import {
   AnimatorPlan,
+  animatorStateClips,
   clipTimeAtNormalized,
   evalCurve,
   MAX_HORIZON,
@@ -268,6 +269,9 @@ export class PrefabAnimation {
   private readonly pose: Pose;
   private readonly fadeA: Pose;
   private readonly fadeB: Pose;
+  private readonly treeBase: Pose;
+  private readonly treeA: Pose;
+  private readonly treeB: Pose;
   private readonly animators: AnimatorBinding[] = [];
   /** The materials' own values, for the blend of a cross-fade. */
   private readonly defaults: (readonly number[] | undefined)[] = [];
@@ -308,12 +312,12 @@ export class PrefabAnimation {
       const humanoid = avatar === undefined ? null : new VivifyHumanoid(avatar, this.nodes, i, paths);
       const clips = new Map<number, Binding[]>();
       const roots = new Map<number, VivifyRootMotion>();
-      for (const state of controller.layers.flatMap((layer) => layer.states)) {
-        if (state.clip === null || clips.has(state.clip)) continue;
-        const bindings = this.bind(state.clip, paths, materials, slots);
-        clips.set(state.clip, bindings);
+      for (const clip of controller.layers.flatMap((layer) => layer.states.flatMap(animatorStateClips))) {
+        if (clips.has(clip)) continue;
+        const bindings = this.bind(clip, paths, materials, slots);
+        clips.set(clip, bindings);
         if (humanoid !== null && bindings.some(({ kind, target }) => kind === 'human' && target < BODY + 7))
-          roots.set(state.clip, this.rootMotion(state.clip, bindings, humanoid, animator.apply_root_motion ?? false));
+          roots.set(clip, this.rootMotion(clip, bindings, humanoid, animator.apply_root_motion ?? false));
       }
       const plan = new AnimatorPlan(controller, pack.clips, inputs, horizon);
       this.animators.push({ controller, clips, plan, humanoid, roots });
@@ -324,6 +328,9 @@ export class PrefabAnimation {
     this.rest = create();
     this.pose = create();
     this.fadeA = create();
+    this.treeBase = create();
+    this.treeA = create();
+    this.treeB = create();
     this.fadeB = create();
     this.rest.rendererEnabled.fill(-1);
     this.rest.slots.fill(-1);
@@ -523,14 +530,14 @@ export class PrefabAnimation {
         bakeEulers(this.pose);
         copyPose(this.fadeA, this.pose);
         copyPose(this.fadeB, this.pose);
-        this.applyMotion(animator, layer.states[a.state], a.normalized, this.fadeA);
-        this.applyMotion(animator, layer.states[b.state], b.normalized, this.fadeB);
+        this.applyMotion(animator, layer.states[a.state], a.normalized, this.fadeA, elapsed);
+        this.applyMotion(animator, layer.states[b.state], b.normalized, this.fadeB, elapsed);
         bakeEulers(this.fadeA);
         bakeEulers(this.fadeB);
         this.blend(a.weight / (a.weight + b.weight), b.weight / (a.weight + b.weight));
       } else if (first || second) {
         const motion = first ? a : b;
-        this.applyMotion(animator, layer.states[motion.state], motion.normalized, this.pose);
+        this.applyMotion(animator, layer.states[motion.state], motion.normalized, this.pose, elapsed);
       }
     }
     if (humanoid !== null && this.pose.humanSet[0] === 1) {
@@ -540,11 +547,30 @@ export class PrefabAnimation {
   }
 
   private applyMotion(
-    { clips, roots }: AnimatorBinding,
+    animator: AnimatorBinding,
     state: VivifyController['layers'][number]['states'][number] | undefined,
     normalized: number,
     pose: Pose,
+    elapsed: number,
   ) {
+    const { clips, roots, plan } = animator;
+    if (state?.blend_tree != null) {
+      const { treeBase: base, treeA: sum, treeB: next } = this;
+      bakeEulers(pose);
+      copyPose(base, pose);
+      let total = 0;
+      for (const { clip, weight } of plan.clips(state, elapsed)) {
+        if (weight <= 0) continue;
+        copyPose(next, base);
+        this.applyMotion(animator, { ...state, clip, blend_tree: null }, normalized, next, elapsed);
+        bakeEulers(next);
+        if (total === 0) copyPose(sum, next);
+        else this.blend(total / (total + weight), weight / (total + weight), sum, sum, next);
+        total += weight;
+      }
+      if (total > 0) copyPose(pose, sum);
+      return;
+    }
     if (state === undefined || state.clip === null) return;
     const clip = this.pack.clips[state.clip];
     const bindings = clips.get(state.clip);
@@ -610,8 +636,7 @@ export class PrefabAnimation {
   }
 
   /** Unity's blend of two states: weighted values, rotations as sign-aligned normalized sums. */
-  private blend(weightA: number, weightB: number) {
-    const { pose, fadeA: a, fadeB: b } = this;
+  private blend(weightA: number, weightB: number, pose = this.pose, a = this.fadeA, b = this.fadeB) {
     for (let i = 0; i < pose.position.length; i++) {
       pose.position[i] = at(a.position, i) * weightA + at(b.position, i) * weightB;
       pose.scale[i] = at(a.scale, i) * weightA + at(b.scale, i) * weightB;

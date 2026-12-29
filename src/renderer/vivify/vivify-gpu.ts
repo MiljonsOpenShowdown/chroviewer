@@ -5,6 +5,7 @@ import {
   DataTexture,
   GLSL3,
   Mesh,
+  Matrix4,
   PerspectiveCamera,
   RawShaderMaterial,
   Scene,
@@ -24,10 +25,12 @@ import type {
   VivifyPass,
   VivifySkinnedRenderer,
 } from './pack';
+import { VivifyAudioLink } from './vivify-audio-link';
 import { blitMesh, createVivifyGeometries, vivifyMesh } from './vivify-geometry';
 import { createVivifyFalloff, hasVivifyShadows } from './vivify-lights';
 import { VIVIFY_OBJECT_PROPERTIES } from './vivify-objects';
 import { hasVivifyProbes } from './vivify-probes';
+import { vivifyProjectorGeometry, vivifyProjectorShader } from './vivify-projectors';
 import type { VivifyPropertyValues } from './vivify-property-values';
 import { pulledVertexShader, VIVIFY_MESH_PLACES } from './vivify-pulled-vertices';
 import { CULL_FRONT, LAST_OPAQUE_QUEUE, vivifyRenderState } from './vivify-render-state';
@@ -93,6 +96,7 @@ export interface VivifyShader {
   shadowCube?: IUniform<Texture | null>;
   /** Its unity_SpecCube0 and 1, where a prefab has a reflection probe: they follow the renderer. */
   specCubes: { uniform: IUniform<Texture>; own: Texture }[];
+  projectorVolume?: IUniform<Matrix4>;
 }
 
 /** The material of a Blit, with the numbers and the textures that events write into it. */
@@ -123,6 +127,7 @@ export interface VivifyDraw {
   shadowKinds?: number[];
   /** A ShadowCaster pass: drawn into the camera's depth texture and the shadow maps only. */
   caster: boolean;
+  cameraPath?: 'forward' | 'vertex';
   /** ShadowCastingMode; a particle system and a trail have none and cast no shadow. */
   castShadows?: number;
   /** What Unity culls the renderer by, in the space of its node or root bone. Undefined where it is not known. */
@@ -163,9 +168,10 @@ const clampOutput = (source: string, uniform?: '_VivifyClampOutput' | '_VivifyOu
   /out vec4 _fs2p_location0;/.test(source)
     ? `${source.replace('void main()', 'void vivify_main()')}
 ${uniform === undefined ? '' : `uniform ${uniform === '_VivifyClampOutput' ? 'bool' : 'float'} ${uniform};`}
+${uniform === '_VivifyOutputLimit' ? 'uniform float _VivifyOutputMinimum;' : ''}
 void main() {
   vivify_main();
-  ${uniform === '_VivifyClampOutput' ? 'if (_VivifyClampOutput) ' : ''}_fs2p_location0 = clamp(_fs2p_location0, 0.0, ${uniform === '_VivifyOutputLimit' ? uniform : '1.0'});
+  ${uniform === '_VivifyClampOutput' ? 'if (_VivifyClampOutput) ' : ''}_fs2p_location0 = clamp(_fs2p_location0, ${uniform === '_VivifyOutputLimit' ? '_VivifyOutputMinimum' : '0.0'}, ${uniform === '_VivifyOutputLimit' ? uniform : '1.0'});
 }`
     : source;
 
@@ -255,8 +261,12 @@ export class VivifyGpu {
   readonly hasPointShadows: boolean;
   /** The brightest colour that the materials of the prefabs give in the view that draws next. */
   readonly outputLimit = { value: 1 };
+  readonly outputMinimum = { value: 0 };
 
-  private readonly textures: VivifyTextures;
+  readonly textures: VivifyTextures;
+  readonly audioLink: VivifyAudioLink | null;
+  readonly projectors: { material: number; shader: VivifyShader; inputs: VertexInputs }[] = [];
+  private readonly projectorGeometries = new Map<string, BufferGeometry>();
   private readonly namedTextures: ReadonlySet<string>;
   private readonly missingValues = new Set<string>();
   private readonly missingTextures = new Set<string>();
@@ -290,6 +300,11 @@ export class VivifyGpu {
     this.hasShadows = assets.some((asset) => hasVivifyShadows(pack.prefabs[asset] ?? []));
     this.hasPointShadows = pixelLights && pack.materials.some(({ add_shadows }) => add_shadows !== undefined);
     this.values = new VivifyValues(namedTextures, this.hasProbes, this.hasPointShadows);
+    this.audioLink = pack.programs.some(({ reflection }) =>
+      reflection.textures.some(({ name }) => name === '_AudioTexture'),
+    )
+      ? new VivifyAudioLink((problem) => this.problems.add(problem))
+      : null;
     this.namedTextures = new Set(namedTextures);
     this.readsDepth = pack.programs.some(readsDepthTexture);
     this.textures = new VivifyTextures(pack, renderer);
@@ -321,6 +336,7 @@ export class VivifyGpu {
     const step = vivifyLoadSteps();
     // first: a prefab with the same material shares its block plans
     this.collectBlits();
+    this.collectProjectors(assets);
     this.collectTrails();
     for (const asset of assets) {
       this.collect(asset);
@@ -412,6 +428,9 @@ export class VivifyGpu {
         )
           continue;
         const mesh = JSON.stringify(ref);
+        const projectorInputs = this.projectors.flatMap(({ inputs }) => inputs);
+        if (projectorInputs.length > 0)
+          this.meshInputs.set(mesh, [...(this.meshInputs.get(mesh) ?? []), ...projectorInputs]);
         const meshBounds = 'Bundle' in ref ? this.pack.meshes[ref.Bundle]?.bounds : undefined;
         const cullBounds = authorBounds(skinned === null ? meshBounds : skinned.bounds);
         materials.forEach((ownMaterial, slot) => {
@@ -420,7 +439,10 @@ export class VivifyGpu {
           for (const material of options) {
             const entry = this.pack.materials[material];
             if (entry === undefined) continue;
-            for (const { pass, index, pixelLight, shadowKinds, caster } of this.passes(entry, receivesShadows)) {
+            for (const { pass, index, pixelLight, shadowKinds, caster, cameraPath } of this.passes(
+              entry,
+              receivesShadows,
+            )) {
               if (castShadows === SHADOWS_ONLY && !caster) continue;
               for (const { program, keywords } of this.keywordPrograms(entry, pass, receivesShadows)) {
                 const shader = this.shader(material, index, { ...pass, program }, entry.queue, skinned !== null);
@@ -442,6 +464,7 @@ export class VivifyGpu {
                   pixelLight,
                   shadowKinds,
                   caster,
+                  cameraPath,
                   castShadows,
                   cullBounds,
                 });
@@ -466,7 +489,7 @@ export class VivifyGpu {
         for (const material of options) {
           const entry = this.pack.materials[material];
           if (entry === undefined) continue;
-          for (const { pass, index, pixelLight, caster } of this.passes(entry)) {
+          for (const { pass, index, pixelLight, caster, cameraPath } of this.passes(entry)) {
             for (const { program, keywords } of this.keywordPrograms(entry, pass)) {
               const shader = this.shader(material, index, { ...pass, program }, entry.queue, true);
               if (shader === null) continue;
@@ -490,6 +513,7 @@ export class VivifyGpu {
                 keywords,
                 pixelLight,
                 caster,
+                cameraPath,
                 particle: slot === 0 ? 'particles' : 'trail',
               });
             }
@@ -506,7 +530,7 @@ export class VivifyGpu {
       const entry = this.pack.materials[material];
       if (entry === undefined) continue;
       const draws: PendingDraw[] = [];
-      for (const { pass, index, pixelLight, caster } of this.passes(entry)) {
+      for (const { pass, index, pixelLight, caster, cameraPath } of this.passes(entry)) {
         for (const { program, keywords } of this.keywordPrograms(entry, pass)) {
           const shader = this.shader(material, index, { ...pass, program }, entry.queue, true);
           if (shader === null) continue;
@@ -530,6 +554,7 @@ export class VivifyGpu {
             keywords,
             pixelLight,
             caster,
+            cameraPath,
           });
         }
       }
@@ -537,14 +562,34 @@ export class VivifyGpu {
     }
   }
 
-  private passes({ passes, add, add_shadows: shadows, caster }: VivifyMaterial, receivesShadows = false) {
-    const list: (Pick<VivifyDraw, 'pixelLight' | 'shadowKinds' | 'caster'> & { pass: VivifyPass; index: number })[] =
-      passes.map((pass, index) => ({ pass, index, pixelLight: false, caster: false }));
+  private passes(
+    { passes, vertex_lit: vertex = [], add, add_shadows: shadows, caster }: VivifyMaterial,
+    receivesShadows = false,
+  ) {
+    const list: (Pick<VivifyDraw, 'pixelLight' | 'shadowKinds' | 'caster' | 'cameraPath'> & {
+      pass: VivifyPass;
+      index: number;
+    })[] = passes.map((pass, index) => ({
+      pass,
+      index,
+      pixelLight: false,
+      caster: false,
+      cameraPath: /^(always)?$/i.test(pass.light_mode) ? undefined : 'forward',
+    }));
+    for (const [index, pass] of vertex.entries())
+      list.push({ pass, index: -100 - index, pixelLight: false, caster: false, cameraPath: 'vertex' });
     if (this.pixelLights && add != null) {
-      list.push({ pass: add, index: ADD_PASS, pixelLight: true, caster: false });
+      list.push({ pass: add, index: ADD_PASS, pixelLight: true, caster: false, cameraPath: 'forward' });
       for (const [i, pass] of [shadows?.hard, shadows?.soft].entries())
         if (receivesShadows && pass != null)
-          list.push({ pass, index: ADD_PASS, pixelLight: true, shadowKinds: [i + 1], caster: false });
+          list.push({
+            pass,
+            index: ADD_PASS,
+            pixelLight: true,
+            shadowKinds: [i + 1],
+            caster: false,
+            cameraPath: 'forward',
+          });
     }
     const casts =
       (this.readsDepth || this.hasShadows || this.hasPointShadows) && caster != null
@@ -566,7 +611,10 @@ export class VivifyGpu {
     const shadowed = this.hasShadows && receivesShadows && queue <= LAST_OPAQUE_QUEUE;
     const all = [...new Set(variants.flatMap(({ on }) => on))];
     const switched = all.filter(
-      (name) => this.written.names.has(name) || (name === 'VERTEXLIGHT_ON' && this.vertexLighting),
+      (name) =>
+        this.written.names.has(name) ||
+        name === 'SOFTPARTICLES_ON' ||
+        (name === 'VERTEXLIGHT_ON' && this.vertexLighting),
     );
     const list = variants
       .filter(({ on }) =>
@@ -645,9 +693,10 @@ export class VivifyGpu {
     const uniforms: Record<string, IUniform> = {};
     const geometryUniforms: VivifyGeometryUniforms = {};
     const clamp = isBlit ? { value: true } : undefined;
-    const limited = !isBlit && this.hasProbes;
+    const limited = !isBlit;
     if (clamp !== undefined) uniforms._VivifyClampOutput = clamp;
     if (limited) uniforms._VivifyOutputLimit = this.outputLimit;
+    if (limited) uniforms._VivifyOutputMinimum = this.outputMinimum;
     let vertexShader = glsl.vertex;
     const textures: VivifyShader['textures'] = [];
     let readsDepth = false;
@@ -690,6 +739,10 @@ export class VivifyGpu {
       // a property of the material wins over a global texture
       const isGlobal = this.pack.shaders[used?.shader ?? -1]?.props.some((prop) => prop.name === slot.name) !== true;
       const game = isGlobal && slot.dim === 'D2' ? GAME_TEXTURES[slot.name] : undefined;
+      if (isGlobal && slot.name === '_AudioTexture' && slot.dim === 'D2' && this.audioLink !== null) {
+        uniform.value = this.audioLink.texture;
+        continue;
+      }
       if (game !== undefined) {
         const read = () => this.fog?.[game]?.value ?? uniform.value;
         uniforms[name] = {
@@ -781,6 +834,38 @@ export class VivifyGpu {
       this.textures.all.add(this.falloff);
     }
     return this.falloff;
+  }
+
+  private collectProjectors(assets: readonly string[]) {
+    const materials = new Set(
+      assets.flatMap(
+        (asset) =>
+          this.pack.prefabs[asset]?.flatMap(({ projector }) =>
+            projector?.enabled && projector.material !== null ? [projector.material] : [],
+          ) ?? [],
+      ),
+    );
+    for (const material of materials) {
+      const entry = this.pack.materials[material];
+      if (entry === undefined) continue;
+      entry.passes.forEach((pass, index) => {
+        const shader = this.shader(material, -200 - index, pass, entry.queue);
+        if (shader === null) return;
+        const inputs = this.pack.programs[pass.program]?.reflection.inputs ?? [];
+        vivifyProjectorShader(shader, inputs);
+        this.projectors.push({ material, shader, inputs });
+      });
+    }
+  }
+
+  projectorGeometry(source: BufferGeometry, entry: VivifyGpu['projectors'][number]) {
+    const key = `${String(source.id)}/${String(entry.shader.material.id)}`;
+    let geometry = this.projectorGeometries.get(key);
+    if (geometry === undefined) {
+      geometry = vivifyProjectorGeometry(source, entry.inputs);
+      this.projectorGeometries.set(key, geometry);
+    }
+    return geometry;
   }
 
   private plan(program: number, binding: number, material: number) {
@@ -931,6 +1016,8 @@ export class VivifyGpu {
   }
 
   dispose() {
+    this.audioLink?.dispose();
+    for (const geometry of this.projectorGeometries.values()) geometry.dispose();
     this.disposed = true;
     this.textures.dispose();
     this.shaderGeometry.dispose();

@@ -4,6 +4,8 @@
 //! `expand` prepares their geometry. Positions are Unity world space.
 
 mod expand;
+mod audio;
+mod audio_link;
 mod velocity;
 
 use std::cell::RefCell;
@@ -298,6 +300,10 @@ pub unsafe extern "C" fn curve(
             return;
         }
         let scene = &mut state.instances[instance as usize].scene;
+        if kind >= 4 {
+            scene.set_animated_profile(node, kind, values);
+            return;
+        }
         match kind {
             0 => {
                 let Some(&system) = scene.systems_of(node).first() else {

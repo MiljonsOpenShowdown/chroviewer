@@ -91,10 +91,6 @@ export function unsupportedVivifyCameras(nodes: readonly VivifyNode[]) {
       'prefab cameras that add to the picture of the headset',
       cameras.filter(({ target, clear, depth }) => target === null && clear > 2 && depth > MAIN_CAMERA_DEPTH),
     ),
-    ...count(
-      'the VertexLit rendering path of prefab cameras',
-      cameras.filter(({ rendering_path: path }) => path === 0),
-    ),
   ];
 }
 

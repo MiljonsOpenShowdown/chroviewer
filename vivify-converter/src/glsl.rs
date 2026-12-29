@@ -68,7 +68,11 @@ fn replace_num_levels(wgsl: &str) -> String {
 }
 
 fn stage(wgsl: &str, stage: ShaderStage, vertex_tail: &str) -> Result<Stage, String> {
-    let module = naga::front::wgsl::parse_str(&replace_num_levels(wgsl))
+    let wgsl = replace_num_levels(wgsl);
+    let module = naga::front::wgsl::parse_str(&wgsl)
+        .map_err(|e| format!("parse: {e}"))?;
+    let (wgsl, aliases) = crate::samplers::separate(&wgsl, &module);
+    let module = naga::front::wgsl::parse_str(&wgsl)
         .map_err(|e| format!("parse: {e}"))?;
     let info = Validator::new(ValidationFlags::all(), Capabilities::all())
         .validate(&module)
@@ -129,11 +133,13 @@ fn stage(wgsl: &str, stage: ShaderStage, vertex_tail: &str) -> Result<Stage, Str
     let mut textures = Vec::new();
     for (name, mapping) in &reflection.texture_mapping {
         let sampler = mapping.sampler.map(|s| binding(&module, s)).transpose()?;
+        let original = binding(&module, mapping.texture)?;
+        let texture = aliases.get(&original).copied().unwrap_or(original);
         textures.push((
             name.clone(),
             json!({
                 "name": name,
-                "texture": binding(&module, mapping.texture)?,
+                "texture": texture,
                 "sampler": sampler,
             }),
         ));

@@ -126,6 +126,7 @@ export const POST_BLOOM_COPY_FRAG = /* glsl */ `
 uniform sampler2D _SourceTex;
 uniform float _MinAlpha;
 uniform bool _ReverseDepth;
+uniform float _SignedNormalized;
 varying vec2 vUv;
 void main() {
   vec4 source = texture2D(_SourceTex, vUv);
@@ -135,6 +136,9 @@ void main() {
   }
   gl_FragColor = source;
   #include <colorspace_fragment>
-  gl_FragColor.a = max(source.a, _MinAlpha);
+  gl_FragColor.a = _SignedNormalized > 0.0 ? source.a : max(source.a, _MinAlpha);
+  if (_SignedNormalized > 0.0) {
+    gl_FragColor = sign(gl_FragColor) * floor(abs(clamp(gl_FragColor, -1.0, 1.0)) * _SignedNormalized + 0.5) / _SignedNormalized;
+  }
 }
 `;

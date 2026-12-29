@@ -111,6 +111,7 @@ interface CameraOutput {
   area?: { x: number; y: number; width: number; height: number };
   /** The target takes the depth and not the colour. */
   depthOnly?: boolean;
+  signedNormalized?: number;
   width: number;
   height: number;
 }
@@ -186,6 +187,7 @@ export class PostBloomPipeline {
     _SourceTex: { value: this.sceneTarget.texture },
     _MinAlpha: { value: 1 },
     _ReverseDepth: { value: false },
+    _SignedNormalized: { value: 0 },
   };
 
   private readonly prefilterMaterial = passMaterial(POST_BLOOM_PREFILTER_13_FRAG, this.prefilterUniforms);
@@ -275,7 +277,7 @@ export class PostBloomPipeline {
   renderCameras<Camera extends CameraClear>(
     renderer: WebGLRenderer,
     cameras: readonly Camera[],
-    { target: output, area, depthOnly = false, width, height }: CameraOutput,
+    { target: output, area, depthOnly = false, width, height, signedNormalized = 0 }: CameraOutput,
     draw: (camera: Camera, width: number, height: number) => void,
   ) {
     const previousTarget = renderer.getRenderTarget();
@@ -320,7 +322,13 @@ export class PostBloomPipeline {
         renderer.setScissor(area.x, area.y, area.width, area.height);
         renderer.setScissorTest(true);
       }
-      this.copy(renderer, depth ? this.sceneDepth.texture.value : target.texture, output === undefined ? 1 : 0, depth);
+      this.copy(
+        renderer,
+        depth ? this.sceneDepth.texture.value : target.texture,
+        output === undefined ? 1 : 0,
+        depth,
+        signedNormalized,
+      );
     } finally {
       if (depthOnly) this.sceneDepth.endFrame();
       renderer.setClearColor(this.clearColor, previousClearAlpha);
@@ -542,10 +550,11 @@ export class PostBloomPipeline {
     }
   }
 
-  private copy(renderer: WebGLRenderer, source: Texture, minAlpha: number, reverseDepth = false) {
+  private copy(renderer: WebGLRenderer, source: Texture, minAlpha: number, reverseDepth = false, signedNormalized = 0) {
     this.copyUniforms._SourceTex.value = source;
     this.copyUniforms._MinAlpha.value = minAlpha;
     this.copyUniforms._ReverseDepth.value = reverseDepth;
+    this.copyUniforms._SignedNormalized.value = signedNormalized;
     this.passMesh.material = this.copyMaterial;
     renderer.render(this.passScene, this.passCamera);
   }

@@ -23,6 +23,7 @@ export function loopWindow(center: number, length: number, duration: number): Lo
 /** The first channel of the decoded song. A clock always gives the same object. */
 export interface SongAudio {
   samples: Float32Array;
+  right?: Float32Array;
   rate: number;
 }
 
@@ -241,7 +242,12 @@ export async function createAudioClock({ audioData, songBpm, volume = 1, context
 
   const driver: ClockDriver = {
     now: () => performance.now() / 1000,
-    songAudio: () => (songAudio ??= { samples: buffer.getChannelData(0), rate: buffer.sampleRate }),
+    songAudio: () =>
+      (songAudio ??= {
+        samples: buffer.getChannelData(0),
+        right: buffer.numberOfChannels > 1 ? buffer.getChannelData(1) : undefined,
+        rate: buffer.sampleRate,
+      }),
     audioBlocked: () => output !== 'parked' && ctx.state !== 'running',
     start: (songTime, rate, audioOffset) => {
       if (playback.kind === 'disposed') return;
@@ -318,7 +324,11 @@ export async function createAudioClock({ audioData, songBpm, volume = 1, context
 export async function decodeSongAudio(audioData: ArrayBuffer) {
   const decoded = await decodeAudio(new OfflineAudioContext(1, 1, 44_100), audioData);
   // A copy, so the other channels can go
-  return decoded.map((buffer): SongAudio => ({ samples: buffer.getChannelData(0).slice(), rate: buffer.sampleRate }));
+  return decoded.map((buffer): SongAudio => ({
+    samples: buffer.getChannelData(0).slice(),
+    right: buffer.numberOfChannels > 1 ? buffer.getChannelData(1).slice() : undefined,
+    rate: buffer.sampleRate,
+  }));
 }
 
 async function decodeAudio(ctx: BaseAudioContext, audioData: ArrayBuffer) {
