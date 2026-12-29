@@ -17,6 +17,37 @@ export interface DifficultyOption {
   label: string;
   disabled: boolean;
   difficulty: string;
+  characteristic: string;
+}
+
+const characteristicIcons = new Set([
+  'standard',
+  'lawless',
+  '360degree',
+  '90degree',
+  'onesaber',
+  'noarrows',
+  'lightshow',
+  'legacy',
+]);
+
+function DifficultyLabel({ option }: { option: DifficultyOption }) {
+  const icon = option.characteristic.toLowerCase();
+  return (
+    <span className="flex min-w-0 items-center gap-1.5" title={`${option.characteristic} - ${option.label}`}>
+      {characteristicIcons.has(icon) ? (
+        <img
+          className="size-4 shrink-0 object-contain"
+          src={`${import.meta.env.BASE_URL}characteristics/${icon}.svg`}
+          alt={option.characteristic}
+        />
+      ) : (
+        <Hash className="size-4 shrink-0" aria-label={option.characteristic} />
+      )}
+      <span aria-hidden>-</span>
+      <span className="min-w-0 truncate">{option.label}</span>
+    </span>
+  );
 }
 
 const difficultyAccent = new Map<string, ComponentProps<typeof SelectItem>['accent']>([
@@ -76,7 +107,8 @@ export function MapSummaryCard({
   const t = useTranslations('viewer.map');
   const tc = useTranslations('common');
   const fullTitle = subtitle === '' ? title : `${title} ${subtitle}`;
-  const selectedDifficulty = options.find((option) => option.key === selectedKey)?.difficulty ?? '';
+  const selectedOption = options.find((option) => option.key === selectedKey);
+  const selectedDifficulty = selectedOption?.difficulty ?? '';
   const difficultyItems = options.map((option) => ({ value: option.key, label: option.label }));
   const [hashCopied, setHashCopied] = useState(false);
   const [mobileCollapsed, setMobileCollapsed] = useState(false);
@@ -308,7 +340,9 @@ export function MapSummaryCard({
                 accent={difficultyAccent.get(selectedDifficulty) ?? 'neutral'}
                 aria-label={t('difficulty')}
               >
-                <SelectValue placeholder={t('selectDifficulty')} />
+                <SelectValue placeholder={t('selectDifficulty')}>
+                  {selectedOption === undefined ? undefined : <DifficultyLabel option={selectedOption} />}
+                </SelectValue>
               </SelectTrigger>
               <SelectContent
                 align="start"
@@ -324,8 +358,8 @@ export function MapSummaryCard({
                       value={option.key}
                       disabled={option.disabled}
                     >
-                      <span className="block max-w-[min(22rem,calc(100vw-5rem))] truncate" title={option.label}>
-                        {option.label}
+                      <span className="block max-w-[min(22rem,calc(100vw-5rem))]">
+                        <DifficultyLabel option={option} />
                       </span>
                     </SelectItem>
                   ))}

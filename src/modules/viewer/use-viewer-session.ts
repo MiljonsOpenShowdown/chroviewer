@@ -380,6 +380,7 @@ export function useViewerSession({
   const difficultyOptions = sources.rows.map((row) => ({
     key: row.key,
     label: row.label,
+    characteristic: row.infoDifficulty?.characteristic ?? '',
     disabled: row.difficulty === undefined || (sources.replayRef.current !== null && row.replayMatch !== true),
     difficulty: row.infoDifficulty?.difficulty ?? '',
   }));

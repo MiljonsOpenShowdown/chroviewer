@@ -135,7 +135,7 @@ export async function parseMapPackage(
           replay.metadata.difficulty === difficultyRank(infoDifficulty.difficulty) &&
           replay.metadata.characteristic.toLowerCase() === set.characteristic.toLowerCase();
         if (hasPlayableReplayDifficulty && !replayMatch) return { key, label, infoDifficulty, replayMatch };
-        if (text === undefined) return { key, label };
+        if (text === undefined) return { key, label, infoDifficulty };
         const difficulty = await parser.parseDifficulty(text, info.beatsPerMinute, {
           lightshowText: texts.get(infoDifficulty.lightshowFilename.toLowerCase()),
           audioDataText,

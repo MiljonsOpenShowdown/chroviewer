@@ -59,7 +59,7 @@ import { ViewerOverlay } from './components/viewer-overlay';
 import { useLoopCapture } from './loop-capture';
 import { buildTimelineMarkers } from './timeline-markers';
 import { TransportControls } from './transport/transport-controls';
-import { AI_PLAYER_CHOICE, useAiModelAvailability, useAiPlayers, useAiPreview, type AiPlayTarget } from './use-ai-play';
+import { useAiModelAvailability, useAiPreview, type AiPlayTarget } from './use-ai-play';
 import { useEmbedMapControl } from './use-embed-map-control';
 import { lookSearch, useRendererLook } from './use-renderer-look';
 import { useSongTransport, useTransportTime } from './use-song-transport';
@@ -656,10 +656,6 @@ export function ViewerShell({ multiview }: ViewerShellProps = {}) {
   // other replay is loaded. The built-in AI then plays the map in the browser,
   // right here in the map preview (useAiPreview).
   const aiModel = useAiModelAvailability();
-  // Exported player forks (public/ai/players): AI Play can play the map as one of them.
-  const aiPlayers = useAiPlayers();
-  const [aiPlayerChoice, setAiPlayerChoice] = useState(AI_PLAYER_CHOICE);
-  const aiPlayer = aiPlayers.find((player) => player.id === aiPlayerChoice);
   const aiPreview = useAiPreview({
     sources,
     session,
@@ -1237,8 +1233,6 @@ export function ViewerShell({ multiview }: ViewerShellProps = {}) {
                   progress: aiPreview.progress < 100 ? aiPreview.progress : undefined,
                   title: 'Stop the AI and show the map without its play',
                   onClick: aiPreview.stop,
-                  players: aiPlayers,
-                  player: aiPlayer?.id,
                 }
               : {
                   active: false,
@@ -1254,13 +1248,10 @@ export function ViewerShell({ multiview }: ViewerShellProps = {}) {
                           ? 'No AI model installed (public/ai)'
                           : aiPlayTarget === null
                             ? 'Load a map to let the AI play it'
-                            : `Let ${aiPlayer === undefined ? 'the AI' : `${aiPlayer.name}'s fork`} play ${aiPlayTarget.characteristic} ${aiPlayTarget.difficulty} (starts once a few seconds are generated)`,
+                            : `Let the AI play ${aiPlayTarget.characteristic} ${aiPlayTarget.difficulty} (starts once a few seconds are generated)`,
                   onClick() {
-                    if (aiPlayTarget !== null) void aiPreview.start(aiPlayTarget, aiPlayer);
+                    if (aiPlayTarget !== null) void aiPreview.start(aiPlayTarget);
                   },
-                  players: aiPlayers,
-                  player: aiPlayer?.id,
-                  onPlayerChange: setAiPlayerChoice,
                 }
           }
           onTogglePlay={() => {
