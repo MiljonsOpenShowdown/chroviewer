@@ -9,12 +9,18 @@ export function replayMapRenderOptions(
   songBpm: number,
   replay: Replay | null,
 ): MapRenderOptions {
+  const noteJumpSpeed = effectiveNoteJumpSpeed(infoDifficulty);
+  const recordedJumpDistance = replay?.metadata.hasPlaySettings === true ? replay.metadata.jumpDistance : undefined;
   return {
-    noteJumpSpeed: effectiveNoteJumpSpeed(infoDifficulty),
+    noteJumpSpeed,
     noteStartBeatOffset: infoDifficulty.noteStartBeatOffset,
     songBpm,
     legacyNoodleV2Semantics,
-    recordedJumpDistance: replay?.metadata.hasPlaySettings === true ? replay.metadata.jumpDistance : undefined,
+    // BeatLeader ignores unusably short recorded jumps and uses the difficulty.
+    recordedJumpDistance:
+      recordedJumpDistance !== undefined && Number.isFinite(recordedJumpDistance) && recordedJumpDistance > 5
+        ? recordedJumpDistance
+        : undefined,
     leftHanded: replay?.metadata.leftHanded,
     replayNotes: replay?.notes,
     initialPlayerHeight: replay?.metadata.initialHeight,

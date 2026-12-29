@@ -45,7 +45,10 @@ export function createSpawnProvider(
 ): SpawnProvider {
   const oneBeatDuration = 60 / songBpm;
   const baseHalfJumpDurationInBeats =
-    recordedJumpDistance !== undefined && recordedJumpDistance > 0 && baseNoteJumpSpeed > 0
+    recordedJumpDistance !== undefined &&
+    Number.isFinite(recordedJumpDistance) &&
+    recordedJumpDistance > 0 &&
+    baseNoteJumpSpeed > 0
       ? recordedJumpDistance / baseNoteJumpSpeed / 2 / oneBeatDuration
       : calculateHalfJumpDuration(baseNoteJumpSpeed, noteStartBeatOffset, songBpm, minimumHalfJumpDurationInBeats);
 
@@ -114,6 +117,8 @@ function calculateHalfJumpDuration(
 ) {
   let halfJumpDuration = 4;
   const secondsPerBeat = 60 / bpm;
-  while (noteJumpSpeed * secondsPerBeat * halfJumpDuration > 17.999) halfJumpDuration /= 2;
+  // An exact 18 m half jump is allowed. A smaller threshold halves it again
+  // and can collapse difficulties with negative offsets to the minimum jump.
+  while (noteJumpSpeed * secondsPerBeat * halfJumpDuration > 18) halfJumpDuration /= 2;
   return Math.max(halfJumpDuration + startBeatOffset, minimumHalfJumpDurationInBeats);
 }
