@@ -84,7 +84,7 @@ test('a later Blit reads the exact frame saved by a material-free snapshot', () 
   blits.dispose();
 });
 
-test('a Blit routes a secondary camera by id and stops reading it after destruction', () => {
+test.each(['room-camera', '_Room'])('a Blit reads camera source %s until destruction and can seek back', (source) => {
   const map = createVivifyMap(
     JSON.stringify({
       customData: {
@@ -92,8 +92,8 @@ test('a Blit routes a secondary camera by id and stops reading it after destruct
           { b: 0, t: 'CreateCamera', d: { id: 'map-camera', texture: '_Map' } },
           { b: 0, t: 'CreateCamera', d: { id: 'room-camera', texture: '_Room' } },
           { b: 0, t: 'CreateScreenTexture', d: { id: '_Snapshot' } },
-          { b: 0, t: 'Blit', d: { source: 'room-camera', duration: 4 } },
-          { b: 2, t: 'Blit', d: { source: 'room-camera', destination: '_Snapshot' } },
+          { b: 0, t: 'Blit', d: { source, duration: 4 } },
+          { b: 2, t: 'Blit', d: { source, destination: '_Snapshot' } },
           { b: 3, t: 'DestroyObject', d: { id: 'room-camera' } },
         ],
       },
