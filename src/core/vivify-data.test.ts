@@ -89,11 +89,37 @@ test('reads Blits, copy events, and named textures in drawing order', () => {
     { time: 2, asset: null, source: '_Missing', destinations: ['_Main'] },
   ]);
   expect(map.request.materials).toEqual(['a.mat', 'b.mat', 'c.mat', 'd.mat']);
-  expect(map.unsupportedEvents).toEqual(['Blit order BeforeOpaque (1)', 'Blits with unavailable screen textures (1)']);
+  expect(map.unsupportedEvents).toEqual([
+    'Blit order BeforeOpaque (1)',
+    'Blits with unavailable screen textures (1)',
+    'Blit source "_Missing" unavailable at 2 s (copy) (1)',
+  ]);
   expect(map.namedTextures).toMatchObject([
     { id: '_Other', time: 2, destroyed: 4, height: 50, xRatio: 2, yRatio: 1, colorFormat: 'R8', filterMode: 'Point' },
     { id: '_Other', time: 5, xRatio: 1, yRatio: 1 },
   ]);
+});
+
+test('identifies unavailable Blit destinations and keeps camera output sources valid', () => {
+  const map = vivifyMap([
+    event(0, 'CreateCamera', { id: 'notes', texture: '_Notes' }),
+    event(1, 'Blit', { asset: 'tv.mat', source: '_Notes', destination: ['_Main', '_TV'] }),
+  ]);
+  expect(map.unsupportedEvents).toEqual([
+    'Blits with unavailable screen textures (1)',
+    'Blit destination "_TV" unavailable at 1 s ("tv.mat") (1)',
+  ]);
+});
+
+test('a Blit can read a camera by its id, separately from its global texture name', () => {
+  const map = vivifyMap([
+    event(0, 'CreateCamera', { id: 'room-camera', texture: '_Room' }),
+    event(0, 'Blit', { asset: 'view-router.mat', source: 'room-camera', duration: 365 }),
+    event(365, 'DestroyObject', { id: 'room-camera' }),
+  ]);
+  expect(map.blits[0]).toMatchObject({ source: 'room-camera', destinations: ['_Main'] });
+  expect(map.screenTextures).toEqual(['_Room']);
+  expect(map.unsupportedEvents).toEqual([]);
 });
 
 test('reads what the events write into materials', () => {

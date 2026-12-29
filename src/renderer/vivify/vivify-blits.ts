@@ -208,6 +208,7 @@ export class VivifyBlits {
   private readonly grabs: VivifyGrabs | undefined;
   private readonly grabNames: ReadonlySet<string> | undefined;
   private external: ReadonlyMap<string, Texture> = new Map();
+  private cameraSources: ReadonlyMap<string, Texture> = new Map();
   private active: FrameBlit[] = [];
   private current: FramePass | undefined;
   private time = 0;
@@ -217,8 +218,8 @@ export class VivifyBlits {
     this.declarations = map.namedTextures;
     this.grabs = shaders?.grabs;
     this.grabNames = shaders?.grabNames;
-    this.cameraNames = new Set(map.screenTextures);
-    this.names = new Set([...this.declarations.map(({ id }) => id), ...this.cameraNames, ...(this.grabNames ?? [])]);
+    this.cameraNames = new Set([...map.screenTextures, ...map.cameras.map(({ id }) => id)]);
+    this.names = new Set([...this.declarations.map(({ id }) => id), ...map.screenTextures, ...(this.grabNames ?? [])]);
     this.ownsGeometry = shaders === undefined;
     this.mesh = new Mesh(shaders?.gpu.blitQuad);
     this.scene.add(this.mesh);
@@ -309,7 +310,7 @@ export class VivifyBlits {
     }
     this.active = activeVivifyBlits(this.blits, time).flatMap(({ blit, passes }) => {
       const source = this.named.get(blit.source);
-      const externalSource = this.external.get(blit.source);
+      const externalSource = this.cameraSources.get(blit.source) ?? this.external.get(blit.source);
       if (source === undefined && externalSource === undefined && blit.source !== '_Main') return [];
       return blit.destinations.flatMap((name): FrameBlit[] => {
         const destination = this.named.get(name);
@@ -493,8 +494,9 @@ export class VivifyBlits {
     return this.grabs?.texture(name) ?? this.named.get(name)?.target.texture ?? this.external.get(name);
   }
 
-  setExternalTextures(textures: ReadonlyMap<string, Texture>) {
+  setExternalTextures(textures: ReadonlyMap<string, Texture>, cameraSources: ReadonlyMap<string, Texture> = textures) {
     this.external = textures;
+    this.cameraSources = cameraSources;
   }
 
   setTexelSizes(values: VivifyValues, width: number, height: number) {

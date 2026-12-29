@@ -1040,7 +1040,7 @@ export class VivifyScene {
     if (!this.ready || gpu === null) {
       if (this.hasCopies) {
         this.blits ??= new VivifyBlits(this.map);
-        if (this.cameras !== null) this.blits.setExternalTextures(this.cameras.textures);
+        if (this.cameras !== null) this.blits.setExternalTextures(this.cameras.textures, this.cameras.sources);
         this.blits.update(time, width, height, renderer.capabilities.maxTextureSize, capture);
       }
       return;
@@ -1066,7 +1066,7 @@ export class VivifyScene {
     this.properties?.update(time);
     // not for a capture: it draws an earlier time, and the clip would seek back and forth
     if (view === undefined && !capture) this.videos?.update(renderer, time, (i) => resources.renderTexture(i));
-    if (this.cameras !== null) this.blits?.setExternalTextures(this.cameras.textures);
+    if (this.cameras !== null) this.blits?.setExternalTextures(this.cameras.textures, this.cameras.sources);
     const passes =
       view === undefined
         ? this.blits?.update(time, width, height, renderer.capabilities.maxTextureSize, capture)

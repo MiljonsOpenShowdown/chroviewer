@@ -18,6 +18,8 @@ export interface VivifyCameraFrame extends CameraTargets {
 export class VivifyCameras {
   private readonly targets = new Map<VivifyCameraEvent, CameraTargets>();
   readonly textures = new Map<string, Texture>();
+  /** Blit looks cameras up by id; shader globals use their texture names. */
+  readonly sources = new Map<string, Texture>();
 
   constructor(private readonly map: Pick<VivifyMap, 'cameras' | 'cameraWrites'>) {}
 
@@ -27,6 +29,7 @@ export class VivifyCameras {
 
   update(time: number, width: number, height: number) {
     this.textures.clear();
+    this.sources.clear();
     const live = this.map.cameras.filter(
       ({ time: start, destroyed, texture, depthTexture }) =>
         start <= time && time < (destroyed ?? Infinity) && (texture !== undefined || depthTexture !== undefined),
@@ -64,6 +67,7 @@ export class VivifyCameras {
   }
 
   publish({ event, color, depth }: VivifyCameraFrame) {
+    this.sources.set(event.id, color.texture);
     if (event.texture !== undefined) this.textures.set(event.texture, color.texture);
     if (event.depthTexture !== undefined && depth !== undefined) this.textures.set(event.depthTexture, depth.texture);
   }
@@ -75,5 +79,6 @@ export class VivifyCameras {
     }
     this.targets.clear();
     this.textures.clear();
+    this.sources.clear();
   }
 }

@@ -3,6 +3,7 @@ import { expect, test } from 'vite-plus/test';
 
 import { createVivifyMap } from '../../core/vivify-data';
 import { activeVivifyBlits, VivifyBlits } from './vivify-blits';
+import { VivifyCameras } from './vivify-cameras';
 import { VivifyValues } from './vivify-uniforms';
 
 test('a Blit shows from its start up to its end, one without a duration for a frame', () => {
@@ -81,4 +82,51 @@ test('a later Blit reads the exact frame saved by a material-free snapshot', () 
   expect(blits.texture('_Shot')).toBeUndefined();
   expect(blits.captureTimes(2, 300, 200, 1024)).toEqual([1]);
   blits.dispose();
+});
+
+test('a Blit routes a secondary camera by id and stops reading it after destruction', () => {
+  const map = createVivifyMap(
+    JSON.stringify({
+      customData: {
+        customEvents: [
+          { b: 0, t: 'CreateCamera', d: { id: 'map-camera', texture: '_Map' } },
+          { b: 0, t: 'CreateCamera', d: { id: 'room-camera', texture: '_Room' } },
+          { b: 0, t: 'CreateScreenTexture', d: { id: '_Snapshot' } },
+          { b: 0, t: 'Blit', d: { source: 'room-camera', duration: 4 } },
+          { b: 2, t: 'Blit', d: { source: 'room-camera', destination: '_Snapshot' } },
+          { b: 3, t: 'DestroyObject', d: { id: 'room-camera' } },
+        ],
+      },
+    }),
+    [],
+    { beatsPerMinute: 60 },
+    [],
+  );
+  const cameras = new VivifyCameras(map);
+  const blits = new VivifyBlits(map);
+  const live = new Texture();
+  const copied: Texture[] = [];
+  const renderer = { setRenderTarget() {}, setClearColor() {}, clear() {} } as unknown as WebGLRenderer;
+  const copy = (_: WebGLRenderer, source: Texture) => copied.push(source);
+  const render = (time: number, width: number) => {
+    for (const frame of cameras.update(time, width, 100)) cameras.publish(frame);
+    blits.setExternalTextures(cameras.textures, cameras.sources);
+    blits.update(time, width, 100, 1024);
+    return blits.run('AfterMainEffect', renderer, live, width, 100, copy);
+  };
+
+  expect(render(1, 200)).not.toBe(live);
+  expect(copied).toEqual([cameras.textures.get('_Room')]);
+  expect(copied[0]).not.toBe(cameras.textures.get('_Map'));
+  expect(blits.texture('room-camera')).toBeUndefined();
+  copied.length = 0;
+  expect(render(3, 300)).toBe(live);
+  expect(copied).toEqual([]);
+  expect(cameras.sources.has('room-camera')).toBe(false);
+  expect(blits.captureTimes(3, 300, 100, 1024)).toEqual([2]);
+  expect(render(1, 300)).not.toBe(live);
+  expect(copied).toEqual([cameras.textures.get('_Room')]);
+
+  blits.dispose();
+  cameras.dispose();
 });

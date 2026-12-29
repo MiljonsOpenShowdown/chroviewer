@@ -545,12 +545,16 @@ function parseVivifyEvents(
   if (!hasSkybox) unsupportedSettings.delete('renderSettings.sun');
 
   const supportedTargets = new Set(['_Main', ...namedTextures.map(({ id }) => id)]);
-  for (const { source, destinations } of blits) {
-    if (
-      (!supportedTargets.has(source) && !screenTextures.has(source)) ||
-      destinations.some((name) => !supportedTargets.has(name))
-    ) {
+  const cameraSources = new Set(cameras.map(({ id }) => id));
+  for (const { source, destinations, asset, time } of blits) {
+    const missingSource = !supportedTargets.has(source) && !screenTextures.has(source) && !cameraSources.has(source);
+    const missingDestinations = destinations.filter((name) => !supportedTargets.has(name));
+    if (missingSource || missingDestinations.length > 0) {
       notApplied('Blits with unavailable screen textures');
+      const describe = (name: string) => JSON.stringify(name.slice(0, 60));
+      const context = `at ${String(time)} s (${asset === null ? 'copy' : describe(asset)})`;
+      if (missingSource) notApplied(`Blit source ${describe(source)} unavailable ${context}`);
+      for (const name of missingDestinations) notApplied(`Blit destination ${describe(name)} unavailable ${context}`);
     }
   }
 
